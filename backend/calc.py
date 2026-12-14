@@ -712,8 +712,27 @@ def compute_financial_cashflow(
         }
 
     inv_y1, inv_y2 = _split_exact(total_inv, [0.45, 0.55], decimals=2)
-    ann_grant = round(total_students * 0.28, 2) if (total_students is not None and total_students > 0) else None
-    ann_saving = round(ren_cost * 0.12, 2) if (ren_cost is not None and ren_cost > 0) else 0.0
+    real_op = _num(slots_map, "annual_operating_cost")
+    if real_op is not None and real_op > 0:
+        ann_grant: Optional[float] = round(real_op, 2)
+        grant_src_label = f"项目实测年运维经费（{ann_grant:,.2f}万元/年）"
+    elif total_students is not None and total_students > 0:
+        ann_grant = round(total_students * 0.28, 2)
+        grant_src_label = "财政生均公用经费参考基准（0.28万元/生·年）"
+    else:
+        ann_grant = None
+        grant_src_label = ""
+
+    real_sav = _num(slots_map, "annual_energy_saving")
+    if real_sav is not None and real_sav >= 0:
+        ann_saving = round(real_sav, 2)
+        saving_src_label = f"项目实测新能源年节电节费 {ann_saving:,.2f} 万元"
+    elif ren_cost is not None and ren_cost > 0:
+        ann_saving = round(ren_cost * 0.12, 2)
+        saving_src_label = f"新能源年节电节费参考估算约 {ann_saving:,.2f} 万元（按12%参考）"
+    else:
+        ann_saving = 0.0
+        saving_src_label = ""
     sub_y2 = round(ren_sub, 2) if ren_sub is not None else 0.0
 
     yearly = []
@@ -739,7 +758,7 @@ def compute_financial_cashflow(
             saving = ann_saving
             stage = f"运营期第{op_idx}年"
             note = (
-                f"财政生均公用经费（0.28万元/生·年）收支平衡；新能源年节电节费约 {ann_saving:,.2f} 万元"
+                f"{grant_src_label}收支平衡" + (f"；{saving_src_label}" if saving_src_label else "")
                 if ann_grant is not None
                 else "非营利公办教育财政托底运营"
             )
@@ -1422,7 +1441,7 @@ def _build_hospital_tables(
         "chapter_id": "ch03",
         "headers": ["序号", "医疗功能用房类别", "地上/地下", "建筑面积 (m²)", "分类占比", "床均面积 (m²/床)", "主要功能与院感工艺说明"],
         "rows": t2_rows,
-        "notes": "注：七项基本医疗用房比例严格参照《综合医院建设标准》（建标 110-2021）及 GB 51039-2014，与地上/地下/总建面精确闭合。",
+        "notes": "注：七项基本医疗用房分项按《综合医院建设标准》（建标 110-2021）及行业经验比例参考拆算，地上/地下及总计与方案严格闭合（0 误差）。",
     }
 
     # T3: 表 7-1 建设投资估算总表（含大型医疗设备购置费单列）
@@ -1458,7 +1477,7 @@ def _build_hospital_tables(
         "chapter_id": "ch07",
         "headers": ["序号", "工程或费用名称", "估算金额 (万元)", "占总投资比例", "单方造价 (元/m²)", "编制依据与口径说明"],
         "rows": t3_rows,
-        "notes": "注：大型医疗设备购置费与建安工程费分项单列，防止财评评审混算或核减；总投资与各子项 0 误差闭合。",
+        "notes": "注：大型医疗设备购置费与建安工程费分项单列，细项按行业经验比例参考拆算，总计与估算总投资严格闭合（0 误差）。",
     }
 
     # T4: 表 7-2 分年资金使用计划与筹措平衡表
@@ -2011,7 +2030,7 @@ def build_standard_tables(
         "chapter_id": "ch03",
         "headers": ["序号", "功能用房类别", "地上/地下", "建筑面积 (m²)", "分类占比", "生均面积 (m²/人)", "主要功能与对标说明"],
         "rows": t2_rows,
-        "notes": "注：地上/地下各功能分区面积之和分别与地上建筑面积、地下建筑面积及总建筑面积严格闭合；缺项槽位诚实标示“待补充”。",
+        "notes": "注：分项按行业经验比例参考拆算，地上/地下及总计与方案严格闭合（0 误差）；缺项槽位诚实标示“待补充”。",
     }
 
     # ===== T3: 表 7-1 建设投资估算总表 =====
@@ -2042,7 +2061,7 @@ def build_standard_tables(
         ["三", "第三部分 基本预备费（5%）", _fmt_money(contingency), _fmt_pct(contingency, total_inv), _unit_cost(contingency), "按（一 + 二）× 5% 确定性计取"],
         ["合计", "项目估算总投资（一+二+三）", _fmt_money(total_inv), "100.00%" if total_inv is not None else "—", _unit_cost(total_inv), "CECA/GC 1-2015 · 与全篇 SlotChip 唯一口径 0 误差一致"],
     ]
-    t3_note = "注：各项分项之和与估算总投资严格闭合（0 误差）。"
+    t3_note = "注：分项按行业经验比例参考拆算，各项之和与估算总投资严格闭合（0 误差）。"
     if ren_cost is not None and ren_subsidy is not None:
         t3_note += f" 其中可再生能源专项投资 {_fmt_money(ren_cost)} 万元已计入工程费用，依据京发改〔2023〕1309号可申报30%市政府固定资产投资补助 {_fmt_money(ren_subsidy)} 万元。"
 

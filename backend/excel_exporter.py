@@ -174,8 +174,8 @@ def _style_row(
             cell.alignment = ALIGN_LEFT
 
 
-def _slot_val(smap: Dict[str, Dict[str, Any]], key: str, default: Optional[float] = None) -> Tuple[float, bool]:
-    """Return (numeric_value, is_present)."""
+def _slot_val(smap: Dict[str, Dict[str, Any]], key: str, default: Optional[float] = None) -> Tuple[Optional[float], bool]:
+    """Return (numeric_value_or_None, is_present)."""
     s = smap.get(key)
     if s and s.get("status") != "missing":
         nv = parse_numeric(s.get("value"))
@@ -183,7 +183,7 @@ def _slot_val(smap: Dict[str, Dict[str, Any]], key: str, default: Optional[float
             return nv, True
     if default is not None:
         return float(default), False
-    return 0.0, False
+    return None, False
 
 
 # ==================== MAIN WORKBOOK BUILDER ====================
@@ -243,7 +243,7 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
         key: str,
         group: str,
         label: str,
-        val: float,
+        val: Optional[float],
         unit: str,
         num_fmt: str,
         present: bool,
@@ -253,7 +253,7 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
         row_i = r1
         r1 += 1
         src_obj = smap.get(key) or {}
-        src_desc = note or f"{src_obj.get('source_file', '')} {src_obj.get('source_page', '')}".strip() or ("项目已确认输入参数" if present else "项目待补充（暂按默认值占位，可直接修改）")
+        src_desc = note or f"{src_obj.get('source_file', '')} {src_obj.get('source_page', '')}".strip() or ("项目已确认输入参数" if present else "项目待补充（空白占位，录入后全表公式自动联动）")
         ws1.cell(row=row_i, column=1, value=group)
         ws1.cell(row=row_i, column=2, value=label)
         c_val = ws1.cell(row=row_i, column=3, value=val)
@@ -290,33 +290,34 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
         p_row[key] = row_i
         return row_i
 
-    # Pack-specific Sheet 1 inputs & derived formulas
-    months_v, months_ok = _slot_val(smap, "duration_months", 24.0)
+    # Pack-specific Sheet 1 inputs & derived formulas (ZERO fake non-zero defaults when slots are missing!)
+    months_v, months_ok = _slot_val(smap, "duration_months", None)
     if not months_ok:
-        months_v, months_ok = _slot_val(smap, "construction_period_months", 24.0)
-    n_build_years = max(1, min(5, int(math.ceil(max(1.0, months_v) / 12.0))))
+        months_v, months_ok = _slot_val(smap, "construction_period_months", None)
+    n_build_years = max(1, min(5, int(math.ceil(max(1.0, months_v or 24.0) / 12.0))))
+    is_nine_year_school = False
 
     if pack_id == "industrial-park":
-        mu_v, mu_ok = _slot_val(smap, "site_area_mu", 0.0)
-        ab_v, ab_ok = _slot_val(smap, "above_ground_area", 0.0)
-        un_v, un_ok = _slot_val(smap, "underground_area", 0.0)
-        fac_v, fac_ok = _slot_val(smap, "factory_area", round(ab_v * 0.75, 2) if ab_v else 0.0)
-        rd_v, rd_ok = _slot_val(smap, "rd_office_area", round(ab_v * 0.1875, 2) if ab_v else 0.0)
-        sup_v, sup_ok = _slot_val(smap, "support_area", round(max(0.0, ab_v - fac_v - rd_v), 2) if ab_v else 0.0)
-        adm_v, adm_ok = _slot_val(smap, "admin_land_ratio_pct", 5.8)
-        fl_v, fl_ok = _slot_val(smap, "building_floors", 5.0)
-        ht_v, ht_ok = _slot_val(smap, "building_height", 24.0)
-        pk_v, pk_ok = _slot_val(smap, "parking_spaces", 0.0)
-        eng_v, eng_ok = _slot_val(smap, "eng_cost", 0.0)
-        inf_v, inf_ok = _slot_val(smap, "infra_cost", 0.0)
-        oth_v, oth_ok = _slot_val(smap, "other_cost", 0.0)
-        bnd_v, bnd_ok = _slot_val(smap, "special_bond_amount", 0.0)
-        br_v, br_ok = _slot_val(smap, "bond_interest_rate_pct", 3.2)
-        bt_v, bt_ok = _slot_val(smap, "bond_term_years", 10.0)
-        rnt_v, rnt_ok = _slot_val(smap, "annual_rent_revenue", 0.0)
-        svc_v, svc_ok = _slot_val(smap, "annual_service_revenue", 0.0)
-        op_v, op_ok = _slot_val(smap, "annual_operating_cost", 0.0)
-        occ_v, occ_ok = _slot_val(smap, "occupancy_rate_pct", 90.0)
+        mu_v, mu_ok = _slot_val(smap, "site_area_mu", None)
+        ab_v, ab_ok = _slot_val(smap, "above_ground_area", None)
+        un_v, un_ok = _slot_val(smap, "underground_area", None)
+        fac_v, fac_ok = _slot_val(smap, "factory_area", round(ab_v * 0.75, 2) if ab_v else None)
+        rd_v, rd_ok = _slot_val(smap, "rd_office_area", round(ab_v * 0.1875, 2) if ab_v else None)
+        sup_v, sup_ok = _slot_val(smap, "support_area", round(max(0.0, ab_v - (fac_v or 0.0) - (rd_v or 0.0)), 2) if ab_v else None)
+        adm_v, adm_ok = _slot_val(smap, "admin_land_ratio_pct", None)
+        fl_v, fl_ok = _slot_val(smap, "building_floors", None)
+        ht_v, ht_ok = _slot_val(smap, "building_height", None)
+        pk_v, pk_ok = _slot_val(smap, "parking_spaces", None)
+        eng_v, eng_ok = _slot_val(smap, "eng_cost", None)
+        inf_v, inf_ok = _slot_val(smap, "infra_cost", None)
+        oth_v, oth_ok = _slot_val(smap, "other_cost", None)
+        bnd_v, bnd_ok = _slot_val(smap, "special_bond_amount", None)
+        br_v, br_ok = _slot_val(smap, "bond_interest_rate_pct", None)
+        bt_v, bt_ok = _slot_val(smap, "bond_term_years", None)
+        rnt_v, rnt_ok = _slot_val(smap, "annual_rent_revenue", None)
+        svc_v, svc_ok = _slot_val(smap, "annual_service_revenue", None)
+        op_v, op_ok = _slot_val(smap, "annual_operating_cost", None)
+        occ_v, occ_ok = _slot_val(smap, "occupancy_rate_pct", None)
 
         add_input("site_area_mu", "用地与规模", "项目规划占地面积", mu_v, "亩", FMT_DEC2, mu_ok)
         add_input("above_ground_area", "用地与规模", "地上建筑面积", ab_v, "m²", FMT_AREA, ab_ok)
@@ -324,7 +325,7 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
         add_input("factory_area", "建筑功能分配", "丙类标准厂房建筑面积", fac_v, "m²", FMT_AREA, fac_ok)
         add_input("rd_office_area", "建筑功能分配", "研发中试及办公面积", rd_v, "m²", FMT_AREA, rd_ok)
         add_input("support_area", "建筑功能分配", "园区配套服务设施面积", sup_v, "m²", FMT_AREA, sup_ok)
-        add_input("admin_land_ratio_pct", "用地控制红线", "行政办公及配套用地占比", adm_v / 100.0, "%", FMT_PCT, adm_ok, "自然资发〔2023〕72号刚性红线 ≤7.00%")
+        add_input("admin_land_ratio_pct", "用地控制红线", "行政办公及配套用地占比", (adm_v / 100.0) if adm_v is not None else None, "%", FMT_PCT, adm_ok, "自然资发〔2023〕72号刚性红线 ≤7.00%" if adm_ok else "项目待补充（空白，自然资发〔2023〕72号刚性红线 ≤7.00%）")
         add_input("building_floors", "用地控制红线", "标准厂房地上层数", fl_v, "层", FMT_INT, fl_ok)
         add_input("building_height", "用地控制红线", "建筑控制高度", ht_v, "m", FMT_DEC2, ht_ok)
         add_input("parking_spaces", "用地控制红线", "机动车停车位", pk_v, "个", FMT_INT, pk_ok)
@@ -334,12 +335,12 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
         add_input("other_cost", "工期与投资", "工程建设其他费用", oth_v, "万元", FMT_MONEY, oth_ok)
         add_input("contingency_rate", "工期与投资", "基本预备费费率", 0.05, "%", FMT_PCT, True, "CECA/GC 1-2015 常规取 5.00%")
         add_input("special_bond_amount", "专项债与收益", "拟申请地方政府专项债额度", bnd_v, "万元", FMT_MONEY, bnd_ok)
-        add_input("bond_interest_rate_pct", "专项债与收益", "专项债发行利率", br_v / 100.0, "%", FMT_PCT, br_ok)
+        add_input("bond_interest_rate_pct", "专项债与收益", "专项债发行利率", (br_v / 100.0) if br_v is not None else None, "%", FMT_PCT, br_ok)
         add_input("bond_term_years", "专项债与收益", "专项债存续期限", bt_v, "年", FMT_INT, bt_ok)
         add_input("annual_rent_revenue", "专项债与收益", "满租年租金收入", rnt_v, "万元/年", FMT_MONEY, rnt_ok)
         add_input("annual_service_revenue", "专项债与收益", "年物业及增值服务收入", svc_v, "万元/年", FMT_MONEY, svc_ok)
         add_input("annual_operating_cost", "专项债与收益", "达产年运营维护成本", op_v, "万元/年", FMT_MONEY, op_ok)
-        add_input("occupancy_rate_pct", "专项债与收益", "稳定期出租率", occ_v / 100.0, "%", FMT_PCT, occ_ok)
+        add_input("occupancy_rate_pct", "专项债与收益", "稳定期出租率", (occ_v / 100.0) if occ_v is not None else None, "%", FMT_PCT, occ_ok)
         add_input("discount_rate", "财务基准参数", "基准折现率 (ic)", 0.05, "%", FMT_PCT, True, "政府基建/产业园评价基准 5.00%")
         add_input("residual_rate", "财务基准参数", "第12年固定资产余值回收率", 0.35, "%", FMT_PCT, True, "CIECC 10年运营期余值口径 35%")
 
@@ -357,19 +358,19 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
         r_s1_fnpv = add_derived("fnpv", "派生财务评价", "财务净现值 FNPV(5%)", "=0", "万元", FMT_MONEY, "联动 Sheet 6 12年期全投资现金流 =NPV(5%,...)")
 
     elif pack_id == "hospital":
-        bed_v, bed_ok = _slot_val(smap, "bed_count", 0.0)
-        out_v, out_ok = _slot_val(smap, "outpatient_daily", 0.0)
-        site_v, site_ok = _slot_val(smap, "site_area", 0.0)
-        ab_v, ab_ok = _slot_val(smap, "above_ground_area", 0.0)
-        un_v, un_ok = _slot_val(smap, "underground_area", 0.0)
-        fl_v, fl_ok = _slot_val(smap, "building_floors", 9.0)
-        ht_v, ht_ok = _slot_val(smap, "building_height", 42.0)
-        pk_v, pk_ok = _slot_val(smap, "parking_spaces", 0.0)
-        eng_v, eng_ok = _slot_val(smap, "eng_cost", 0.0)
-        med_v, med_ok = _slot_val(smap, "medical_equip_cost", 0.0)
-        oth_v, oth_ok = _slot_val(smap, "other_cost", 0.0)
-        rev_v, rev_ok = _slot_val(smap, "annual_medical_revenue", 0.0)
-        op_v, op_ok = _slot_val(smap, "annual_operating_cost", 0.0)
+        bed_v, bed_ok = _slot_val(smap, "bed_count", None)
+        out_v, out_ok = _slot_val(smap, "outpatient_daily", None)
+        site_v, site_ok = _slot_val(smap, "site_area", None)
+        ab_v, ab_ok = _slot_val(smap, "above_ground_area", None)
+        un_v, un_ok = _slot_val(smap, "underground_area", None)
+        fl_v, fl_ok = _slot_val(smap, "building_floors", None)
+        ht_v, ht_ok = _slot_val(smap, "building_height", None)
+        pk_v, pk_ok = _slot_val(smap, "parking_spaces", None)
+        eng_v, eng_ok = _slot_val(smap, "eng_cost", None)
+        med_v, med_ok = _slot_val(smap, "medical_equip_cost", None)
+        oth_v, oth_ok = _slot_val(smap, "other_cost", None)
+        rev_v, rev_ok = _slot_val(smap, "annual_medical_revenue", None)
+        op_v, op_ok = _slot_val(smap, "annual_operating_cost", None)
 
         add_input("bed_count", "医疗规模", "规划总床位数", bed_v, "床", FMT_INT, bed_ok)
         add_input("outpatient_daily", "医疗规模", "设计日门急诊量", out_v, "人次/日", FMT_INT, out_ok)
@@ -399,21 +400,33 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
         r_s1_fnpv = add_derived("fnpv", "派生财务评价", "财务净现值 FNPV(5%)", "=0", "万元", FMT_MONEY, "联动 Sheet 6 12年期全投资现金流 =NPV(5%,...)")
 
     else:  # edu-school
-        cls_v, cls_ok = _slot_val(smap, "class_count", 0.0)
-        spc_v, spc_ok = _slot_val(smap, "students_per_class", 45.0)
-        site_v, site_ok = _slot_val(smap, "site_area", 0.0)
-        ab_v, ab_ok = _slot_val(smap, "above_ground_area", 0.0)
-        un_v, un_ok = _slot_val(smap, "underground_area", 0.0)
-        ht_v, ht_ok = _slot_val(smap, "building_height", 18.0)
-        pk_v, pk_ok = _slot_val(smap, "air_defense_parking", 0.0)
-        eng_v, eng_ok = _slot_val(smap, "eng_cost", 0.0)
+        p_cls_v, p_cls_ok = _slot_val(smap, "primary_classes", None)
+        m_cls_v, m_cls_ok = _slot_val(smap, "middle_classes", None)
+        is_nine_year_school = p_cls_ok or m_cls_ok
+        cls_v, cls_ok = _slot_val(smap, "class_count", None)
+        spc_v, spc_ok = _slot_val(smap, "students_per_class", None)
+        site_v, site_ok = _slot_val(smap, "site_area", None)
+        ab_v, ab_ok = _slot_val(smap, "above_ground_area", None)
+        un_v, un_ok = _slot_val(smap, "underground_area", None)
+        ht_v, ht_ok = _slot_val(smap, "building_height", None)
+        pk_v, pk_ok = _slot_val(smap, "air_defense_parking", None)
+        eng_v, eng_ok = _slot_val(smap, "eng_cost", None)
         if not eng_ok:
-            eng_v, eng_ok = _slot_val(smap, "construction_cost", 0.0)
-        oth_v, oth_ok = _slot_val(smap, "other_cost", 0.0)
-        ren_v, ren_ok = _slot_val(smap, "renewable_energy_cost", 0.0)
+            eng_v, eng_ok = _slot_val(smap, "construction_cost", None)
+        oth_v, oth_ok = _slot_val(smap, "other_cost", None)
+        ren_v, ren_ok = _slot_val(smap, "renewable_energy_cost", None)
 
-        add_input("class_count", "办学规模", "办学规模", cls_v, "班", FMT_INT, cls_ok)
-        add_input("students_per_class", "办学规模", "每班人数上限", spc_v, "人/班", FMT_INT, spc_ok)
+        if is_nine_year_school:
+            p_per_v, p_per_ok = _slot_val(smap, "primary_per_class", 40.0)
+            m_per_v, m_per_ok = _slot_val(smap, "middle_per_class", 45.0)
+            add_input("primary_classes", "办学规模（九年一贯制）", "小学部班数", p_cls_v, "班", FMT_INT, p_cls_ok)
+            add_input("primary_per_class", "办学规模（九年一贯制）", "小学部每班人数", p_per_v, "人/班", FMT_INT, p_per_ok, "北京市小学班额标准（40人/班）" if not p_per_ok else "")
+            add_input("middle_classes", "办学规模（九年一贯制）", "初中部班数", m_cls_v, "班", FMT_INT, m_cls_ok)
+            add_input("middle_per_class", "办学规模（九年一贯制）", "初中部每班人数", m_per_v, "人/班", FMT_INT, m_per_ok, "北京市初中班额标准（45人/班）" if not m_per_ok else "")
+            add_derived("class_count", "办学规模（九年一贯制）", "办学总规模", f"=C{p_row['primary_classes']}+C{p_row['middle_classes']}", "班", FMT_INT, "= 小学部班数 + 初中部班数")
+        else:
+            add_input("class_count", "办学规模", "办学规模", cls_v, "班", FMT_INT, cls_ok)
+            add_input("students_per_class", "办学规模", "每班人数上限", spc_v, "人/班", FMT_INT, spc_ok)
         add_input("site_area", "用地与建筑", "总用地面积", site_v, "m²", FMT_AREA, site_ok)
         add_input("above_ground_area", "用地与建筑", "地上建筑面积", ab_v, "m²", FMT_AREA, ab_ok)
         add_input("underground_area", "用地与建筑", "地下建筑面积", un_v, "m²", FMT_AREA, un_ok)
@@ -429,7 +442,13 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
         add_input("energy_saving_rate", "新能源与财政", "新能源年综合节费率", 0.12, "%", FMT_PCT, True, "地源热泵/光伏年节电节费率 12%")
         add_input("discount_rate", "财务基准参数", "基准折现率 (ic)", 0.05, "%", FMT_PCT, True, "政府投资项目折现基准 5.00%")
 
-        add_derived("total_students", "派生核心指标", "在校生总人数", f"=ROUND(C{p_row['class_count']}*C{p_row['students_per_class']},0)", "人", FMT_INT, "= 办学班数 × 每班人数")
+        if is_nine_year_school:
+            stu_fml = f"=ROUND(C{p_row['primary_classes']}*C{p_row['primary_per_class']}+C{p_row['middle_classes']}*C{p_row['middle_per_class']},0)"
+            stu_note = "= 小学部班数×小学班额 + 初中部班数×初中班额（九年一贯制精确加权）"
+        else:
+            stu_fml = f"=ROUND(C{p_row['class_count']}*C{p_row['students_per_class']},0)"
+            stu_note = "= 办学班数 × 每班人数"
+        add_derived("total_students", "派生核心指标", "在校生总人数", stu_fml, "人", FMT_INT, stu_note)
         add_derived("staff_count", "派生核心指标", "教职工编制", f"=ROUND((2.9+0.6)*C{p_row['class_count']},0)", "人", FMT_INT, "= (2.9 + 0.6) × 班数")
         add_derived("total_area", "派生核心指标", "总建筑面积", f"=C{p_row['above_ground_area']}+C{p_row['underground_area']}", "m²", FMT_AREA, "= 地上 + 地下建筑面积")
         add_derived("far", "派生核心指标", "容积率", f"=IF(C{p_row['site_area']}>0,ROUND(C{p_row['above_ground_area']}/C{p_row['site_area']},2),0)", "—", FMT_DEC2, "= 地上建筑面积 / 总用地面积")
@@ -713,7 +732,12 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
     w_list = year_weights_map[n_build_years]
     t4_headers = ["序号", "资金支出 / 筹措项", "合计 (万元)"] + [f"第{i}年 (万元)" for i in range(1, n_build_years + 1)] + ["占总投资比例", "平衡与合规说明"]
     n_t4_cols = len(t4_headers)
-    _style_banner(ws5, n_t4_cols, f"{proj['name']} — 表 7-2 分年资金使用计划与筹措平衡表", f"按建设工期 {int(round(months_v))} 个月（{n_build_years} 个建设年度）自动展开，横纵向 =SUM(...) 交叉校验 0 缺口。")
+    months_banner = (
+        f"按建设工期 {int(round(months_v))} 个月（{n_build_years} 个建设年度）自动展开，横纵向 =SUM(...) 交叉校验 0 缺口。"
+        if months_v is not None
+        else f"建设工期待补充（暂按 {n_build_years} 个建设年度骨架展开，录入工期后可按实调整），横纵向 =SUM(...) 交叉校验 0 缺口。"
+    )
+    _style_banner(ws5, n_t4_cols, f"{proj['name']} — 表 7-2 分年资金使用计划与筹措平衡表", months_banner)
     _write_table_headers(ws5, 4, t4_headers)
     ws5.freeze_panes = "A5"
 
@@ -1133,8 +1157,8 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
             ("4", "地上建筑面积", "m²", f"={p_ref['above_ground_area']}", FMT_AREA, "标准厂房 + 研发 + 配套", "规划计容上限", '=IF(D8>0,"已确认","待补充")'),
             ("5", "可租赁产业面积", "m²", f"={p_ref['leasable_area']}", FMT_AREA, "标准厂房 + 研发办公", "专项债收益基数", '=IF(D9>0,"已核算","待补充")'),
             ("6", "容积率", "—", f"={p_ref['far']}", FMT_DEC2, "工业项目一般 ≥1.20", "自然资发〔2023〕72号", '=IF(D10>=1.2,"符合 (≥1.20集约)","低于1.20下限需复核")'),
-            ("7", "行政办公及配套用地占比", "%", f"={p_ref['admin_land_ratio_pct']}", FMT_PCT, "刚性红线 ≤7.00%", "自然资发〔2023〕72号", '=IF(D11<=0.07,"符合 (≤7%红线)","超7%红线不合规")'),
-            ("8", "建筑控制高度", "m", f"={p_ref['building_height']}", FMT_DEC2, "丙类多层厂房控高 ≤24m", "GB 55037-2022", '=IF(D12<=24,"符合 (≤24m)","高层厂房需加强防火")'),
+            ("7", "行政办公及配套用地占比", "%", f"=IF(ISBLANK({p_ref['admin_land_ratio_pct']}),\"\",{p_ref['admin_land_ratio_pct']})", FMT_PCT, "刚性红线 ≤7.00%", "自然资发〔2023〕72号", f'=IF(ISBLANK({p_ref["admin_land_ratio_pct"]}),"待补充",IF(D11<=0.07,"符合 (≤7%红线)","超7%红线不合规"))'),
+            ("8", "建筑控制高度", "m", f"=IF(ISBLANK({p_ref['building_height']}),\"\",{p_ref['building_height']})", FMT_DEC2, "丙类多层厂房控高 ≤24m", "GB 55037-2022", f'=IF(ISBLANK({p_ref["building_height"]}),"待补充",IF(D12<=24,"符合 (≤24m)","高层厂房需加强防火"))'),
             ("9", "估算总投资", "万元", f"={t3_tot_ref}", FMT_MONEY, "建安+市政配套+其他+5%预备费", "CECA/GC 1-2015", '=IF(D13>0,"0误差闭合","待补充")'),
             ("10", "亩均投资强度", "万元/亩", f"={p_ref['investment_intensity']}", FMT_MONEY, "一线/先进制造园区 ≥300", "自然资发〔2023〕72号", '=IF(D14>=300,"达标 (≥300万/亩)","低于300万/亩需复核")'),
             ("11", "拟申请地方政府专项债", "万元", f"={p_ref['special_bond_amount']}", FMT_MONEY, "资本金比例 ≥20%", "财预〔2020〕94号", '=IF(D15<=D13*0.8,"资本金比例合规","资本金不足20%")'),
@@ -1149,7 +1173,7 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
             ("3", "总用地面积", "m²", f"={p_ref['site_area']}", FMT_AREA, "医疗卫生用地（A51）", "规划红线", '=IF(D7>0,"已确认","待补充")'),
             ("4", "总建筑面积", "m²", f"={p_ref['total_area']}", FMT_AREA, "地上 + 地下合计", "公式汇总", '=IF(D8>0,"已核算","待补充")'),
             ("5", "床均建筑面积", "m²/床", f"={p_ref['area_per_bed']}", FMT_DEC2, "≥110 m²/床", "建标 110-2021", '=IF(D9>=110,"符合建标 (≥110m²/床)","低于建标110-2021下限")'),
-            ("6", "容积率", "—", f"={p_ref['far']}", FMT_DEC2, "常规 1.0–2.5", "规划条件", '=IF(D10<=2.5,"符合","高密度需院感交通论证")'),
+            ("6", "容积率", "—", f"={p_ref['far']}", FMT_DEC2, "常规 1.0–2.5", "规划条件", '=IF(D10<=0,"待补充",IF(D10<=2.5,"符合","高密度需院感交通论证"))'),
             ("7", "配建人防工程面积", "m²", f"={p_ref['civil_defense_area']}", FMT_MONEY, "≥地上建面 × 9%", "京人防发〔2020〕106号", f'=IF(D11>={p_ref["above_ground_area"]}*0.09-0.1,"符合 (9%达标)","不足9%红线")'),
             ("8", "大型医疗设备购置费", "万元", f"={p_ref['medical_equip_cost']}", FMT_MONEY, "乙类设备许可单列", "投资估算单列口径", '=IF(D12>0,"已单列","待补充")'),
             ("9", "估算总投资", "万元", f"={t3_tot_ref}", FMT_MONEY, "建安+设备+其他+5%预备费", "CECA/GC 1-2015", '=IF(D13>0,"0误差闭合","待补充")'),
@@ -1159,14 +1183,14 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
     else:  # edu-school
         t1_defs = [
             ("1", "办学规模", "班", f"={p_ref['class_count']}", FMT_INT, "按区域学位缺口核定", "发改投资规〔2023〕304号", '=IF(D5>0,"已确认","待补充")'),
-            ("2", "在校生总人数", "人", f"={p_ref['total_students']}", FMT_INT, "中学 ≤45 人/班", "GB 50099-2011 §3.2.1", f'=IF({p_ref["students_per_class"]}<=45,"符合 (≤45人/班)","超班额需核查")'),
+            ("2", "在校生总人数", "人", f"={p_ref['total_students']}", FMT_INT, "九年一贯制小学≤40/初中≤45" if is_nine_year_school else "中学 ≤45 人/班", "GB 50099-2011 §3.2.1", (f'=IF(D6<=0,"待补充",IF(AND({p_ref["primary_per_class"]}<=45,{p_ref["middle_per_class"]}<=45),"符合 (九年一贯制班额)","超班额需核查"))' if is_nine_year_school else f'=IF(ISBLANK({p_ref["students_per_class"]}),"待补充",IF({p_ref["students_per_class"]}<=45,"符合 (≤45人/班)","超班额需核查"))')),
             ("3", "教职工编制", "人", f"={p_ref['staff_count']}", FMT_INT, "(2.9+0.6) 人/班", "北京市中小学定编标准", '=IF(D7>0,"已核算","待补充")'),
             ("4", "总用地面积", "m²", f"={p_ref['site_area']}", FMT_AREA, "教育用地规划红线", "规划条件", '=IF(D8>0,"已确认","待补充")'),
             ("5", "生均用地面积", "m²/人", f"={p_ref['land_per_student']}", FMT_DEC2, "中学 ≥23.0 m²/人", "京教建〔2018〕11号", '=IF(D9>=23,"达标 (≥23m²/人)","紧凑集约（地下复合弥补）")'),
             ("6", "总建筑面积", "m²", f"={p_ref['total_area']}", FMT_AREA, "地上 + 地下合计", "公式汇总", '=IF(D10>0,"已核算","待补充")'),
             ("7", "生均地上建筑面积", "m²/人", f"={p_ref['area_per_student']}", FMT_DEC2, "中学 ≥11.2 m²/人", "京教建〔2018〕11号", '=IF(D11>=11.2,"符合 (≥11.2m²/人)","偏紧待核查")'),
-            ("8", "容积率", "—", f"={p_ref['far']}", FMT_DEC2, "教育用地常规 ≤1.20", "规划条件", '=IF(D12<=1.2,"符合","超常规需专题论证")'),
-            ("9", "建筑控制高度", "m", f"={p_ref['building_height']}", FMT_DEC2, "中学教学用房 ≤5层/24m", "GB 50099-2011 §4.3.2", '=IF(D13<=24,"符合 (≤24m)","超控高需核查")'),
+            ("8", "容积率", "—", f"={p_ref['far']}", FMT_DEC2, "教育用地常规 ≤1.20", "规划条件", '=IF(D12<=0,"待补充",IF(D12<=1.2,"符合","超常规需专题论证"))'),
+            ("9", "建筑控制高度", "m", f"=IF(ISBLANK({p_ref['building_height']}),\"\",{p_ref['building_height']})", FMT_DEC2, "中学教学用房 ≤5层/24m", "GB 50099-2011 §4.3.2", f'=IF(ISBLANK({p_ref["building_height"]}),"待补充",IF(D13<=24,"符合 (≤24m)","超控高需核查"))'),
             ("10", "配建人防工程面积", "m²", f"={p_ref['civil_defense_area']}", FMT_MONEY, "≥地上建面 × 9%", "京人防发〔2020〕106号", f'=IF(D14>={p_ref["above_ground_area"]}*0.09-0.1,"符合 (9%达标)","不足9%红线")'),
             ("11", "估算总投资", "万元", f"={t3_tot_ref}", FMT_MONEY, "工程费+其他费+5%预备费", "CECA/GC 1-2015", '=IF(D15>0,"0误差闭合","待补充")'),
             ("12", "新能源 30% 市级补助", "万元", f"={p_ref['renewable_subsidy']}", FMT_MONEY, "新能源投资 × 30%", "京发改〔2023〕1309号", '=IF(D16>0,"可申报30%市级补助","未触发或待补投资")'),

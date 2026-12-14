@@ -50,22 +50,31 @@ class WorkbenchConfig:
     def pack_dir(self, pack_id: Optional[str] = None) -> Path:
         pid = pack_id or self.default_pack_id
         candidate = self.packs_dir / pid
-        if candidate.exists():
+        if candidate.exists() and (
+            (candidate / "pack.yaml").exists()
+            or (candidate / "standards_kb.json").exists()
+            or (candidate / "liangma_demo.json").exists()
+        ):
             return candidate
-        # Fallback to repo-bundled packs if env/prod dir doesn't have the pack yet
+        # Fallback to repo-bundled packs if env/prod dir doesn't have the full pack yet
         local_candidate = _repo_root() / "packs" / pid
         if local_candidate.exists():
             return local_candidate
         return candidate
 
     def writable_pack_dir(self, pack_id: Optional[str] = None) -> Path:
+        """Always target persistent PACKS_DIR/<pack_id> (never ephemeral plugin dist/packs/)."""
         pid = pack_id or self.default_pack_id
         target = self.packs_dir / pid
-        if not target.exists():
-            local_candidate = _repo_root() / "packs" / pid
-            if local_candidate.exists():
-                return local_candidate
         target.mkdir(parents=True, exist_ok=True)
+        rubric_target = target / "review_rubric.yaml"
+        if not rubric_target.exists():
+            local_rubric = _repo_root() / "packs" / pid / "review_rubric.yaml"
+            if local_rubric.exists():
+                try:
+                    rubric_target.write_bytes(local_rubric.read_bytes())
+                except Exception:
+                    pass
         return target
 
 

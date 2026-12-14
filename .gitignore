@@ -33,7 +33,8 @@ build/
 *.tar.gz
 *.tgz
 
-# Local secrets (NEVER commit)
+# Local secrets & private demo kits (NEVER commit)
 .env
 .env.*
 .credentials.yaml
+demo-hands-on-kit/

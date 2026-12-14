@@ -859,6 +859,24 @@ class WorkbenchDB:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS imported_docx_comments (
+                    id TEXT PRIMARY KEY,
+                    filename TEXT NOT NULL,
+                    author TEXT NOT NULL DEFAULT '',
+                    chapter_id TEXT NOT NULL DEFAULT '',
+                    block_id TEXT NOT NULL DEFAULT '',
+                    block_title TEXT NOT NULL DEFAULT '',
+                    target_excerpt TEXT NOT NULL DEFAULT '',
+                    comment_text TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    suggestion_id TEXT NOT NULL DEFAULT '',
+                    ai_fallback_reason TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
             if cols and fcols:
                 _BLOCK_SCHEMA_MIGRATED.add(db_key)
         except sqlite3.OperationalError:
@@ -1143,6 +1161,21 @@ class WorkbenchDB:
                     reason TEXT DEFAULT '',
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS imported_docx_comments (
+                    id TEXT PRIMARY KEY,
+                    filename TEXT NOT NULL,
+                    author TEXT NOT NULL DEFAULT '',
+                    chapter_id TEXT NOT NULL DEFAULT '',
+                    block_id TEXT NOT NULL DEFAULT '',
+                    block_title TEXT NOT NULL DEFAULT '',
+                    target_excerpt TEXT NOT NULL DEFAULT '',
+                    comment_text TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    suggestion_id TEXT NOT NULL DEFAULT '',
+                    ai_fallback_reason TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
                 """
             )
 
@@ -1213,7 +1246,11 @@ class WorkbenchDB:
         pack_raw = self._read_yaml(pdir / "pack.yaml") or {}
         mandatory_raw = self._read_yaml(pdir / "mandatory_official.yaml") or {}
         forbidden_raw = self._read_yaml(pdir / "industry_forbidden_terms.yaml")
-        rubric_raw = self._read_yaml(pdir / "review_rubric.yaml")
+        # Prefer persistent PACKS_DIR/<pack_id>/review_rubric.yaml overlay when present
+        persisted_rubric_path = self.config.packs_dir / pack_id / "review_rubric.yaml"
+        rubric_raw = self._read_yaml(persisted_rubric_path) if persisted_rubric_path.exists() else None
+        if rubric_raw is None:
+            rubric_raw = self._read_yaml(pdir / "review_rubric.yaml")
         standards_raw = self._read_json(pdir / "standards_kb.json")
         demo_raw = self._read_json(pdir / "liangma_demo.json")
 
@@ -1560,7 +1597,7 @@ class WorkbenchDB:
         self,
         name: str,
         pack_id: str = "edu-school",
-        location: str = "北京市朝阳区",
+        location: str = "",
         project_id: Optional[str] = None,
         is_demo: bool = False,
         stage_summary: str = "新建空白项目 · 待导入提资文件",
@@ -2329,8 +2366,9 @@ class WorkbenchDB:
         if not blk or not blk.get("suggestion"):
             return blk
         sug = blk["suggestion"]
-        proposed = sug.get("proposed_html") or sug.get("new_html") or sug.get("new_excerpt")
-        new_html = proposed if proposed else blk["html_content"]
+        # STRICT GUARD: only apply full replacement HTML, NEVER fall back to truncated plain-text new_excerpt!
+        proposed = sug.get("proposed_html") or sug.get("new_html") or sug.get("full_replacement_html")
+        new_html = proposed if (isinstance(proposed, str) and proposed.strip()) else blk["html_content"]
         updated = self.upsert_block(
             project_id,
             {
@@ -2338,9 +2376,18 @@ class WorkbenchDB:
                 "owner": "human",
                 "html_content": new_html,
                 "stage": "ready",
+                "blank_meta": None,
                 "suggestion": None,
             },
         )
+        # Sync linked imported Word comments & rubric lifecycle cleanly
+        if sug.get("source") == "docx_comment" or sug.get("comment_id") or sug.get("comment_ids"):
+            self.update_imported_comments_status(project_id, block_id=block_id, suggestion_id=str(sug.get("id") or ""), status="accepted")
+        if sug.get("source") == "rubric" and sug.get("rubric_id"):
+            rid = str(sug["rubric_id"])
+            cur_rub = self.get_rubric(project_id, rid)
+            if cur_rub:
+                self.update_rubric(project_id, rid, status="ok")
         self.log_decision(project_id, "accept_suggestion", "block", block_id, {"suggestion_id": sug.get("id")}, actor="human")
         return updated
 
@@ -2348,7 +2395,16 @@ class WorkbenchDB:
         blk = self.get_block(project_id, block_id)
         if not blk:
             return None
+        sug = blk.get("suggestion") or {}
         updated = self.set_block_suggestion(project_id, block_id, None)
+        if isinstance(sug, dict):
+            if sug.get("source") == "docx_comment" or sug.get("comment_id") or sug.get("comment_ids"):
+                self.update_imported_comments_status(project_id, block_id=block_id, suggestion_id=str(sug.get("id") or ""), status="dismissed")
+            if sug.get("source") == "rubric" and sug.get("rubric_id"):
+                rid = str(sug["rubric_id"])
+                cur_rub = self.get_rubric(project_id, rid)
+                if cur_rub and cur_rub.get("status") == "patch_ready":
+                    self.update_rubric(project_id, rid, status="warn")
         self.log_decision(project_id, "dismiss_suggestion", "block", block_id, {}, actor="human")
         return updated
 
@@ -2845,6 +2901,11 @@ class WorkbenchDB:
         yaml_path = pdir / "review_rubric.yaml"
 
         raw = self._read_yaml(yaml_path)
+        if raw is None:
+            # Read seed from pack's own review_rubric.yaml before falling back to pack-specific defaults
+            seed_path = self.config.pack_dir(pack_id) / "review_rubric.yaml"
+            if seed_path.exists() and seed_path.resolve() != yaml_path.resolve():
+                raw = self._read_yaml(seed_path)
         wrap_key: Optional[str] = None
         if isinstance(raw, dict):
             for k in ("rubrics", "items", "review_rubrics"):
@@ -2859,7 +2920,12 @@ class WorkbenchDB:
             items = list(raw)
         else:
             wrap_key = "rubrics"
-            items = [dict(x) for x in DEFAULT_REVIEW_RUBRICS]
+            pack_defaults = (
+                DEFAULT_INDUSTRIAL_PARK_RUBRICS
+                if pack_id == "industrial-park"
+                else (DEFAULT_HOSPITAL_RUBRICS if pack_id == "hospital" else DEFAULT_REVIEW_RUBRICS)
+            )
+            items = [dict(x) for x in pack_defaults]
 
         q_text = rubric["question"].strip()
         rid = rubric["id"]
@@ -3313,7 +3379,12 @@ class WorkbenchDB:
             },
         }
 
-    def restore_snapshot(self, project_id: str, snapshot_id: str) -> Dict[str, Any]:
+    def restore_snapshot(
+        self,
+        project_id: str,
+        snapshot_id: str,
+        current_vitals: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         """Auto-save a `pre_restore` safety snapshot, then atomically restore slots, blocks & interfaces."""
         snap = self.get_snapshot(project_id, snapshot_id, include_payload=True)
         if not snap:
@@ -3323,6 +3394,7 @@ class WorkbenchDB:
             project_id,
             label=f"回滚前自动备份（恢复至 {snap['label']}）",
             trigger_type="pre_restore",
+            vitals=current_vitals if current_vitals is not None else self.compute_basic_vitals(project_id),
         )
 
         payload = snap.get("payload") or {}
@@ -3833,3 +3905,73 @@ class WorkbenchDB:
             self.touch_project(project_id)
             self.log_decision(project_id, "delete_scheme", "scheme", scheme_id, {}, actor="human")
         return deleted
+
+    # ==================== v0.8.2 PERSISTED IMPORTED WORD COMMENTS ====================
+
+    def insert_imported_comment(self, project_id: str, item: Dict[str, Any]) -> Dict[str, Any]:
+        cid = str(item.get("id") or make_id("imp_cmt"))
+        now = str(item.get("created_at") or utc_now())
+        db_path = self.project_db_path(project_id)
+        with self._get_lock(db_path):
+            with self._connect(db_path) as conn:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO imported_docx_comments (
+                        id, filename, author, chapter_id, block_id, block_title,
+                        target_excerpt, comment_text, status, suggestion_id, ai_fallback_reason, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        cid,
+                        str(item.get("filename") or ""),
+                        str(item.get("author") or "审校专家"),
+                        str(item.get("chapter_id") or ""),
+                        str(item.get("block_id") or ""),
+                        str(item.get("block_title") or ""),
+                        str(item.get("target_excerpt") or item.get("anchor_text") or "")[:400],
+                        str(item.get("comment_text") or ""),
+                        str(item.get("status") or "pending"),
+                        str(item.get("suggestion_id") or ""),
+                        str(item.get("ai_fallback_reason") or ""),
+                        now,
+                    ),
+                )
+                row = conn.execute("SELECT * FROM imported_docx_comments WHERE id = ?", (cid,)).fetchone()
+        return dict(row) if row else {"id": cid}
+
+    def list_imported_comments(self, project_id: str, limit: int = 100) -> List[Dict[str, Any]]:
+        with self._connect(self.project_db_path(project_id)) as conn:
+            rows = conn.execute(
+                "SELECT * FROM imported_docx_comments ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def update_imported_comments_status(
+        self,
+        project_id: str,
+        block_id: str = "",
+        suggestion_id: str = "",
+        status: str = "accepted",
+    ) -> int:
+        if not block_id and not suggestion_id:
+            return 0
+        db_path = self.project_db_path(project_id)
+        with self._get_lock(db_path):
+            with self._connect(db_path) as conn:
+                if suggestion_id and block_id:
+                    cur = conn.execute(
+                        "UPDATE imported_docx_comments SET status = ? WHERE (suggestion_id = ? OR block_id = ?) AND status = 'pending'",
+                        (status, suggestion_id, block_id),
+                    )
+                elif suggestion_id:
+                    cur = conn.execute(
+                        "UPDATE imported_docx_comments SET status = ? WHERE suggestion_id = ? AND status = 'pending'",
+                        (status, suggestion_id),
+                    )
+                else:
+                    cur = conn.execute(
+                        "UPDATE imported_docx_comments SET status = ? WHERE block_id = ? AND status = 'pending'",
+                        (status, block_id),
+                    )
+                return int(cur.rowcount)

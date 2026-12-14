@@ -1,6 +1,6 @@
 pack_id: edu-school
-version: "1.0.0"
-updated_at: "2026-12-12"
+version: "0.8.2"
+updated_at: "2026-12-15"
 description: 团队常驻可复用专家审校清单（新建项目自动继承 is_team_pinned=true 条目，支持前端一键增删回写）
 
 rubrics:
@@ -9,8 +9,8 @@ rubrics:
     question: 高烈度设防地区（8度）新建学校是否依据国务院令第744号第16条与GB 55002-2021明确采用减隔震技术（如金属剪切型阻尼器、屈曲约束支撑）并说明单体落实方案？
     scope_chapters: [ch05, ch07, ch09]
     is_team_pinned: true
-    status: ok
-    finding_detail: 已在第5.2.4节明确1#实验楼、2#教学楼采用框架+金属剪切型阻尼器，3#综合楼24m大跨采用屈曲约束支撑，配套执行DB11/2075-2022。
+    status: pending
+    finding_detail: ""
     suggested_patch_block_id: ""
     suggested_patch_html: ""
 
@@ -19,18 +19,18 @@ rubrics:
     question: 绿色建筑三星标准、抗震减震阻尼器与装配式建筑（预制率≥40%）的专项增量造价是否在投资估算表与附表1中单列说明，防止财评评审核减工程费？
     scope_chapters: [ch05, ch07]
     is_team_pinned: true
-    status: warn
-    finding_detail: 第5.2.4节已明确绿建三星与金属阻尼器技术路线，建议在第7.1节投资估算及附表1中单列专项增量造价说明，防止财评会核减建安工程费。
-    suggested_patch_block_id: blk_ch07_1
-    suggested_patch_html: "<p><strong>7.1.2 专项政策增量造价单列说明：</strong>本估算工程费用中已单列绿色建筑三星级增量（外墙A级保温、≥70%绿色建材及光伏）、8度区金属剪切型阻尼器与屈曲约束支撑减震增量以及预制装配率≥40%构件增量费用，确保财评评审口径清晰可核。</p>"
+    status: pending
+    finding_detail: ""
+    suggested_patch_block_id: ""
+    suggested_patch_html: ""
 
   - id: rb_edu_03
     category: 新能源30%补助资金测算
     question: 复合新能源供热系统（地源热泵+空气源热泵）装机占比是否满足京发改〔2023〕1309号（≥60%）并测算30%市政府固定资产投资补助，且明确地源热泵须补做岩土热响应测试？
     scope_chapters: [ch05, ch07, ch08]
     is_team_pinned: true
-    status: ok
-    finding_detail: 第5.2.5–5.2.7节与第7.2节已明确100%可再生能源供热装机占比及30%补助申报条件，第5.2.7.4节已对缺失岩土热响应测试执行诚实留白并写入《客户提资单》。
+    status: pending
+    finding_detail: ""
     suggested_patch_block_id: ""
     suggested_patch_html: ""
 
@@ -39,17 +39,17 @@ rubrics:
     question: 生均用地与生均建面指标是否对标京教建〔2018〕11号与GB 50099-2011；用地紧凑需屋面叠加运动场时，隔声减振楼板与防抛物安全护栏是否充分论证？
     scope_chapters: [ch03, ch04, ch05]
     is_team_pinned: true
-    status: warn
-    finding_detail: 第4.1.4节已对标生均用地与地下复合开发方案，但第5.2.2节仅提及屋面设运动场，缺少计权撞击声压级（≤55dB）浮筑隔声楼板与2.4m防攀爬护栏指标论证。
-    suggested_patch_block_id: blk_ch05_2
-    suggested_patch_html: "<p><strong>5.2.9 屋面运动场声学隔振与高密度安全专项论证：</strong>针对 2.4 公顷紧凑用地屋面叠加运动场方案，采用浮筑隔声楼板（计权撞击声压级 ≤55dB）消除对下方风雨操场与教学区噪声干扰，屋面周边设置 2.4m 防攀爬安全护栏与防抛物挑檐，全面回应规划评审关注点。</p>"
+    status: pending
+    finding_detail: ""
+    suggested_patch_block_id: ""
+    suggested_patch_html: ""
 
   - id: rb_edu_05
     category: 车位与交通组织
     question: 地下机动车位配建（DB11/T 1813-2020）、平战结合人防工程面积（京人防发〔2020〕106号 ≥地上9%）及上下学接送流线人车分流组织是否核对一致？
     scope_chapters: [ch03, ch04, ch05, ch06]
     is_team_pinned: true
-    status: ok
-    finding_detail: 人防工程按地上建面9%核定为1,728m²，平时作地下车库使用（43–45个车位，待核评审纪要差异），主出入口与接送区实行人车分流。
+    status: pending
+    finding_detail: ""
     suggested_patch_block_id: ""
     suggested_patch_html: ""

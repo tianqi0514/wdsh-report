@@ -214,10 +214,10 @@
         <button class="wbtn" onmousedown="event.preventDefault()" onclick="execFormat('insertUnorderedList')" title="项目列表">• 列表</button>
         <div class="wsep"></div>
         <button class="wbtn" onmousedown="event.preventDefault()" onclick="openQuickRefModal()">§ 插规范/政策</button>
-        <button class="wbtn" onmousedown="event.preventDefault()" onclick="toggleFactStrip(true)">⊞ 插参数</button>
+        <button class="wbtn" id="btn-ribbon-insert-slot" onmousedown="event.preventDefault()" onclick="openSlotPickerPopover(event)" title="选择项目参数并向当前正文段插入联动芯片">⊞ 插参数</button>
         <div class="wsep"></div>
         <button class="wbtn active" id="btn-rev-mode" onmousedown="event.preventDefault()" onclick="toggleRevisionMode()">✎ 修订建议态</button>
-        <button class="wbtn" onmousedown="event.preventDefault()" onclick="toggleActiveBlockLock()">🔒 锁当前段</button>
+        <button class="wbtn" id="btn-ribbon-lock-blk" onmousedown="event.preventDefault()" onclick="toggleActiveBlockLock()">🔒 锁当前段</button>
         <div class="wsep"></div>
         <button class="wbtn active" onmousedown="event.preventDefault()" onclick="openSlashMenuAtBtn(event)">/ 13 条命令</button>
       </div>
@@ -365,7 +365,7 @@
         <div class="chat-stream" id="chat-stream"></div>
 
         <div class="floating-dock">
-          <div class="quick-chips">
+          <div class="quick-chips" id="copilot-quick-chips">
             <button class="qchip" onclick="runSlashFromUi('/比差异')">/比差异</button>
             <button class="qchip" onclick="runSlashFromUi('/审校')">/审校 V1-V10</button>
             <button class="qchip" onclick="sendQuick('/查依据 地源热泵 30% 补助')">/查依据 新能源补助</button>
@@ -553,6 +553,16 @@
   <div class="pop-controls" id="pop-controls"></div>
 </div>
 
+<!-- REAL PARAMETER CHIP PICKER POPOVER (RIBBON ⊞ 插参数 & /插参数) -->
+<div class="slot-picker-popover" id="slot-picker-popover" onclick="event.stopPropagation()">
+  <div class="slot-picker-head">
+    <span>⊞ 选择参数并插入正文联动芯片</span>
+    <span class="pop-close" onclick="closeSlotPickerPopover()">✕</span>
+  </div>
+  <input id="slot-picker-search" class="slot-picker-search" type="text" placeholder="筛选参数名或槽位键（如 办学规模 / 总投资 / 建面）…" oninput="renderSlotPickerList(this.value)" />
+  <div class="slot-picker-list" id="slot-picker-list"></div>
+</div>
+
 <!-- FLOATING TEXT-SELECTION FORMATTING BUBBLE -->
 <div class="sel-bubble" id="sel-bubble" onmousedown="event.preventDefault()">
   <button onclick="execFormat('bold')"><strong>B</strong></button>
@@ -562,7 +572,7 @@
   <button onclick="askCopilotAboutSelection()">💬 问副驾</button>
   <button onclick="openQuickRefModal();closeSelBubble()">§ 插依据</button>
   <button onclick="lockSelectedBlock();closeSelBubble()">🔒 锁段</button>
-  <button onclick="closeSelBubble();openSlashMenuAtBtn(event)">/ 命令</button>
+  <button onclick="openSlashMenuFromBubble(event)">/ 命令</button>
 </div>
 
 <!-- 13-COMMAND SLASH PALETTE -->

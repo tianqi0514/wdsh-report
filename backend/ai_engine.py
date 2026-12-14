@@ -632,6 +632,7 @@ def _normalize_action_item(
         type_labels = {
             "open_tab": "打开相关面板",
             "focus_slot": "查看参数溯源",
+            "open_slot_picker": "选择并插入参数芯片",
             "insert_html": "插入参数芯片",
             "open_diff_modal": "打开差异裁决台",
             "refresh_all": "刷新全篇指标",
@@ -2548,9 +2549,15 @@ class AIEngine:
     ) -> Dict[str, Any]:
         """Execute any of the 13 `/` commands with real DB / calc / verify / AI actions."""
         raw_cmd = (cmd or "").strip()
-        if not raw_cmd.startswith("/"):
-            raw_cmd = "/" + raw_cmd
         arg = (arg or "").strip()
+        if raw_cmd and any(ch.isspace() for ch in raw_cmd):
+            parts = raw_cmd.split(None, 1)
+            raw_cmd = parts[0].strip()
+            extra_arg = parts[1].strip() if len(parts) > 1 else ""
+            if extra_arg:
+                arg = f"{extra_arg} {arg}".strip() if arg else extra_arg
+        if raw_cmd and not raw_cmd.startswith("/"):
+            raw_cmd = "/" + raw_cmd
 
         handlers: Dict[str, Callable[..., Dict[str, Any]]] = {
             "/查依据": self._cmd_search_refs,
@@ -2575,6 +2582,7 @@ class AIEngine:
                 "ok": False,
                 "message": f"未识别命令 `{raw_cmd}`。支持 13 条命令：" + "、".join(handlers.keys()),
                 "action": None,
+                "actions": [],
                 "data": {"supported_commands": list(handlers.keys())},
             }
         try:
@@ -2583,6 +2591,15 @@ class AIEngine:
             res.setdefault("ok", True)
             if res.get("action"):
                 res["action"] = _normalize_action_item(res["action"], default_cmd=raw_cmd)
+            if "actions" not in res or not isinstance(res.get("actions"), list):
+                res["actions"] = [res["action"]] if res.get("action") else []
+            else:
+                norm_list = []
+                for a in res["actions"]:
+                    na = _normalize_action_item(a, default_cmd=raw_cmd)
+                    if na:
+                        norm_list.append(na)
+                res["actions"] = norm_list
             return res
         except Exception as exc:
             return {
@@ -2590,6 +2607,7 @@ class AIEngine:
                 "ok": False,
                 "message": f"执行 `{raw_cmd}` 时发生错误：{self._redact(str(exc))}",
                 "action": None,
+                "actions": [],
                 "data": {},
             }
 
@@ -2791,27 +2809,56 @@ class AIEngine:
 
     def _cmd_insert_slot(self, project_id: str, arg: str, chapter_id: Optional[str], block_id: Optional[str]) -> Dict[str, Any]:
         slots = self.db.list_slots(project_id) if hasattr(self.db, "list_slots") else []
+        t_blk = self._resolve_target_block(project_id, chapter_id, block_id)
+        resolved_bid = block_id or (t_blk.get("id") if isinstance(t_blk, dict) else None)
+        q = arg.strip().lower()
+
+        # Bare `/插参数` (no explicit slot argument): open interactive slot picker instead of blindly injecting an arbitrary slot!
+        if not q:
+            return {
+                "ok": True,
+                "message": "请选择要插入当前段落的联动参数芯片（已为您打开参数选择器，或直接输入 `/插参数 参数名` 如 `/插参数 class_count`）。",
+                "action": {
+                    "type": "open_slot_picker",
+                    "label": "选择并插入参数芯片",
+                    "cmd": "/插参数",
+                    "block_id": resolved_bid,
+                },
+                "data": {
+                    "block_id": resolved_bid,
+                    "available_slots": [
+                        {
+                            "slot_key": s.get("slot_key"),
+                            "label": s.get("label"),
+                            "value": s.get("value"),
+                            "unit": _clean_unit(s.get("unit")),
+                        }
+                        for s in slots[:40]
+                    ],
+                },
+            }
+
         target = None
-        q = arg.lower()
-        if q:
+        for s in slots:
+            if str(s.get("slot_key", "")).lower() == q or str(s.get("label", "")).lower() == q:
+                target = s
+                break
+        if target is None:
             for s in slots:
-                if str(s.get("slot_key", "")).lower() == q or str(s.get("label", "")).lower() == q:
+                if q in str(s.get("slot_key", "")).lower() or q in str(s.get("label", "")).lower():
                     target = s
                     break
-            if target is None:
-                for s in slots:
-                    if q in str(s.get("slot_key", "")).lower() or q in str(s.get("label", "")).lower():
-                        target = s
-                        break
-        else:
-            confirmed = [s for s in slots if s.get("value") is not None]
-            target = confirmed[0] if confirmed else (slots[0] if slots else None)
 
         if target is None:
             return {
                 "ok": False,
-                "message": f"未找到可插入的参数「{arg}」，请在「项目参数表」中查看可用槽位键。",
-                "action": None,
+                "message": f"未找到可插入的参数「{arg}」，请点击参数选择器或在「项目参数表」中查看可用槽位键。",
+                "action": {
+                    "type": "open_slot_picker",
+                    "label": "打开参数选择器",
+                    "cmd": "/插参数",
+                    "block_id": resolved_bid,
+                },
                 "data": {"available_slots": [s.get("slot_key") for s in slots[:20]]},
             }
 
@@ -2820,12 +2867,51 @@ class AIEngine:
         unit = _clean_unit(target.get("unit"))
         display = f"{val}{unit}" if val is not None else "待补参数"
         chip_html = f'<span class="slot-chip" data-slot-key="{html_lib.escape(sk)}">{html_lib.escape(display)}</span>'
-        resolved_bid = block_id
-        if not resolved_bid:
-            t_blk = self._resolve_target_block(project_id, chapter_id, block_id)
-            resolved_bid = t_blk.get("id") if isinstance(t_blk, dict) else None
+
+        # STRICT V7 GUARD: if target block is human-locked, emit non-destructive suggestion card instead of overwriting!
+        if isinstance(t_blk, dict) and bool(t_blk.get("locked")):
+            orig_html = str(t_blk.get("html_content") or "")
+            append_p = f"<p>【关联参数】{html_lib.escape(str(target.get('label') or sk))}：{chip_html}</p>"
+            proposed_html = (orig_html + "\n" + append_p) if orig_html.strip() else append_p
+            suggestion = {
+                "id": f"sug-slot-{uuid.uuid4().hex[:8]}",
+                "title": f"插入参数芯片：{target.get('label') or sk}",
+                "reason": f"块「{t_blk.get('title')}」已人工锁定（V7保护），以红绿建议卡形式提议插入参数芯片 `{sk}` = `{display}`",
+                "old_excerpt": _trim_on_sentence(_strip_html(orig_html), 180),
+                "new_excerpt": f"补充关联参数：{target.get('label') or sk} = {display}",
+                "proposed_html": proposed_html,
+                "changed_slots": sorted(set(list(t_blk.get("slot_keys") or []) + [sk])),
+                "verdict": "insert_slot",
+                "source": "slash_insert_slot",
+                "created_at": _now_iso(),
+            }
+            if hasattr(self.db, "set_block_suggestion"):
+                self.db.set_block_suggestion(project_id, t_blk["id"], suggestion)
+            return {
+                "ok": True,
+                "locked": True,
+                "message": f"🔒 块「{t_blk.get('title')}」处于人工锁定态（V7 保护），已生成插入 **{target.get('label')}** (`{display}`) 的红绿修订建议卡供您确认。",
+                "action": {
+                    "type": "refresh_block",
+                    "label": f"查看「{t_blk.get('title')}」参数插入建议卡",
+                    "cmd": f"/插参数 {sk}",
+                    "block_id": t_blk["id"],
+                    "chapter_id": t_blk.get("chapter_id"),
+                    "locked": True,
+                },
+                "data": {
+                    "slot": target,
+                    "slot_key": sk,
+                    "block_id": t_blk["id"],
+                    "html": chip_html,
+                    "locked": True,
+                    "suggestion": suggestion,
+                },
+            }
+
         return {
             "ok": True,
+            "locked": False,
             "message": f"已生成参数芯片 **{target.get('label')}** (`{sk}` = `{display}`)，已同步插入正文并关联单一真相源。",
             "action": {
                 "type": "insert_html",
@@ -2834,8 +2920,9 @@ class AIEngine:
                 "block_id": resolved_bid,
                 "html": chip_html,
                 "slot_key": sk,
+                "locked": False,
             },
-            "data": {"slot": target, "slot_key": sk, "block_id": resolved_bid, "html": chip_html},
+            "data": {"slot": target, "slot_key": sk, "block_id": resolved_bid, "html": chip_html, "locked": False},
         }
 
     def _cmd_compare_diffs(self, project_id: str, arg: str, chapter_id: Optional[str], block_id: Optional[str]) -> Dict[str, Any]:
@@ -3448,6 +3535,34 @@ class AIEngine:
         confirmed = [s for s in slots if s.get("status") in {"confirmed", "derived"} and s.get("value") is not None]
         confirmed_keys = {s["slot_key"] for s in confirmed if s.get("slot_key")}
         missing = [s for s in slots if s.get("status") == "missing" or s.get("value") is None]
+
+        # Honest blank-block guard: on fill_blank, if required blank_meta slots are STILL missing,
+        # do NOT overwrite the blank card or promote to ready — keep honest pending state!
+        if act == "fill_blank":
+            bm_chk = blk.get("blank_meta") or {}
+            req_slots_chk = [
+                str(k).strip()
+                for k in (
+                    [bm_chk.get("missing_slot"), bm_chk.get("missing_slot_key")]
+                    + list(bm_chk.get("missing_slots") or [])
+                )
+                if k and str(k).strip()
+            ]
+            still_missing = [k for k in req_slots_chk if k not in confirmed_keys]
+            if still_missing:
+                label_map = {s.get("slot_key"): (s.get("label") or s.get("slot_key")) for s in slots}
+                miss_disp = "、".join(f"{label_map.get(k, k)}({k})" for k in still_missing)
+                warn_msg = f"仍有缺失核心参数（{miss_disp}）未补录，严格遵守诚实留白原则暂不自动补全正文，请先在参数表或留白卡填入原件数值。"
+                return {
+                    "ok": False,
+                    "action": act,
+                    "block_id": block_id,
+                    "missing_slots": still_missing,
+                    "reply": warn_msg,
+                    "message": warn_msg,
+                    "block": blk,
+                    "suggestion": None,
+                }
         refs = [r for r in (self.db.list_refs(project_id) if hasattr(self.db, "list_refs") else []) if r.get("status") != "superseded"]
         adopted_refs = [r for r in refs if r.get("adopted")] or refs[:15]
         ref_lookup = self._build_ref_lookup(refs, pack=pack)
@@ -3647,6 +3762,7 @@ class AIEngine:
                 **blk,
                 "stage": new_stage,
                 "html_content": new_html,
+                "raw_summary_html": "",  # Clear stale pre-edit summary so next /精简 regenerates fresh AI summary
                 "is_collapsed": 0,
                 "slot_keys": extracted_slots,
                 "ref_ids": extracted_refs,
@@ -4604,6 +4720,28 @@ class AIEngine:
 
         is_fallback = False
         if not candidate_blocks:
+            # If DeepSeek is configured and failed while this chapter ALREADY has real drafted prose,
+            # NEVER overwrite existing good content with a 1-sentence deterministic fallback stub!
+            existing_prose = [
+                b for b in (ctx.get("existing_blocks") or [])
+                if b.get("stage") == "ready" and len(_strip_html(b.get("html_content") or "")) >= 40
+            ]
+            if llm_error and existing_prose:
+                lint_res_err = self._run_verify_fn(verify_fn, project_id, chapter_id)
+                return {
+                    "ok": False,
+                    "chapter_id": chapter_id,
+                    "mode": mode,
+                    "model": "error",
+                    "heal_rounds": 0,
+                    "lint_summary": lint_res_err.get("summary") or {"pass": False, "open": len(lint_res_err.get("findings") or [])},
+                    "blocks": ctx["existing_blocks"],
+                    "suggestions_created": 0,
+                    "preserved_locked_blocks": [b["id"] for b in ctx["existing_blocks"] if b.get("locked")],
+                    "locked_preserved_count": sum(1 for b in ctx["existing_blocks"] if b.get("locked")),
+                    "llm_error": llm_error,
+                    "message": f"AI 写章调用失败（已完整保留原有段落未覆盖）：{llm_error}",
+                }
             is_fallback = True
             used_model = "deterministic"
             candidate_blocks = self._deterministic_fallback_blocks(ctx, chapter_id)
@@ -5540,8 +5678,8 @@ class AIEngine:
         candidates: List[Dict[str, Any]] = []
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         code_re = re.compile(
-            r"(?:GB/T|GB|JGJ/T|JGJ|DB11/T|DB11|建标)\s*[0-9A-Za-z\-\.]+|"
-            r"(?:京发改|发改投资规|自然资发|财预|国卫规划发|卫规财发)〔\d{4}〕\d+号|国务院令第?\d+号"
+            r"(?:GB/T|GB|GBJ|JGJ/T|JGJ|DB11/T|DB11/|DB11|CJJ/T|CJJ|CECA/GC|建标)\s*[0-9A-Za-z\-\.]+|"
+            r"[\u4e00-\u9fa5]{2,8}〔\d{4}〕\d+号|国务院令第?\d+号"
         )
 
         seen_urls = set()
@@ -5669,6 +5807,7 @@ class AIEngine:
             orig_plain = _strip_html(orig_html)
             proposed_html = ""
             used_model = "deterministic"
+            cmt_llm_error: Optional[str] = None
 
             if self._has_deepseek_key():
                 user_prompt = (
@@ -5700,14 +5839,21 @@ class AIEngine:
                     parsed = _extract_json_blob(content)
                     if isinstance(parsed, dict) and parsed.get("proposed_html"):
                         proposed_html = str(parsed["proposed_html"]).strip()
-                except Exception:
+                    else:
+                        cmt_llm_error = "模型未返回有效 proposed_html"
+                except Exception as exc:
+                    cmt_llm_error = self._last_llm_error or self._redact(str(exc))[:220]
                     proposed_html = ""
+            else:
+                cmt_llm_error = "未配置 DeepSeek API Key（离线模式）"
 
+            ai_fallback_reason = ""
             if not proposed_html:
                 used_model = "deterministic"
+                ai_fallback_reason = cmt_llm_error or "offline_mode"
                 note_p = (
-                    f"<p><strong>【离线 Word 批注修订响应（{html_lib.escape(author)}）】</strong>"
-                    f"已针对批注意见「{html_lib.escape(comment_text)}」补充核验说明，请结合已确认参数与现行规范审定后采纳。</p>"
+                    f"<p><strong>【离线 Word 批注修订响应（{html_lib.escape(author)} · AI 降级占位）】</strong>"
+                    f"待按批注意见「{html_lib.escape(comment_text)}」人工完善本段论述（原因：{html_lib.escape(ai_fallback_reason)}）。</p>"
                 )
                 proposed_html = (orig_html + "\n" + note_p) if orig_html else note_p
 
@@ -5733,9 +5879,12 @@ class AIEngine:
                 "proposed_html": proposed_html,
                 "changed_slots": blk.get("slot_keys") or [],
                 "verdict": "docx_comment_patch",
+                "source": "docx_comment",
                 "source_comment_id": str(item.get("comment_id") or ""),
                 "author": author,
                 "model": used_model,
+                "llm_error": cmt_llm_error if ai_fallback_reason else None,
+                "ai_fallback_reason": ai_fallback_reason or None,
                 "created_at": _now_iso(),
             }
             if hasattr(self.db, "set_block_suggestion"):
@@ -5745,13 +5894,16 @@ class AIEngine:
                 "docx_comment_patch",
                 "block",
                 bid,
-                {"comment_id": item.get("comment_id"), "author": author, "model": used_model},
+                {"comment_id": item.get("comment_id"), "author": author, "model": used_model, "ai_fallback_reason": ai_fallback_reason},
                 actor="ai",
             )
             enriched["block_title"] = enriched.get("block_title") or blk.get("title") or bid
             enriched["chapter_id"] = enriched.get("chapter_id") or blk.get("chapter_id")
             enriched["suggestion_created"] = True
             enriched["suggestion"] = suggestion
+            if ai_fallback_reason:
+                enriched["llm_error"] = cmt_llm_error
+                enriched["ai_fallback_reason"] = ai_fallback_reason
             return enriched
 
         if len(matched_comments) <= 1:
@@ -5913,6 +6065,7 @@ class AIEngine:
         proposed_html = ""
         diff_summary = ""
         used_model = "deterministic"
+        br_patch_llm_error: Optional[str] = None
 
         if self._has_deepseek_key():
             slot_summary = "\n".join(
@@ -5961,19 +6114,26 @@ class AIEngine:
                 if isinstance(parsed, dict) and parsed.get("proposed_html"):
                     proposed_html = str(parsed["proposed_html"]).strip()
                     diff_summary = str(parsed.get("diff_summary") or "").strip()
-            except Exception:
+                else:
+                    br_patch_llm_error = "模型未返回有效 proposed_html"
+            except Exception as exc:
+                br_patch_llm_error = self._last_llm_error or self._redact(str(exc))[:220]
                 proposed_html = ""
+        else:
+            br_patch_llm_error = "未配置 DeepSeek API Key（离线模式）"
 
-        # Deterministic offline fallback so tests & offline mode always produce a crisp, grounded patch card
+        ai_fallback_reason = ""
+        # Honest fallback when offline/error: always record llm_error + ai_fallback_reason
         if not proposed_html:
             used_model = "deterministic"
+            ai_fallback_reason = br_patch_llm_error or "offline_mode"
             cite_markup = cite_pill_hint or (html_lib.escape(standard_ref) if standard_ref else "现行强制性规范")
             graph_snip = _strip_html(graph_context_lines[0])[:160] if graph_context_lines else ""
             fix_body = (
                 suggested_fix
                 if (suggested_fix and "<p" in suggested_fix.lower())
                 else (
-                    f"<p><strong>【盲审合规补强】</strong>依据 {cite_markup} 及项目经确认单一真相源参数，针对「{html_lib.escape(finding_title)}」补充核验说明："
+                    f"<p><strong>【盲审合规补强（待人工审定）】</strong>依据 {cite_markup} 及项目经确认单一真相源参数，针对「{html_lib.escape(finding_title)}」补充核验说明："
                     f"{html_lib.escape(_trim_on_sentence(finding_detail, 140))}"
                     + (f"（权威条文依据：{html_lib.escape(graph_snip)}）" if graph_snip else "")
                     + "</p>"
@@ -6005,7 +6165,7 @@ class AIEngine:
             "reason": reason_text,
             "diff_summary": diff_summary or _trim_on_sentence(finding_detail, 90),
             "old_excerpt": _trim_on_sentence(orig_plain, 220),
-            "new_excerpt": html_lib.escape(_trim_on_sentence(new_plain, 260)),
+            "new_excerpt": _trim_on_sentence(new_plain, 260),
             "proposed_html": proposed_html,
             "changed_slots": list(target_blk.get("slot_keys") or []),
             "verdict": "盲审建议卡",
@@ -6016,6 +6176,8 @@ class AIEngine:
             "block_title": resolved_title,
             "locked": bool(target_blk.get("locked")),
             "model": used_model,
+            "llm_error": br_patch_llm_error if ai_fallback_reason else None,
+            "ai_fallback_reason": ai_fallback_reason or None,
             "created_at": _now_iso(),
         }
         return suggestion

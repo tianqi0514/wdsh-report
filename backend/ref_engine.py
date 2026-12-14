@@ -143,7 +143,7 @@ def upload_policy_file(
     stored_path = uploads_dir / f"{make_id('pol')}_{safe_name}"
     stored_path.write_bytes(file_bytes)
 
-    pages = doc_parser.parse_document_bytes(filename, file_bytes)
+    pages, parse_meta = doc_parser.parse_document_bytes_with_meta(filename, file_bytes)
     full_text = "\n\n".join(f"[{p['page']}]\n{p['text']}" for p in pages if p.get("text"))
     stem = Path(filename).stem
     inferred_code = code.strip() or stem
@@ -177,6 +177,9 @@ def upload_policy_file(
                 }
             )
 
+    ocr_warning = str(parse_meta.get("warning") or "")
+    summary_text = first_para or ocr_warning or f"用户上传政策文件：{filename}"
+
     ref = db.upsert_ref(
         project_id,
         {
@@ -191,11 +194,27 @@ def upload_policy_file(
             "url": "",
             "adopted": 1,
             "clauses": clauses,
-            "summary": first_para or f"用户上传政策文件：{filename}",
+            "summary": summary_text,
             "full_text": full_text,
         },
     )
-    db.log_decision(project_id, "upload_policy_ref", "ref", ref["id"], {"filename": filename, "code": inferred_code}, actor="human")
+    ref["is_scanned_pdf"] = bool(parse_meta.get("is_scanned_pdf"))
+    ref["scanned_pages"] = list(parse_meta.get("scanned_pages") or [])
+    ref["ocr_status"] = str(parse_meta.get("ocr_status") or "not_needed")
+    ref["ocr_warning"] = ocr_warning
+    db.log_decision(
+        project_id,
+        "upload_policy_ref",
+        "ref",
+        ref["id"],
+        {
+            "filename": filename,
+            "code": inferred_code,
+            "is_scanned_pdf": ref["is_scanned_pdf"],
+            "ocr_status": ref["ocr_status"],
+        },
+        actor="human",
+    )
     return ref
 
 

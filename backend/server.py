@@ -128,15 +128,45 @@ class _FallbackAIEngine:
         return {"reply": "AI 引擎未配置 DeepSeek Key，当前仅运行确定性功能。", "model": "fallback", "actions": []}
 
     def run_slash_command(self, project_id: str, cmd: str, arg: str = "", chapter_id: Optional[str] = None, block_id: Optional[str] = None) -> Dict[str, Any]:
-        return {"cmd": cmd, "ok": True, "message": f"已收到命令 {cmd}", "action": "noop", "data": {}}
+        return {
+            "cmd": cmd,
+            "ok": False,
+            "message": f"AI 引擎未配置或加载失败，无法执行命令 {cmd}。",
+            "action": None,
+            "actions": [],
+            "data": {},
+            "llm_error": "ai_engine_unavailable",
+        }
 
     def write_chapter(self, project_id: str, chapter_id: str, mode: str = "full", verify_fn: Any = None) -> Dict[str, Any]:
-        return {"chapter_id": chapter_id, "mode": mode, "model": "fallback", "heal_rounds": 0, "lint_summary": {"pass": True}, "blocks": self.db.get_chapter_blocks(project_id, chapter_id), "suggestions_created": 0}
+        return {
+            "chapter_id": chapter_id,
+            "mode": mode,
+            "model": "fallback",
+            "ok": False,
+            "llm_error": "ai_engine_unavailable",
+            "heal_rounds": 0,
+            "lint_summary": {"pass": False},
+            "blocks": self.db.get_chapter_blocks(project_id, chapter_id),
+            "suggestions_created": 0,
+        }
 
-    def start_wave_job(self, project_id: str, chapters: Optional[List[str]] = None) -> Dict[str, Any]:
-        chs = [{"chapter_id": c["id"], "wave": c["wave"], "status": "done", "model": "fallback", "elapsed_s": 0.1, "heal_rounds": 0, "lint_pass": True, "error": ""} for c in self.db.list_chapters(project_id)]
+    def start_wave_job(self, project_id: str, chapters: Optional[List[str]] = None, mode: str = "full") -> Dict[str, Any]:
+        chs = [
+            {
+                "chapter_id": c["id"],
+                "wave": c["wave"],
+                "status": "error",
+                "model": "fallback",
+                "elapsed_s": 0.0,
+                "heal_rounds": 0,
+                "lint_pass": False,
+                "error": "AI 引擎未配置",
+            }
+            for c in self.db.list_chapters(project_id)
+        ]
         job = self.db.create_wave_job(project_id, chs)
-        return self.db.update_wave_job(project_id, job["id"], status="done", current_wave=3, chapters=chs, finished_at=utc_now()) or job
+        return self.db.update_wave_job(project_id, job["id"], status="error", current_wave=0, chapters=chs, finished_at=utc_now()) or job
 
     def run_blind_review(self, project_id: str, chapter_id: Optional[str] = None) -> Dict[str, Any]:
         return self.db.save_blind_review(project_id, {"chapter_id": chapter_id or "", "model": "fallback", "summary": "AI 引擎未配置", "items": []})
@@ -537,6 +567,7 @@ class WorkbenchApp:
         )
 
         ai_suggestions_by_cid: Dict[str, Dict[str, Any]] = {}
+        ai_global_err = ""
         if generate_patches and matched:
             if self.ai is not None and hasattr(self.ai, "process_docx_comments"):
                 try:
@@ -545,58 +576,155 @@ class WorkbenchApp:
                         for item in ai_out:
                             if isinstance(item, dict) and item.get("comment_id"):
                                 ai_suggestions_by_cid[str(item["comment_id"])] = item
-                except Exception:
+                except Exception as exc:
                     ai_suggestions_by_cid = {}
+                    ai_global_err = f"AI 批注处理异常: {type(exc).__name__}: {exc}"
+            else:
+                ai_global_err = "当前 AI 引擎未启用 process_docx_comments"
+
+        # Group comments by block_id so multiple comments targeting the SAME block merge cleanly instead of overwriting!
+        groups_by_bid: Dict[str, List[Dict[str, Any]]] = {}
+        for item in matched:
+            groups_by_bid.setdefault(item["block_id"] or "", []).append(item)
+
+        sug_by_bid: Dict[str, Tuple[Optional[Dict[str, Any]], bool, str]] = {}
+        if generate_patches:
+            for bid, grp in groups_by_bid.items():
+                if not bid:
+                    continue
+                cur_blk = self.db.get_block(project_id, bid)
+                if not cur_blk:
+                    continue
+                orig_html = cur_blk.get("html_content") or ""
+                plain_old = re.sub(r"<[^>]+>", " ", orig_html).strip()
+
+                if len(grp) == 1:
+                    item0 = grp[0]
+                    cid0 = item0["comment_id"]
+                    ai_item = ai_suggestions_by_cid.get(cid0) or {}
+                    fb_reason = str(ai_item.get("ai_fallback_reason") or ai_item.get("llm_error") or "")
+                    if isinstance(ai_item.get("suggestion"), dict):
+                        s_obj = dict(ai_item["suggestion"])
+                        s_obj["source"] = "docx_comment"
+                        s_obj.setdefault("comment_id", cid0)
+                        s_obj.setdefault("comment_ids", [cid0])
+                        if fb_reason and not s_obj.get("ai_fallback_reason"):
+                            s_obj["ai_fallback_reason"] = fb_reason
+                        self.db.set_block_suggestion(project_id, bid, s_obj)
+                        sug_by_bid[bid] = (s_obj, True, fb_reason)
+                    elif cur_blk.get("suggestion") and ai_item.get("suggestion_created"):
+                        s_obj = dict(cur_blk["suggestion"])
+                        s_obj["source"] = "docx_comment"
+                        s_obj.setdefault("comment_id", cid0)
+                        s_obj.setdefault("comment_ids", [cid0])
+                        self.db.set_block_suggestion(project_id, bid, s_obj)
+                        sug_by_bid[bid] = (s_obj, True, fb_reason)
+                    else:
+                        reason_txt = fb_reason or ai_global_err or "AI 批注改写暂不可用，已整理为人工复核清单建议卡"
+                        note_html = (
+                            f"{orig_html}"
+                            f"<p><strong>【待人工核定 · Word 批注（{item0['author']}）】</strong>"
+                            f"批注意见：{item0['comment_text']}（注：AI 自动改写未就绪，请人工补充具体技术修订后采纳）</p>"
+                        )
+                        s_obj = {
+                            "id": make_id("sug_cmt"),
+                            "source": "docx_comment",
+                            "reason": f"离线 Word 批注待复核（{item0['author']}：{item0['comment_text'][:80]}）",
+                            "comment_id": cid0,
+                            "comment_ids": [cid0],
+                            "author": item0["author"],
+                            "old_excerpt": plain_old[:220],
+                            "new_excerpt": f"待按 {item0['author']} 批注核定：{item0['comment_text'][:180]}",
+                            "proposed_html": note_html,
+                            "ai_fallback_reason": reason_txt,
+                            "changed_slots": [],
+                            "verdict": "待人工确认",
+                            "created_at": utc_now(),
+                        }
+                        self.db.set_block_suggestion(project_id, bid, s_obj)
+                        sug_by_bid[bid] = (s_obj, True, reason_txt)
+                else:
+                    # Merge all comments for this block cleanly into ONE combined PatchSuggestion!
+                    appended_fragments: List[str] = []
+                    reasons_list: List[str] = []
+                    authors_list: List[str] = []
+                    cids_list: List[str] = []
+                    fb_reasons: List[str] = []
+                    for it in grp:
+                        cid_i = it["comment_id"]
+                        cids_list.append(cid_i)
+                        if it["author"] not in authors_list:
+                            authors_list.append(it["author"])
+                        ai_it = ai_suggestions_by_cid.get(cid_i) or {}
+                        ai_sug = ai_it.get("suggestion") if isinstance(ai_it.get("suggestion"), dict) else None
+                        fb_i = str(ai_it.get("ai_fallback_reason") or ai_it.get("llm_error") or "")
+                        if ai_sug and ai_sug.get("proposed_html"):
+                            p_html = str(ai_sug["proposed_html"])
+                            # Extract only the newly appended suffix if AI prefixed orig_html
+                            if orig_html and p_html.startswith(orig_html):
+                                delta_frag = p_html[len(orig_html) :].strip()
+                            else:
+                                delta_frag = p_html.strip()
+                            if delta_frag:
+                                appended_fragments.append(delta_frag)
+                            reasons_list.append(f"{it['author']}：{it['comment_text'][:60]}")
+                            if fb_i:
+                                fb_reasons.append(fb_i)
+                        else:
+                            r_fb = fb_i or ai_global_err or "AI 批注改写暂不可用，已整理为人工复核清单"
+                            fb_reasons.append(r_fb)
+                            appended_fragments.append(
+                                f"<p><strong>【待人工核定 · Word 批注（{it['author']}）】</strong>"
+                                f"批注意见：{it['comment_text']}</p>"
+                            )
+                            reasons_list.append(f"{it['author']}：{it['comment_text'][:60]}")
+                    merged_html = orig_html + ("\n" if orig_html and appended_fragments else "") + "\n".join(appended_fragments)
+                    merged_fb = "；".join(dict.fromkeys(fb_reasons))
+                    s_obj = {
+                        "id": make_id("sug_cmt"),
+                        "source": "docx_comment",
+                        "reason": f"合并 {len(grp)} 条离线 Word 批注修订建议（{'；'.join(reasons_list)[:140]}）",
+                        "comment_id": cids_list[0],
+                        "comment_ids": cids_list,
+                        "author": " / ".join(authors_list),
+                        "old_excerpt": plain_old[:220],
+                        "new_excerpt": f"合并 {len(grp)} 条批注修订：{'；'.join(reasons_list)[:200]}",
+                        "proposed_html": merged_html,
+                        "ai_fallback_reason": merged_fb,
+                        "changed_slots": [],
+                        "verdict": "待人工确认",
+                        "created_at": utc_now(),
+                    }
+                    self.db.set_block_suggestion(project_id, bid, s_obj)
+                    sug_by_bid[bid] = (s_obj, True, merged_fb)
 
         results: List[Dict[str, Any]] = []
         for item in matched:
-            cid = item["comment_id"]
             bid = item["block_id"]
-            suggestion_obj = None
-            suggestion_created = False
-
-            if generate_patches and bid:
-                ai_item = ai_suggestions_by_cid.get(cid)
-                if ai_item and isinstance(ai_item.get("suggestion"), dict):
-                    suggestion_obj = ai_item["suggestion"]
-                    suggestion_created = True
-                    # Ensure persisted on block without overwriting html_content
-                    cur_blk = self.db.get_block(project_id, bid)
-                    if cur_blk and cur_blk.get("suggestion") != suggestion_obj:
-                        self.db.set_block_suggestion(project_id, bid, suggestion_obj)
-                else:
-                    cur_blk = self.db.get_block(project_id, bid)
-                    if cur_blk:
-                        # Check if ai_engine already persisted suggestion directly on the block
-                        if cur_blk.get("suggestion") and ai_item and ai_item.get("suggestion_created"):
-                            suggestion_obj = cur_blk["suggestion"]
-                            suggestion_created = True
-                        else:
-                            # Deterministic non-destructive fallback PatchSuggestion (NEVER overwrites html_content!)
-                            plain_old = re.sub(r"<[^>]+>", " ", cur_blk.get("html_content") or "").strip()
-                            note_html = (
-                                f"{cur_blk.get('html_content', '')}"
-                                f"<p><strong>【回应 Word 批注 · {item['author']}】</strong>"
-                                f"已按批注意见（{item['comment_text']}）补充完善本节论证与指标说明。</p>"
-                            )
-                            suggestion_obj = {
-                                "id": make_id("sug_cmt"),
-                                "reason": f"离线 Word 批注修订建议（{item['author']}：{item['comment_text'][:80]}）",
-                                "comment_id": cid,
-                                "author": item["author"],
-                                "old_excerpt": plain_old[:220],
-                                "new_excerpt": f"按 {item['author']} 批注补充：{item['comment_text'][:180]}",
-                                "proposed_html": note_html,
-                                "changed_slots": [],
-                                "verdict": "待人工确认",
-                                "created_at": utc_now(),
-                            }
-                            self.db.set_block_suggestion(project_id, bid, suggestion_obj)
-                            suggestion_created = True
-
+            suggestion_obj, suggestion_created, fb_reason = sug_by_bid.get(bid, (None, False, ""))
+            persisted = self.db.insert_imported_comment(
+                project_id,
+                {
+                    "id": make_id("imp_cmt"),
+                    "filename": filename,
+                    "author": item["author"],
+                    "chapter_id": item["chapter_id"],
+                    "block_id": bid,
+                    "block_title": item["block_title"],
+                    "target_excerpt": item["anchor_text"],
+                    "comment_text": item["comment_text"],
+                    "status": "pending",
+                    "suggestion_id": str((suggestion_obj or {}).get("id") or ""),
+                    "ai_fallback_reason": fb_reason,
+                },
+            )
             results.append(
                 {
                     **item,
+                    "id": persisted["id"],
+                    "status": persisted.get("status", "pending"),
+                    "suggestion_id": persisted.get("suggestion_id", ""),
+                    "ai_fallback_reason": fb_reason,
                     "suggestion_created": suggestion_created,
                     "suggestion": suggestion_obj,
                 }
@@ -667,7 +795,7 @@ class WorkbenchApp:
             if not name:
                 raise APIError("项目名称不能为空", status=400, code="MISSING_NAME")
             pack_id = str(data.get("pack_id") or "edu-school").strip()
-            location = str(data.get("location") or "北京市朝阳区").strip()
+            location = str(data.get("location") or "").strip()
             if data.get("copy_demo"):
                 proj = self.db.seed_demo_project(project_id=make_id("proj"), name=name, is_demo=False)
             else:
@@ -1230,7 +1358,11 @@ class WorkbenchApp:
             self._require_project(pid)
             sid = urllib.parse.unquote(m_snap_restore.group(1))
             try:
-                res = self.db.restore_snapshot(pid, sid)
+                res = self.db.restore_snapshot(
+                    pid,
+                    sid,
+                    current_vitals=calc_mod.compute_vitals(self.db, pid),
+                )
             except KeyError:
                 raise APIError(f"版本快照不存在: {sid}", status=404, code="SNAPSHOT_NOT_FOUND")
             recalc = calc_mod.recalc_project(self.db, pid, create_suggestions_for_locked=False)
@@ -1244,6 +1376,10 @@ class WorkbenchApp:
                     "slots": recalc["slots"],
                 }
             )
+
+        if sub == "/import-docx-comments" and method == "GET":
+            self._require_project(pid)
+            return _ok({"comments": self.db.list_imported_comments(pid)})
 
         if sub == "/import-docx-comments" and method == "POST":
             self._require_project(pid)
@@ -1669,7 +1805,16 @@ class WorkbenchApp:
                     title=fields.get("title", ""),
                     publisher=fields.get("publisher", "用户上传红头文件"),
                 )
-                return _ok({"ref": ref}, status=201)
+                return _ok(
+                    {
+                        "ref": ref,
+                        "is_scanned_pdf": bool(ref.get("is_scanned_pdf")),
+                        "scanned_pages": list(ref.get("scanned_pages") or []),
+                        "ocr_status": str(ref.get("ocr_status") or "not_needed"),
+                        "ocr_warning": str(ref.get("ocr_warning") or ""),
+                    },
+                    status=201,
+                )
             else:
                 data = _json_body()
                 fname = str(data.get("filename") or "用户上传政策.txt").strip()
@@ -1688,7 +1833,16 @@ class WorkbenchApp:
                     title=str(data.get("title") or ""),
                     publisher=str(data.get("publisher") or "用户上传红头文件"),
                 )
-                return _ok({"ref": ref}, status=201)
+                return _ok(
+                    {
+                        "ref": ref,
+                        "is_scanned_pdf": bool(ref.get("is_scanned_pdf")),
+                        "scanned_pages": list(ref.get("scanned_pages") or []),
+                        "ocr_status": str(ref.get("ocr_status") or "not_needed"),
+                        "ocr_warning": str(ref.get("ocr_warning") or ""),
+                    },
+                    status=201,
+                )
 
         if sub == "/refs/web-search" and method == "POST":
             self._require_project(pid)
@@ -1891,10 +2045,10 @@ class WorkbenchApp:
             }
             self.db.set_block_suggestion(pid, target_blk["id"], suggestion_obj)
             refreshed = self.db.get_block(pid, target_blk["id"]) or target_blk
-            note_tag = f"【已挂载修订建议卡至 {refreshed['chapter_id']} · {refreshed['title']}】"
+            note_tag = f"【已挂载修订建议卡至 {refreshed['chapter_id']} · {refreshed['title']}（待正文采纳后自动标绿）】"
             cur_detail = str(rubric.get("finding_detail") or "")
             new_detail = cur_detail if note_tag in cur_detail else f"{cur_detail} {note_tag}".strip()
-            rubric = self.db.update_rubric(pid, rid, status="ok", finding_detail=new_detail) or rubric
+            rubric = self.db.update_rubric(pid, rid, status="patch_ready", finding_detail=new_detail) or rubric
             self.db.log_decision(
                 pid,
                 "rubric_apply_patch",
@@ -2169,10 +2323,18 @@ class WorkbenchApp:
         if sub == "/ai/slash" and method == "POST":
             self._require_project(pid)
             data = _json_body()
-            cmd = str(data.get("cmd") or "").strip()
-            if not cmd:
+            raw_cmd = str(data.get("cmd") or "").strip()
+            if not raw_cmd:
                 raise APIError("缺少 cmd 字段", status=400, code="MISSING_CMD")
             arg = str(data.get("arg") or "").strip()
+            # Split embedded args cleanly (e.g. cmd="/查依据 容积率", arg="" -> cmd="/查依据", arg="容积率")
+            m_sp = re.match(r"^(/\S+)(?:\s+(.*))?$", raw_cmd)
+            if m_sp:
+                cmd = m_sp.group(1)
+                if not arg and m_sp.group(2):
+                    arg = m_sp.group(2).strip()
+            else:
+                cmd = raw_cmd
             chapter_id = data.get("chapter_id") or None
             block_id = data.get("block_id") or None
             user_cmd_text = f"{cmd} {arg}".strip()
@@ -2182,10 +2344,28 @@ class WorkbenchApp:
             if cmd == "/重算":
                 recalc = calc_mod.recalc_project(self.db, pid, create_suggestions_for_locked=True)
                 msg = f"calc.py 确定性重算完成（{recalc['elapsed_ms']}ms）：总投资 {recalc['vitals'].get('total_investment')} 万元"
+                act_obj = {"type": "refresh_all", "label": "刷新指标与附表", "cmd": "/重算"}
                 self.db.append_chat_message(
-                    pid, "assistant", msg, chapter_id=chapter_id or "", block_id=block_id or "", meta={"cmd": cmd, "action": "refresh_all"}
+                    pid,
+                    "assistant",
+                    msg,
+                    chapter_id=chapter_id or "",
+                    block_id=block_id or "",
+                    meta={"cmd": cmd, "action": act_obj, "actions": [act_obj]},
                 )
-                return _ok({"cmd": cmd, "ok": True, "message": msg, "action": "refresh_all", "data": recalc})
+                return _ok(
+                    {
+                        "cmd": cmd,
+                        "ok": True,
+                        "message": msg,
+                        "action": act_obj,
+                        "actions": [act_obj],
+                        "slots": recalc["slots"],
+                        "vitals": recalc["vitals"],
+                        "sensitivity": recalc["sensitivity"],
+                        "data": recalc,
+                    }
+                )
             if cmd == "/审校":
                 target_ch = arg.lower() if re.match(r"^ch\d{2}$", arg.lower()) else None
                 if target_ch:
@@ -2196,11 +2376,34 @@ class WorkbenchApp:
                     lint_res = verify_mod.run_lint(self.db, pid, persist=True)
                     open_cnt = lint_res["summary"]["open"]
                     msg = f"全文 V1–V10 机检完成：发现 {open_cnt} 项待处理"
+                act_obj = {"type": "open_audit", "label": "打开统一审校台", "cmd": user_cmd_text}
                 self.db.append_chat_message(
-                    pid, "assistant", msg, chapter_id=target_ch or (chapter_id or ""), block_id=block_id or "", meta={"cmd": cmd, "action": "open_audit"}
+                    pid,
+                    "assistant",
+                    msg,
+                    chapter_id=target_ch or (chapter_id or ""),
+                    block_id=block_id or "",
+                    meta={"cmd": cmd, "action": act_obj, "actions": [act_obj]},
                 )
-                return _ok({"cmd": cmd, "ok": True, "message": msg, "action": "open_audit", "data": lint_res})
+                return _ok(
+                    {
+                        "cmd": cmd,
+                        "ok": True,
+                        "message": msg,
+                        "action": act_obj,
+                        "actions": [act_obj],
+                        "data": lint_res,
+                    }
+                )
             res = self.ai.run_slash_command(pid, cmd, arg=arg, chapter_id=chapter_id, block_id=block_id) or {}
+            # Normalize plural actions[] from singular action dict so reload preserves clickable action chips
+            actions_list: List[Any] = []
+            if isinstance(res.get("actions"), list) and res["actions"]:
+                actions_list = list(res["actions"])
+            elif isinstance(res.get("action"), dict):
+                actions_list = [res["action"]]
+            if actions_list and not res.get("actions"):
+                res = {**res, "actions": actions_list}
             reply_msg = str(res.get("message") or res.get("reply") or "")
             if reply_msg:
                 self.db.append_chat_message(
@@ -2209,7 +2412,7 @@ class WorkbenchApp:
                     reply_msg,
                     chapter_id=chapter_id or "",
                     block_id=block_id or "",
-                    meta={"cmd": cmd, "action": res.get("action") or "", "actions": res.get("actions") or []},
+                    meta={"cmd": cmd, "action": res.get("action") or "", "actions": actions_list},
                 )
             return _ok(res)
 

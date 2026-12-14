@@ -1846,7 +1846,7 @@ class CoreBackendTests(unittest.TestCase):
                 manifest = json.loads(zf.read("00_交付清单与元数据_manifest.json").decode("utf-8"))
                 self.assertEqual(manifest["project_id"], pid)
                 self.assertEqual(manifest["pack_id"], "industrial-park")
-                self.assertEqual(manifest["version"], "0.8.1")
+                self.assertEqual(manifest["version"], "0.8.2")
                 self.assertEqual(manifest["tables_count"], 5)
                 self.assertEqual(manifest["charts_count"], 3)
 
@@ -3023,6 +3023,244 @@ chapter_pruning_map:
             st, w_idle = req("GET", f"/api/projects/{eid}/ai/waves/status")
             self.assertEqual(st, 200)
             self.assertEqual(w_idle["job"]["chapters"][0]["model"], self.ai.is_configured()["fast_model"])
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    # ---- 19. v0.8.2: Round 2 Zero-Tolerance Fixes ([R2-B01]–[R2-B12]) ----
+    def test_v082_round2_fixes_rubric_pin_comments_excel_slash_and_location(self) -> None:
+        from backend.server import _FallbackAIEngine
+
+        self.db.ensure_demo_seeded()
+        server = create_server(self.cfg, ai_engine=self.ai, auto_seed_demo=True)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{port}"
+
+        def req(method: str, path: str, payload: Any = None, raw_body: Optional[bytes] = None, content_type: Optional[str] = None) -> Tuple[int, Dict[str, Any]]:
+            data = raw_body if raw_body is not None else (json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None)
+            hdrs: Dict[str, str] = {}
+            if content_type:
+                hdrs["Content-Type"] = content_type
+            elif payload is not None:
+                hdrs["Content-Type"] = "application/json"
+            r = urllib.request.Request(f"{base}{path}", data=data, headers=hdrs, method=method)
+            try:
+                with urllib.request.urlopen(r, timeout=20) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read().decode("utf-8"))
+
+        try:
+            # 1. [R2-B04]/[R2-V03] POST /api/projects preserves empty location="" (NEVER forces 北京市朝阳区!)
+            st, h_res = req("POST", "/api/projects", {"name": "上海新建综合医院", "pack_id": "hospital", "location": ""})
+            self.assertEqual(st, 201)
+            self.assertEqual(h_res["project"]["location"], "")
+            hid = h_res["project"]["id"]
+
+            # 2. [R2-B01] Pinning a rubric on hospital writes to persistent PACKS_DIR/hospital/review_rubric.yaml (0 school leak!)
+            hosp_q = "医院污水处理站预消毒与医疗废物暂存间负压防渗是否达标？"
+            st, r_new = req("POST", f"/api/projects/{hid}/audit/rubrics", {"category": "院感环保", "question": hosp_q, "scope_chapters": ["ch08"], "is_team_pinned": True})
+            self.assertEqual(st, 201)
+            hosp_yaml = self.cfg.packs_dir / "hospital" / "review_rubric.yaml"
+            self.assertTrue(hosp_yaml.exists())
+            yaml_txt = hosp_yaml.read_text(encoding="utf-8")
+            self.assertIn(hosp_q, yaml_txt)
+            self.assertIn("rb_hosp_01", yaml_txt)
+            self.assertNotIn("rb_edu_", yaml_txt)
+            self.assertNotIn("新建学校", yaml_txt)  # edu-school rubric must NOT leak!
+            # Newly created hospital project inherits the pinned rubric cleanly
+            st, h2 = req("POST", "/api/projects", {"name": "继承医院常驻审校验证", "pack_id": "hospital", "location": "上海市"})
+            self.assertEqual(st, 201)
+            st, h2_rubs = req("GET", f"/api/projects/{h2['project']['id']}/audit/rubrics")
+            self.assertTrue(any(r["question"] == hosp_q for r in h2_rubs["rubrics"]))
+
+            # 3. [R2-B02]/[R2-V07] Multi-comment merge on SAME block + GET /import-docx-comments persistence + accept/dismiss status sync!
+            edu = self.db.create_project("v082批注合并与持久化验证", pack_id="edu-school", location="")
+            eid = edu["id"]
+            self.db.upsert_block(
+                eid,
+                {
+                    "id": "blk_ch05_1",
+                    "chapter_id": "ch05",
+                    "seq": 1,
+                    "title": "5.1 总体布局与建筑方案",
+                    "stage": "blank",
+                    "owner": "ai",
+                    "locked": False,
+                    "blank_meta": {"missing_slot": "class_count", "title": "待补规模"},
+                    "html_content": "<p>第5章 5.1 总体布局与建筑方案：本工程按高标准规划建设。</p>",
+                },
+            )
+            # Build a real OOXML DOCX with 2 comments BOTH targeting the SAME ch05 paragraph!
+            d_base = docx.Document()
+            d_base.add_heading("第5章 项目建设方案", level=1)
+            d_base.add_paragraph("5.1 总体布局与建筑方案：本工程按高标准规划建设。")
+            buf0 = io.BytesIO()
+            d_base.save(buf0)
+            W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+            W = f"{{{W_NS}}}"
+            ET.register_namespace("w", W_NS)
+            out_buf = io.BytesIO()
+            with zipfile.ZipFile(io.BytesIO(buf0.getvalue()), "r") as zin, zipfile.ZipFile(out_buf, "w", zipfile.ZIP_DEFLATED) as zout:
+                doc_root = ET.fromstring(zin.read("word/document.xml"))
+                for p_elem in doc_root.iter(f"{W}p"):
+                    txt = "".join(t.text or "" for t in p_elem.iter(f"{W}t"))
+                    if "总体布局" in txt:
+                        for cid_s in ("1", "2"):
+                            p_elem.insert(0, ET.Element(f"{W}commentRangeStart", {f"{W}id": cid_s}))
+                            p_elem.append(ET.Element(f"{W}commentRangeEnd", {f"{W}id": cid_s}))
+                            rr = ET.Element(f"{W}r")
+                            ET.SubElement(rr, f"{W}commentReference", {f"{W}id": cid_s})
+                            p_elem.append(rr)
+                        break
+                comments_xml = (
+                    f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                    f'<w:comments xmlns:w="{W_NS}">'
+                    f'<w:comment w:id="1" w:author="张总工" w:date="2026-12-14T10:00:00Z"><w:p><w:r><w:t>请核验教学楼层数不超过5层</w:t></w:r></w:p></w:comment>'
+                    f'<w:comment w:id="2" w:author="李专委" w:date="2026-12-14T10:05:00Z"><w:p><w:r><w:t>请补充屋面光伏覆盖率说明</w:t></w:r></w:p></w:comment>'
+                    f'</w:comments>'
+                ).encode("utf-8")
+                for item in zin.infolist():
+                    if item.filename == "word/document.xml":
+                        zout.writestr(item, ET.tostring(doc_root, encoding="utf-8", xml_declaration=True))
+                    else:
+                        zout.writestr(item, zin.read(item.filename))
+                zout.writestr("word/comments.xml", comments_xml)
+
+            st, c_imp = req(
+                "POST",
+                f"/api/projects/{eid}/import-docx-comments",
+                {"filename": "双专家批注.docx", "content_base64": base64.b64encode(out_buf.getvalue()).decode("ascii"), "generate_patches": True},
+            )
+            self.assertEqual(st, 200)
+            self.assertEqual(c_imp["imported_count"], 2)
+            # Both comments hit blk_ch05_1 -> MUST merge into ONE suggestion with BOTH comment_ids & source="docx_comment"!
+            b5_after = self.db.get_block(eid, "blk_ch05_1")
+            sug5 = b5_after["suggestion"]
+            self.assertIsNotNone(sug5)
+            self.assertEqual(sug5["source"], "docx_comment")
+            self.assertEqual(len(sug5["comment_ids"]), 2)
+            self.assertIn("不超过5层", sug5["proposed_html"])
+            self.assertIn("屋面光伏", sug5["proposed_html"])
+
+            # GET /import-docx-comments persists across reloads!
+            st, c_list = req("GET", f"/api/projects/{eid}/import-docx-comments")
+            self.assertEqual(st, 200)
+            self.assertEqual(len(c_list["comments"]), 2)
+            self.assertTrue(all(c["status"] == "pending" for c in c_list["comments"]))
+
+            # [R2-B03] Accept suggestion clears blank_meta AND marks persisted comments "accepted"!
+            st, acc_res = req("POST", f"/api/projects/{eid}/blocks/blk_ch05_1/suggestion/accept", {})
+            self.assertEqual(st, 200)
+            self.assertIsNone(acc_res["block"]["blank_meta"])
+            st, c_list2 = req("GET", f"/api/projects/{eid}/import-docx-comments")
+            self.assertTrue(all(c["status"] == "accepted" for c in c_list2["comments"]))
+
+            # [R2-B03] Suggestion lacking proposed_html MUST NOT overwrite html_content with truncated new_excerpt!
+            keep_html = "<p>这是完整保留的正文内容，绝不可被截断摘要覆盖。</p>"
+            self.db.upsert_block(eid, {"id": "blk_ch05_1", "html_content": keep_html})
+            self.db.set_block_suggestion(eid, "blk_ch05_1", {"id": "sug_trunc", "new_excerpt": "仅截断预览"})
+            acc_safe = self.db.accept_block_suggestion(eid, "blk_ch05_1")
+            self.assertEqual(acc_safe["html_content"], keep_html)
+
+            # 4. [R2-B05]/[R2-B06]/[R2-B07]/[R2-B08] 9-year school Excel formula + Blank Park Excel + Real T5 slots + Transparent T2/T3 notes
+            ny = self.db.create_project("朝阳东坝九年一贯制实测", pack_id="edu-school", location="北京市朝阳区")
+            nyid = ny["id"]
+            for k, v in {
+                "primary_classes": 30, "primary_per_class": 40, "middle_classes": 18, "middle_per_class": 45,
+                "class_count": 48, "site_area": 32000, "above_ground_area": 34500, "underground_area": 11000,
+                "eng_cost": 29600, "other_cost": 4100, "renewable_energy_cost": 1800,
+                "annual_operating_cost": 860, "annual_energy_saving": 96, "duration_months": 24,
+            }.items():
+                self.db.upsert_slot(nyid, k, value=v, status="confirmed", owner="human", _touch=False)
+            calc_mod.recalc_project(self.db, nyid, create_suggestions_for_locked=False)
+            smap_ny = {s["slot_key"]: s for s in self.db.list_slots(nyid)}
+            cf_ny = calc_mod.compute_financial_cashflow(smap_ny, pack_id="edu-school")
+            self.assertEqual(cf_ny["annual_fiscal_grant"], 860.0)
+            self.assertEqual(cf_ny["annual_energy_saving"], 96.0)
+            tbls_ny = calc_mod.build_standard_tables(smap_ny, pack_id="edu-school")
+            self.assertIn("行业经验比例参考拆算", tbls_ny[1]["notes"])
+            self.assertIn("行业经验比例参考拆算", tbls_ny[2]["notes"])
+
+            _fn, ny_xlsx = excel_exporter.build_financial_xlsx(self.db, nyid)
+            wb_ny = openpyxl.load_workbook(io.BytesIO(ny_xlsx), data_only=False)
+            ws1_ny = wb_ny["01_项目参数总览"]
+            s1_rows = {ws1_ny.cell(r, 2).value: ws1_ny.cell(r, 3).value for r in range(5, ws1_ny.max_row + 1)}
+            self.assertIn("+", str(s1_rows.get("在校生总人数") or ""))  # Weighted primary*p + middle*m formula!
+            self.assertEqual(s1_rows.get("小学部班数"), 30)
+            self.assertEqual(s1_rows.get("初中部班数"), 18)
+
+            # Blank industrial park Excel MUST leave missing admin_land_ratio_pct blank (None) and use ISBLANK in Sheet 2!
+            blank_park = self.db.create_project("空白产业园Excel校验", pack_id="industrial-park", location="")
+            _fp, bp_xlsx = excel_exporter.build_financial_xlsx(self.db, blank_park["id"])
+            wb_bp = openpyxl.load_workbook(io.BytesIO(bp_xlsx), data_only=False)
+            ws1_bp = wb_bp["01_项目参数总览"]
+            bp_s1 = {ws1_bp.cell(r, 2).value: ws1_bp.cell(r, 3).value for r in range(5, ws1_bp.max_row + 1)}
+            self.assertIsNone(bp_s1.get("行政办公及配套用地占比"))
+            ws2_bp = wb_bp["02_T1_指标对标表"]
+            self.assertIn("ISBLANK", str(ws2_bp.cell(11, 7).value))
+
+            # 5. [R2-B09] POST /refs/upload detects scanned image-only PDF!
+            src_d = fitz.open()
+            p0 = src_d.new_page(width=360, height=180)
+            p0.insert_text((30, 80), "Scanned Policy Notice", fontsize=14)
+            png_b = p0.get_pixmap(dpi=120).tobytes("png")
+            src_d.close()
+            sc_d = fitz.open()
+            sc_d.new_page(width=360, height=180).insert_image(fitz.Rect(0, 0, 360, 180), stream=png_b)
+            sc_pdf = sc_d.tobytes()
+            sc_d.close()
+            ctype, mp_pol = _build_multipart({}, [("file", "红头扫描件.pdf", sc_pdf, "application/pdf")])
+            st, pol_res = req("POST", f"/api/projects/{eid}/refs/upload", raw_body=mp_pol, content_type=ctype)
+            self.assertEqual(st, 201)
+            self.assertTrue(pol_res["is_scanned_pdf"])
+            self.assertEqual(pol_res["scanned_pages"], [1])
+
+            # 6. [R2-B10] POST /ai/slash splits embedded args & /重算 returns slots/vitals/sensitivity + normalized actions[]
+            st, sl_sp = req("POST", f"/api/projects/{eid}/ai/slash", {"cmd": "/查依据 容积率", "arg": ""})
+            self.assertEqual(st, 200)
+            self.assertEqual(sl_sp["cmd"], "/查依据")
+            self.assertEqual(sl_sp["data"]["arg"], "容积率")
+
+            st, sl_rc = req("POST", f"/api/projects/{nyid}/ai/slash", {"cmd": "/重算"})
+            self.assertEqual(st, 200)
+            self.assertIn("slots", sl_rc)
+            self.assertIn("vitals", sl_rc)
+            self.assertIn("sensitivity", sl_rc)
+            self.assertIsInstance(sl_rc["action"], dict)
+            self.assertEqual(sl_rc["action"]["type"], "refresh_all")
+            self.assertEqual(len(sl_rc["actions"]), 1)
+            msgs_ny = self.db.list_chat_messages(nyid)
+            rc_msg = next(m for m in msgs_ny if m["role"] == "assistant" and "确定性重算完成" in m["content"])
+            self.assertEqual(rc_msg["meta"]["actions"][0]["type"], "refresh_all")
+
+            # 7. [R2-B11]/[R2-B12] Rubric apply-patch -> patch_ready -> dismiss -> warn -> accept -> ok; pre_restore vitals; honest _FallbackAIEngine
+            rubs_ny = self.db.list_rubrics(nyid)
+            rid_ny = rubs_ny[0]["id"]
+            self.db.update_rubric(nyid, rid_ny, status="warn", suggested_patch_block_id="blk_ch05_1", suggested_patch_html="<p>补强论证段。</p>")
+            st, rp1 = req("POST", f"/api/projects/{nyid}/audit/rubrics/{rid_ny}/apply-patch", {})
+            self.assertEqual(st, 200)
+            self.assertEqual(rp1["rubric"]["status"], "patch_ready")  # NOT prematurely ok!
+            st, _ = req("POST", f"/api/projects/{nyid}/blocks/blk_ch05_1/suggestion/dismiss", {})
+            self.assertEqual(st, 200)
+            self.assertEqual(self.db.get_rubric(nyid, rid_ny)["status"], "warn")
+            st, _ = req("POST", f"/api/projects/{nyid}/audit/rubrics/{rid_ny}/apply-patch", {})
+            st, _ = req("POST", f"/api/projects/{nyid}/blocks/blk_ch05_1/suggestion/accept", {})
+            self.assertEqual(self.db.get_rubric(nyid, rid_ny)["status"], "ok")
+
+            # pre_restore safety snapshot records non-empty vitals summary
+            st, sn = req("POST", f"/api/projects/{nyid}/snapshots", {"label": "r2-base"})
+            self.assertEqual(st, 201)
+            st, rst = req("POST", f"/api/projects/{nyid}/snapshots/{sn['snapshot']['id']}/restore", {})
+            self.assertEqual(st, 200)
+            self.assertTrue(bool(rst["safety_snapshot"].get("summary")))
+
+            # _FallbackAIEngine honestly reports failure (never fake ok/done)
+            fb = _FallbackAIEngine(self.db, self.cfg)
+            self.assertFalse(fb.run_slash_command(eid, "/精简")["ok"])
+            self.assertEqual(fb.start_wave_job(eid)["status"], "error")
         finally:
             server.shutdown()
             server.server_close()
