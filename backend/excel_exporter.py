@@ -1319,7 +1319,112 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
                 ws7.cell(row=cur_r, column=col_i, value=fml).number_format = FMT_MONEY
             _style_row(ws7, cur_r, 7, kind=("subtotal" if rsh == 0.0 else "data"), right_cols=set(range(3, 8)), center_cols={1, 2})
 
-    # Auto-fit column widths on all 7 sheets
+    # =========================================================================
+    # OPTIONAL SHEET 8 (v0.8.0): 08_多方案比选分析 (when project_schemes has >= 1 scheme)
+    # =========================================================================
+    all_sheets = [ws1, ws2, ws3, ws4, ws5, ws6, ws7]
+    saved_schemes = db.list_schemes(project_id) if hasattr(db, "list_schemes") else []
+    if saved_schemes:
+        from . import schemes as schemes_mod
+
+        ev = schemes_mod.evaluate_schemes(db, project_id)
+        ws8 = wb.create_sheet("08_多方案比选分析")
+        all_sheets.append(ws8)
+
+        sch_list = ev.get("schemes") or []
+        cmp_rows = (ev.get("comparison_table") or {}).get("rows") or []
+        s8_headers = ["技术经济指标", "单位", "基准方案（当前口径）"]
+        for sc in sch_list:
+            star = " ★推荐" if sc.get("is_recommended") else ""
+            s8_headers.extend([f"{sc['name']}{star}", "较基准差值", "较基准变动率"])
+        n8 = len(s8_headers)
+
+        _style_banner(
+            ws8,
+            n8,
+            f"{proj['name']} — 多方案技术经济比选分析表（What-If 沙盘）",
+            "基准方案联动 Sheet 1 单一真相源，各比选方案差值与变动率全部采用活公式（=D5-C5 / =IF(C5<>0,(D5-C5)/C5,0)）自动核算。",
+        )
+        _write_table_headers(ws8, 4, s8_headers)
+        ws8.freeze_panes = "A5"
+
+        fmt_by_unit = {
+            "万元": FMT_MONEY,
+            "万元/亩": FMT_MONEY,
+            "m²": FMT_AREA,
+            "m²/人": FMT_DEC2,
+            "m²/床": FMT_DEC2,
+            "班": FMT_INT,
+            "人": FMT_INT,
+            "床": FMT_INT,
+            "人次/日": FMT_INT,
+            "亩": FMT_DEC2,
+            "倍": FMT_DSCR,
+            "%": FMT_DEC2,
+            "": FMT_DEC2,
+        }
+        right_s8 = set(range(3, n8 + 1))
+
+        for r_idx, row_obj in enumerate(cmp_rows, start=5):
+            mk = row_obj["key"]
+            unit_s = row_obj.get("unit") or ""
+            num_fmt = fmt_by_unit.get(unit_s, FMT_DEC2)
+            ws8.cell(row=r_idx, column=1, value=row_obj["label"])
+            ws8.cell(row=r_idx, column=2, value=unit_s or "—")
+
+            # Column C (3): Baseline (link directly to Sheet 1 p_ref when available!)
+            base_val = row_obj.get("baseline_value")
+            if mk in p_ref and base_val is not None:
+                c_base = ws8.cell(row=r_idx, column=3, value=f"={p_ref[mk]}")
+            else:
+                c_base = ws8.cell(row=r_idx, column=3, value=base_val if base_val is not None else "待补充")
+            if base_val is not None:
+                c_base.number_format = num_fmt
+
+            # Scheme columns: [Value, Delta formula, Delta % formula]
+            sch_vals = [v for v in (row_obj.get("values") or []) if not v.get("is_baseline")]
+            for si, sv_obj in enumerate(sch_vals):
+                v_col = 4 + si * 3
+                d_col = v_col + 1
+                p_col = v_col + 2
+                v_let = get_column_letter(v_col)
+                sv = sv_obj.get("value")
+
+                cv = ws8.cell(row=r_idx, column=v_col, value=sv if sv is not None else "待补充")
+                if sv is not None:
+                    cv.number_format = num_fmt
+                    cv.font = FONT_INPUT
+
+                cd = ws8.cell(
+                    row=r_idx,
+                    column=d_col,
+                    value=f'=IF(AND(ISNUMBER({v_let}{r_idx}),ISNUMBER($C{r_idx})),{v_let}{r_idx}-$C{r_idx},"—")',
+                )
+                cd.number_format = num_fmt
+
+                cp = ws8.cell(
+                    row=r_idx,
+                    column=p_col,
+                    value=f'=IF(AND(ISNUMBER({v_let}{r_idx}),ISNUMBER($C{r_idx}),$C{r_idx}<>0),({v_let}{r_idx}-$C{r_idx})/$C{r_idx},0)',
+                )
+                cp.number_format = "+0.00%;-0.00%;0.00%"
+
+            row_kind = "subtotal" if mk in {"total_area", "total_investment", "dscr", "firr"} else "data"
+            _style_row(ws8, r_idx, n8, kind=row_kind, right_cols=right_s8, center_cols={2})
+
+        # Recommendation summary banner row
+        rec_r = 5 + len(cmp_rows) + 1
+        ws8.merge_cells(start_row=rec_r, start_column=1, end_row=rec_r, end_column=n8)
+        rec_txt = (ev.get("comparison_table") or {}).get("recommendation_text") or ""
+        c_rec = ws8.cell(row=rec_r, column=1, value=f"比选推荐意见：{rec_txt}")
+        c_rec.font = FONT_BOLD
+        c_rec.fill = FILL_SUBTOTAL
+        c_rec.alignment = ALIGN_LEFT
+        ws8.row_dimensions[rec_r].height = 28
+
+        _auto_fit_columns(ws8, min_w=12, max_w=34, overrides={1: 28, 2: 10, 3: 18})
+
+    # Auto-fit column widths on all 7 base sheets
     _auto_fit_columns(ws1, overrides={1: 16, 2: 28, 3: 16, 4: 12, 5: 14, 6: 44})
     _auto_fit_columns(ws2, overrides={1: 8, 2: 26, 3: 10, 4: 16, 5: 24, 6: 22, 7: 30})
     _auto_fit_columns(ws3, overrides={1: 8, 2: 28, 3: 10, 4: 16, 5: 12, 6: 16, 7: 44})
@@ -1329,7 +1434,7 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
     _auto_fit_columns(ws7, overrides={1: 24, 2: 14, 3: 15, 4: 15, 5: 15, 6: 15, 7: 15})
 
     # Clean print/page setup
-    for ws in (ws1, ws2, ws3, ws4, ws5, ws6, ws7):
+    for ws in all_sheets:
         ws.views.sheetView[0].showGridLines = True
         ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
         ws.page_setup.fitToWidth = 1

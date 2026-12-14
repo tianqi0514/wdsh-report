@@ -32,6 +32,7 @@ from . import excel_exporter
 from . import exporter
 from . import provenance as provenance_mod
 from . import ref_engine
+from . import schemes as schemes_mod
 from . import verify as verify_mod
 from .config import WorkbenchConfig, load_config
 from .db import WorkbenchDB, make_id, normalize_target_scope, utc_now
@@ -186,7 +187,8 @@ class WorkbenchApp:
         stored_path = uploads_dir / f"{fid}_{safe_name}"
         stored_path.write_bytes(file_bytes)
 
-        pages = doc_parser.parse_document_bytes(filename, file_bytes)
+        ocr_cb = getattr(self.ai, "ocr_pdf_pages", None) if self.ai is not None else None
+        pages, parse_meta = doc_parser.parse_document_bytes_with_meta(filename, file_bytes, ocr_callback=ocr_cb)
         sha = doc_parser.compute_sha256(file_bytes)
         ext = Path(filename).suffix.lower() or ".txt"
 
@@ -250,11 +252,12 @@ class WorkbenchApp:
 
         pending_cnt = sum(1 for d in saved_diffs if d["decision"] == "pending" and d["diff_kind"] != "UNCHANGED")
         scope_prefix = "【定向提资】" if scope["mode"] == "scoped" else ""
-        note = (
-            f"{scope_prefix}待确认差异 {pending_cnt} 项"
-            if pending_cnt > 0
-            else f"{scope_prefix}已解析 {len(pages)} 页（{len(saved_diffs)} 项一致）"
-        )
+        if parse_meta.get("is_scanned_pdf") and parse_meta.get("ocr_status") == "needs_ocr":
+            note = f"{scope_prefix}扫描件 PDF（第 {','.join(str(p) for p in parse_meta['scanned_pages'][:6])} 页无文字层，待 OCR/手工补录）"
+        elif pending_cnt > 0:
+            note = f"{scope_prefix}待确认差异 {pending_cnt} 项"
+        else:
+            note = f"{scope_prefix}已解析 {len(pages)} 页（{len(saved_diffs)} 项一致）"
         self.db.update_file_status(project_id, fid, note=note)
         file_rec = self.db.get_file(project_id, fid) or file_rec
         scoped_cnt = len(allowed_keys) if allowed_keys is not None else len(existing_slots)
@@ -263,7 +266,14 @@ class WorkbenchApp:
             "upload_file",
             "file",
             fid,
-            {"filename": filename, "diffs": len(saved_diffs), "target_scope": scope, "scoped_slot_count": scoped_cnt},
+            {
+                "filename": filename,
+                "diffs": len(saved_diffs),
+                "target_scope": scope,
+                "scoped_slot_count": scoped_cnt,
+                "is_scanned_pdf": parse_meta.get("is_scanned_pdf", False),
+                "ocr_status": parse_meta.get("ocr_status", "not_needed"),
+            },
             actor="human",
         )
         return {
@@ -272,6 +282,11 @@ class WorkbenchApp:
             "pages_count": len(pages),
             "target_scope": scope,
             "scoped_slot_count": scoped_cnt,
+            "is_scanned_pdf": bool(parse_meta.get("is_scanned_pdf")),
+            "scanned_pages": list(parse_meta.get("scanned_pages") or []),
+            "ocr_status": str(parse_meta.get("ocr_status") or "not_needed"),
+            "extracted_chars": int(parse_meta.get("extracted_chars") or 0),
+            "ocr_warning": str(parse_meta.get("warning") or ""),
         }
 
     def _apply_file_diffs(self, project_id: str, file_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -720,6 +735,80 @@ class WorkbenchApp:
             self._require_project(pid)
             return _ok(self.db.get_scope_options(pid))
 
+        # ---- v0.8.0 WHAT-IF MULTI-SCHEME COMPARATOR ----
+        if sub == "/schemes" and method == "GET":
+            self._require_project(pid)
+            return _ok(schemes_mod.evaluate_schemes(self.db, pid))
+
+        if sub == "/schemes" and method == "POST":
+            self._require_project(pid)
+            data = _json_body()
+            name = str(data.get("name") or "").strip()
+            if not name:
+                raise APIError("比选方案名称不能为空", status=400, code="MISSING_SCHEME_NAME")
+            desc = str(data.get("description") or "").strip()
+            overrides = data.get("overrides") if isinstance(data.get("overrides"), dict) else {}
+            is_rec = bool(data.get("is_recommended", False))
+            created = self.db.create_scheme(pid, name=name, description=desc, overrides=overrides, is_recommended=is_rec)
+            ev = schemes_mod.evaluate_schemes(self.db, pid)
+            eval_created = next((sc for sc in ev["schemes"] if sc["id"] == created["id"]), created)
+            return _ok(
+                {
+                    "scheme": eval_created,
+                    "baseline": ev["baseline"],
+                    "schemes": ev["schemes"],
+                    "comparison_table": ev["comparison_table"],
+                    "editable_fields": ev["editable_fields"],
+                },
+                status=201,
+            )
+
+        if sub == "/schemes/insert-to-chapter" and method == "POST":
+            self._require_project(pid)
+            data = _json_body()
+            chapter_id = str(data.get("chapter_id") or "ch05").strip() or "ch05"
+            scheme_ids = data.get("scheme_ids") if isinstance(data.get("scheme_ids"), list) else None
+            res = schemes_mod.insert_scheme_comparison_to_chapter(
+                self.db, pid, chapter_id=chapter_id, scheme_ids=scheme_ids
+            )
+            return _ok({**res, "vitals": calc_mod.compute_vitals(self.db, pid)})
+
+        m_scheme = re.match(r"^/schemes/([^/]+)$", sub)
+        if m_scheme and method in {"PATCH", "PUT"}:
+            self._require_project(pid)
+            sid = urllib.parse.unquote(m_scheme.group(1))
+            data = _json_body()
+            upd = self.db.update_scheme(pid, sid, **data)
+            if not upd:
+                raise APIError(f"比选方案不存在: {sid}", status=404, code="SCHEME_NOT_FOUND")
+            ev = schemes_mod.evaluate_schemes(self.db, pid)
+            eval_upd = next((sc for sc in ev["schemes"] if sc["id"] == sid), upd)
+            return _ok(
+                {
+                    "scheme": eval_upd,
+                    "baseline": ev["baseline"],
+                    "schemes": ev["schemes"],
+                    "comparison_table": ev["comparison_table"],
+                }
+            )
+
+        if m_scheme and method == "DELETE":
+            self._require_project(pid)
+            sid = urllib.parse.unquote(m_scheme.group(1))
+            deleted = self.db.delete_scheme(pid, sid)
+            if not deleted:
+                raise APIError(f"比选方案不存在: {sid}", status=404, code="SCHEME_NOT_FOUND")
+            ev = schemes_mod.evaluate_schemes(self.db, pid)
+            return _ok(
+                {
+                    "ok": True,
+                    "deleted": sid,
+                    "baseline": ev["baseline"],
+                    "schemes": ev["schemes"],
+                    "comparison_table": ev["comparison_table"],
+                }
+            )
+
         # ---- FILES & DIFFS ----
         if sub == "/files" and method == "GET":
             self._require_project(pid)
@@ -795,6 +884,10 @@ class WorkbenchApp:
                             "diffs": diffs_one,
                             "target_scope": res_one["target_scope"],
                             "scoped_slot_count": res_one["scoped_slot_count"],
+                            "is_scanned_pdf": res_one.get("is_scanned_pdf", False),
+                            "scanned_pages": res_one.get("scanned_pages") or [],
+                            "ocr_status": res_one.get("ocr_status", "not_needed"),
+                            "ocr_warning": res_one.get("ocr_warning", ""),
                         }
                     )
                     for d in diffs_one:
@@ -818,6 +911,8 @@ class WorkbenchApp:
                     "combined_diffs": combined_diffs,
                     "target_scope": batch_scope,
                     "scoped_slot_count": scoped_slot_count,
+                    "is_scanned_pdf": any(x.get("is_scanned_pdf") for x in uploaded_files),
+                    "scanned_files": [x["file"]["filename"] for x in uploaded_files if x.get("is_scanned_pdf")],
                 },
                 status=201,
             )
@@ -1245,9 +1340,84 @@ class WorkbenchApp:
             return _ok({"block": blk, "vitals": calc_mod.compute_vitals(self.db, pid)})
 
         # ---- THREE-SOURCE REFERENCES & CLAUSE GRAPH ----
+        if sub == "/refs/import-jsonl-pack" and method == "POST":
+            proj = self._require_project(pid)
+            pack_id = proj.get("pack_id") or "edu-school"
+            ctype = headers.get("content-type", "")
+            zip_bytes = b""
+            fname = "standard_pack.zip"
+            if "multipart/form-data" in ctype.lower():
+                _fields, files_dict = _parse_multipart(ctype, body)
+                if not files_dict:
+                    raise APIError("未检测到上传的 JSONL 标准图谱包 (.zip)", status=400, code="NO_FILE")
+                _fk, (fname, zip_bytes) = next(iter(files_dict.items()))
+            else:
+                data = _json_body()
+                fname = str(data.get("filename") or "standard_pack.zip").strip()
+                if data.get("content_base64"):
+                    try:
+                        zip_bytes = base64.b64decode(data["content_base64"])
+                    except Exception as exc:
+                        raise APIError(f"无效的 base64 压缩包内容: {exc}", status=400, code="INVALID_BASE64")
+                else:
+                    raise APIError("请上传 multipart .zip 文件或提供 content_base64", status=400, code="MISSING_CONTENT")
+            try:
+                imp = self.standards_graph.import_jsonl_zip(zip_bytes, self.db.project_jsonl_dir(pid, create=True))
+            except ValueError as exc:
+                raise APIError(str(exc), status=400, code="INVALID_JSONL_PACK")
+
+            # Also register an adopted ref_sources entry so FTS5 / 规范与政策 list surfaces the imported standard immediately
+            extra_dirs = self.db.get_project_jsonl_dirs(pid)
+            try:
+                g_preview = self.standards_graph.get_clause_graph(pack_id, imp["standard_code"], extra_dirs=extra_dirs)
+                ref_clauses = [
+                    {
+                        "clause_no": c.get("clause_no") or "",
+                        "title": c.get("title") or c.get("business_path") or "",
+                        "text": c.get("text") or "",
+                        "pdf_pages": ",".join(str(p) for p in (c.get("pdf_pages") or [])),
+                        "modality": str(c.get("modality") or "REQUIRED").lower(),
+                    }
+                    for c in (g_preview.get("clauses") or [])[:20]
+                ]
+                self.db.upsert_ref(
+                    pid,
+                    {
+                        "id": f"jsonl_{imp['slug']}",
+                        "ref_type": "standard",
+                        "code": imp["standard_code"],
+                        "title": imp["title"],
+                        "status": "current",
+                        "publisher": "热导入 JSONL 标准图谱包",
+                        "adopted": 1,
+                        "summary": f"已通过 {fname} 热导入 {imp['clauses_count']} 条条款、{imp['tables_count']} 张附表、{imp['formulas_count']} 个公式。",
+                        "clauses": ref_clauses,
+                    },
+                )
+            except Exception:
+                pass
+
+            self.db.log_decision(
+                pid,
+                "import_jsonl_pack",
+                "standard_graph",
+                imp["standard_code"],
+                {"filename": fname, "clauses_count": imp["clauses_count"], "formulas_count": imp["formulas_count"]},
+                actor="human",
+            )
+            return _ok(
+                {
+                    **imp,
+                    "filename": fname,
+                    "loaded_standards": self.standards_graph.list_loaded_standards(pack_id, extra_dirs=extra_dirs),
+                },
+                status=201,
+            )
+
         if sub == "/refs/graph" and method == "GET":
             proj = self._require_project(pid)
             pack_id = proj.get("pack_id") or "edu-school"
+            extra_dirs = self.db.get_project_jsonl_dirs(pid)
             code = (query.get("code", [""])[0] or "").strip() or None
             clause = (query.get("clause", [""])[0] or "").strip() or None
             q = (query.get("q", [""])[0] or "").strip()
@@ -1258,9 +1428,9 @@ class WorkbenchApp:
             except ValueError:
                 limit = 12
             if code and not q and not chapter_id and not modality:
-                g_res = self.standards_graph.get_clause_graph(pack_id, code, clause_no=clause)
+                g_res = self.standards_graph.get_clause_graph(pack_id, code, clause_no=clause, extra_dirs=extra_dirs)
                 g_res["pruned_standards"] = []
-                g_res["loaded_standards"] = self.standards_graph.list_loaded_standards(pack_id)
+                g_res["loaded_standards"] = self.standards_graph.list_loaded_standards(pack_id, extra_dirs=extra_dirs)
                 return _ok(g_res)
             res = self.standards_graph.search_clauses(
                 pack_id,
@@ -1270,16 +1440,20 @@ class WorkbenchApp:
                 chapter_id=chapter_id,
                 modality=modality,
                 limit=limit,
+                extra_dirs=extra_dirs,
             )
             return _ok(res)
 
         if sub == "/refs/precedence" and method == "GET":
             proj = self._require_project(pid)
             pack_id = proj.get("pack_id") or "edu-school"
-            prec = self.standards_graph.get_precedence(pack_id)
+            extra_dirs = self.db.get_project_jsonl_dirs(pid)
+            prec = self.standards_graph.get_precedence(pack_id, extra_dirs=extra_dirs)
             chapter_id = (query.get("chapter_id", [""])[0] or "").strip()
             if chapter_id:
-                prec["chapter_pruned"] = self.standards_graph.prune_standards_for_chapter(pack_id, chapter_id)
+                prec["chapter_pruned"] = self.standards_graph.prune_standards_for_chapter(
+                    pack_id, chapter_id, extra_dirs=extra_dirs
+                )
             return _ok(prec)
 
         if sub == "/refs" and method == "GET":
@@ -1537,7 +1711,9 @@ class WorkbenchApp:
                 graph_clause_note = ""
                 std_ref_label = f"{std_code} §{clause_no}".strip() if std_code else ""
                 if std_code:
-                    g_res = self.standards_graph.get_clause_graph(pack_id, std_code, clause_no=clause_no or None)
+                    g_res = self.standards_graph.get_clause_graph(
+                        pack_id, std_code, clause_no=clause_no or None, extra_dirs=self.db.get_project_jsonl_dirs(pid)
+                    )
                     if g_res.get("clauses"):
                         cl0 = g_res["clauses"][0]
                         std_ref_label = f"{cl0['standard_code']} §{cl0['clause_no']}"
@@ -1727,7 +1903,8 @@ class WorkbenchApp:
         # ---- EXPORTS ----
         if sub == "/export/docx" and method == "GET":
             self._require_project(pid)
-            fname, docx_bytes = exporter.build_report_docx(self.db, pid)
+            req_mode = (query.get("mode", [""])[0] or "").strip().lower() or None
+            fname, docx_bytes = exporter.build_report_docx(self.db, pid, export_mode=req_mode)
             return (
                 200,
                 "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -1747,7 +1924,8 @@ class WorkbenchApp:
 
         if sub == "/export/archive-zip" and method == "GET":
             self._require_project(pid)
-            fname, zip_bytes = exporter.build_archive_zip(self.db, pid)
+            req_mode = (query.get("mode", [""])[0] or "").strip().lower() or None
+            fname, zip_bytes = exporter.build_archive_zip(self.db, pid, export_mode=req_mode)
             return (
                 200,
                 "application/zip",

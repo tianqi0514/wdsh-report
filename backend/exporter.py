@@ -804,8 +804,190 @@ def _fmt_val(slot: Dict[str, Any]) -> str:
     return s
 
 
-def build_report_docx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
-    """Generate a full government-approval .docx feasibility report with live recalculated slots."""
+def _strip_internal_clean_html(html_str: str) -> str:
+    """For export_mode='clean', strip internal draft callout boxes/banners and draft tag labels."""
+    if not html_str:
+        return ""
+    s = html_str
+    # Remove internal draft/blank callout divs
+    s = re.sub(
+        r'<div\b[^>]*class=["\'][^"\']*(?:blank-card|todo-banner|internal-note|draft-callout)[^"\']*["\'][^>]*>.*?</div>',
+        "",
+        s,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    # Remove noisy draft parenthetical markers inside paragraphs
+    for tok in (
+        "（资料不足 · 待补留白）",
+        "（资料不足·待补留白）",
+        "（骨架留白）",
+        "（待补地勘留白）",
+        "（待补留白）",
+        "[人工定稿锁定]",
+    ):
+        s = s.replace(tok, "")
+    return s
+
+
+def _add_internal_review_callout(doc: Any, blk: Dict[str, Any]) -> None:
+    """Render an orange-tinted internal review gap callout box (review mode only)."""
+    bm = blk.get("blank_meta") or {}
+    if not isinstance(bm, dict):
+        bm = {}
+    missing_slot = bm.get("missing_slot") or "待补资料"
+    req_file = bm.get("required_file") or "请核对客户补充提资单"
+    reason = bm.get("reason") or "当前段落处于待补资料留白状态"
+    tbl = doc.add_table(rows=1, cols=1)
+    tbl.style = "Table Grid"
+    tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+    cell = tbl.rows[0].cells[0]
+    _set_cell_shading(cell, "FFF4E5")
+    p = cell.paragraphs[0]
+    p.paragraph_format.space_before = Pt(4)
+    p.paragraph_format.space_after = Pt(4)
+    r_hd = p.add_run("【内部校审留白提示】")
+    r_hd.bold = True
+    r_hd.font.size = Pt(9.5)
+    r_hd.font.color.rgb = RGBColor(0xB4, 0x53, 0x09)
+    _set_run_east_asia_font(r_hd, "黑体")
+    r_bd = p.add_run(f"缺失参数：{missing_slot} ｜ 需补充原件：《{req_file}》 ｜ 说明：{reason}")
+    r_bd.font.size = Pt(9.5)
+    r_bd.font.color.rgb = RGBColor(0x7C, 0x2D, 0x12)
+    _set_run_east_asia_font(r_bd, "仿宋_GB2312")
+    sp = doc.add_paragraph("")
+    sp.paragraph_format.space_after = Pt(2)
+
+
+def _add_table_figure_index_page(
+    doc: Any,
+    std_tables: List[Dict[str, Any]],
+    extra_tables: List[Tuple[str, str]],
+    charts_list: Optional[List[Dict[str, Any]]] = None,
+) -> None:
+    """Add formal 《表目录与图目录》 page right after the TOC."""
+    p_hd = doc.add_paragraph()
+    p_hd.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p_hd.paragraph_format.space_before = Pt(6)
+    p_hd.paragraph_format.space_after = Pt(10)
+    r_hd = p_hd.add_run("表目录与图目录")
+    r_hd.bold = True
+    r_hd.font.size = Pt(15)
+    _set_run_east_asia_font(r_hd, "黑体")
+
+    p_t = doc.add_paragraph()
+    p_t.paragraph_format.space_before = Pt(4)
+    p_t.paragraph_format.space_after = Pt(4)
+    r_t = p_t.add_run("一、表目录")
+    r_t.bold = True
+    r_t.font.size = Pt(11.5)
+    r_t.font.color.rgb = RGBColor(0x29, 0x46, 0x54)
+    _set_run_east_asia_font(r_t, "黑体")
+
+    t_rows: List[List[str]] = []
+    for st in std_tables:
+        t_rows.append([str(st.get("table_no") or ""), str(st.get("title") or ""), str(st.get("chapter_id") or "").upper()])
+    for tno, ttitle in extra_tables:
+        t_rows.append([tno, ttitle, "正文附表"])
+    if t_rows:
+        _add_styled_table(doc, ["表号", "表格名称", "所在位置"], t_rows)
+
+    p_f = doc.add_paragraph()
+    p_f.paragraph_format.space_before = Pt(10)
+    p_f.paragraph_format.space_after = Pt(4)
+    r_f = p_f.add_run("二、图目录")
+    r_f.bold = True
+    r_f.font.size = Pt(11.5)
+    r_f.font.color.rgb = RGBColor(0x29, 0x46, 0x54)
+    _set_run_east_asia_font(r_f, "黑体")
+
+    f_rows = [
+        [str(c.get("fig_no") or ""), str(c.get("title") or ""), "高清矢量/PNG 附图"]
+        for c in (charts_list or [])
+    ]
+    if f_rows:
+        _add_styled_table(doc, ["图号", "插图名称", "图表类型"], f_rows)
+    else:
+        doc.add_paragraph("（当前项目暂无生成插图）")
+
+    doc.add_page_break()
+
+
+def _add_quality_audit_trail_appendix(
+    doc: Any,
+    db: WorkbenchDB,
+    project_id: str,
+    files: List[Dict[str, Any]],
+) -> None:
+    """Review-mode appendix: 《编制与三级校审质量追溯表》 covering diffs, handoffs, and lock logs."""
+    doc.add_page_break()
+    doc.add_heading("附表五：编制与三级校审质量追溯表（内部校审版专附）", level=1)
+
+    files_map = {f["id"]: f["filename"] for f in files}
+    diffs = [d for d in db.list_file_diffs(project_id) if d.get("diff_kind") != "UNCHANGED"]
+    interfaces = db.list_interfaces(project_id)
+    lock_logs = db.list_lock_audit(project_id, limit=80)
+
+    # (a) File intake diffs
+    doc.add_heading("1. 提资文件差异裁决追溯记录", level=2)
+    if diffs:
+        d_rows = [
+            [
+                files_map.get(d["file_id"], d["file_id"]),
+                f"{d.get('slot_label') or d['slot_key']} ({d['slot_key']})",
+                f"{d.get('old_val') or '缺失'} → {d.get('new_val') or '—'} {d.get('unit') or ''}".strip(),
+                d.get("diff_kind") or "",
+                {"adopt": "已采纳", "keep": "保留原值", "ask_client": "待甲方拍板", "pending": "待裁决"}.get(d.get("decision") or "", d.get("decision") or ""),
+                d.get("decided_at") or "—",
+            ]
+            for d in diffs
+        ]
+        _add_styled_table(doc, ["来源文件", "参数指标", "口径变动", "差异类型", "裁决结论", "裁决时间"], d_rows)
+    else:
+        doc.add_paragraph("当前项目暂无提资差异裁决记录。")
+
+    # (b) Cross-discipline interface handoffs
+    doc.add_heading("2. 跨专业接口条件签认台账", level=2)
+    if interfaces:
+        i_rows = [
+            [
+                f"{ifc.get('from_discipline', '')} → {ifc.get('to_discipline', '')}",
+                ifc.get("param_key") or "",
+                f"{ifc.get('old_val') or '—'} → {ifc.get('new_val') or '—'}",
+                "已签认" if ifc.get("status") == "signed" else "待签认",
+                ifc.get("signed_by") or "—",
+                ifc.get("impact_note") or "",
+            ]
+            for ifc in interfaces
+        ]
+        _add_styled_table(doc, ["专业传递", "接口参数", "变动幅度", "签认状态", "签认人", "影响说明"], i_rows)
+    else:
+        doc.add_paragraph("当前项目暂无跨专业接口条件变更记录。")
+
+    # (c) Human lock audit log
+    doc.add_heading("3. 人工定稿锁定与解锁审计日志", level=2)
+    if lock_logs:
+        l_rows = [
+            [
+                lg.get("chapter_id") or "",
+                lg.get("block_title") or lg.get("block_id") or "",
+                "锁定定稿" if lg.get("action") == "lock" else "解锁协作",
+                lg.get("actor") or "human",
+                lg.get("reason") or "—",
+                lg.get("created_at") or "",
+            ]
+            for lg in lock_logs
+        ]
+        _add_styled_table(doc, ["章节", "段落标题", "操作类型", "操作人", "锁定/解锁理由", "操作时间"], l_rows)
+    else:
+        doc.add_paragraph("当前项目暂无段落锁定审计日志。")
+
+
+def build_report_docx(
+    db: WorkbenchDB,
+    project_id: str,
+    export_mode: Optional[str] = None,
+) -> Tuple[str, bytes]:
+    """Generate a full government-approval .docx feasibility report (mode='clean' or 'review')."""
     proj = db.get_project(project_id)
     if not proj:
         raise KeyError(f"Project not found: {project_id}")
@@ -821,6 +1003,9 @@ def build_report_docx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
     files = db.list_files(project_id)
 
     export_settings = db.get_export_settings(project_id)
+    mode = str(export_mode or export_settings.get("default_export_mode") or "clean").strip().lower()
+    if mode not in {"clean", "review"}:
+        mode = "clean"
     typography_preset = export_settings.get("typography_preset") or "gov_fangsong"
     head_font_ea = "微软雅黑" if typography_preset == "modern_yahei" else "黑体"
     body_font_ea = "微软雅黑" if typography_preset == "modern_yahei" else "仿宋_GB2312"
@@ -834,6 +1019,25 @@ def build_report_docx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
     std_tables_by_ch: Dict[str, List[Dict[str, Any]]] = {}
     for st in std_tables:
         std_tables_by_ch.setdefault(st["chapter_id"], []).append(st)
+
+    # Pre-scan chapter blocks for embedded HTML tables (e.g. Scheme Comparison Table) to include in 《表目录》
+    extra_index_tables: List[Tuple[str, str]] = []
+    chapter_blocks_cache: Dict[str, List[Dict[str, Any]]] = {}
+    for ch in chapters:
+        ch_id = ch["id"]
+        ch_num = int(ch["num"])
+        blks = db.get_chapter_blocks(project_id, ch_id)
+        chapter_blocks_cache[ch_id] = blks
+        t_seq = len(std_tables_by_ch.get(ch_id, []))
+        for blk in blks:
+            html_c = blk.get("html_content") or ""
+            if "<table" in html_c.lower():
+                t_cnt = len(re.findall(r"<table\b", html_c, flags=re.IGNORECASE))
+                clean_bt = re.sub(r"^\d+(?:\.\d+)*\s*", "", blk.get("title") or "").strip() or "正文附表"
+                for ti in range(t_cnt):
+                    t_seq += 1
+                    lbl = clean_bt if t_cnt == 1 else f"{clean_bt}（{ti + 1}）"
+                    extra_index_tables.append((f"表 {ch_num}-{t_seq}", lbl))
 
     try:
         charts_bundle = charts_mod.build_project_charts(db, project_id, include_png_bytes=True)
@@ -851,7 +1055,12 @@ def build_report_docx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
         _set_run_east_asia_font(p_code.runs[0], body_font_ea)
     for _ in range(2):
         doc.add_paragraph("")
-    p_tag = doc.add_paragraph("政府投资项目可行性研究报告（报批审查稿）")
+    cover_tag_txt = (
+        "政府投资项目可行性研究报告（内部校审版）"
+        if mode == "review"
+        else "政府投资项目可行性研究报告（送审清洁版）"
+    )
+    p_tag = doc.add_paragraph(cover_tag_txt)
     p_tag.alignment = WD_ALIGN_PARAGRAPH.CENTER
     p_tag.runs[0].font.size = Pt(12)
     p_tag.runs[0].font.color.rgb = RGBColor(0x64, 0x86, 0x95)
@@ -930,8 +1139,9 @@ def build_report_docx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
             _set_run_east_asia_font(ps.runs[0], head_font_ea)
     doc.add_page_break()
 
-    # ===== WORD NATIVE TABLE OF CONTENTS =====
+    # ===== WORD NATIVE TABLE OF CONTENTS + TABLE & FIGURE INDEX =====
     _add_toc_page(doc, chapters, std_tables, charts_list=charts_list)
+    _add_table_figure_index_page(doc, std_tables, extra_index_tables, charts_list=charts_list)
 
     # ===== 10 CHAPTERS BODY (WITH EMBEDDED CIECC DETERMINISTIC SCHEDULES T1..T5) =====
     table_counter: Dict[int, int] = {}
@@ -945,19 +1155,34 @@ def build_report_docx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
         if ch_schedules:
             table_counter[ch_num] = len(ch_schedules)
 
-        blocks = db.get_chapter_blocks(project_id, ch_id)
+        blocks = chapter_blocks_cache.get(ch_id) or db.get_chapter_blocks(project_id, ch_id)
         if not blocks:
-            p_empty = doc.add_paragraph("（本章尚无正文块，待提资后补充。）")
-            p_empty.paragraph_format.first_line_indent = Cm(0.74)
+            if mode == "review":
+                p_empty = doc.add_paragraph("（本章尚无正文块，待提资后补充。）")
+                p_empty.paragraph_format.first_line_indent = Cm(0.74)
         else:
             for blk in blocks:
                 title_clean = _RAW_PLACEHOLDER_RE.sub("【资料待补】", blk["title"])
-                if blk.get("locked"):
-                    title_clean = f"{title_clean} [人工定稿锁定]"
+                if mode == "review":
+                    if blk.get("locked"):
+                        title_clean = f"{title_clean} [人工定稿锁定]"
+                else:
+                    # Clean submission mode strips internal draft markers from headings
+                    title_clean = re.sub(
+                        r"(?:（(?:待补[^）]*留白|人工润色锁定|待提资与生成)）|\[人工定稿锁定\])",
+                        "",
+                        title_clean,
+                    ).strip() or blk["title"]
+
                 doc.add_heading(title_clean, level=2)
+                if mode == "review" and (blk.get("stage") == "pending" or blk.get("blank_meta")):
+                    _add_internal_review_callout(doc, blk)
+
+                raw_html = blk.get("html_content", "")
+                eff_html = _strip_internal_clean_html(raw_html) if mode == "clean" else raw_html
                 _render_html_block_to_docx(
                     doc,
-                    blk.get("html_content", ""),
+                    eff_html,
                     slots_map,
                     chapter_num=ch_num,
                     table_counter=table_counter,
@@ -1025,10 +1250,14 @@ def build_report_docx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
     if file_rows:
         _add_styled_table(doc, ["分类目录", "文件名称", "页数", "状态", "备注"], file_rows)
 
+    if mode == "review":
+        _add_quality_audit_trail_appendix(doc, db, project_id, files)
+
     buf = io.BytesIO()
     doc.save(buf)
     safe_proj = re.sub(r'[\\/:*?"<>|\s]+', "_", proj["name"])
-    filename = f"{safe_proj}_可行性研究报告.docx"
+    suffix = "_内部校审版" if mode == "review" else ""
+    filename = f"{safe_proj}_可行性研究报告{suffix}.docx"
     return filename, buf.getvalue()
 
 
@@ -1242,11 +1471,15 @@ def build_review_brief(db: WorkbenchDB, project_id: str) -> Dict[str, Any]:
     }
 
 
-def build_archive_zip(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
+def build_archive_zip(
+    db: WorkbenchDB,
+    project_id: str,
+    export_mode: Optional[str] = None,
+) -> Tuple[str, bytes]:
     """Bundle a complete one-click delivery archive (.zip) containing:
     - 00_交付清单与元数据_manifest.json
-    - 01_可行性研究报告_报批详稿.docx (with 3 embedded PNG charts)
-    - 02_投资估算与财务评价底稿_公式版.xlsx (7-sheet live-formula Excel model)
+    - 01_可行性研究报告_报批详稿.docx (with 3 embedded PNG charts, clean or review mode)
+    - 02_投资估算与财务评价底稿_公式版.xlsx (7-sheet or 8-sheet with schemes live-formula Excel model)
     - 03_客户补充提资与确认单.docx
     - 04_风险分级审校简报.md
     - 05_图表原图/{图3-1_面积构成.png, 图7-1_投资构成.png, 图7-2_12年现金流.png}
@@ -1256,7 +1489,11 @@ def build_archive_zip(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
         raise KeyError(f"Project not found: {project_id}")
 
     pack_id = proj.get("pack_id") or "edu-school"
-    _docx_name, docx_bytes = build_report_docx(db, project_id)
+    es = db.get_export_settings(project_id)
+    eff_mode = str(export_mode or es.get("default_export_mode") or "clean").strip().lower()
+    if eff_mode not in {"clean", "review"}:
+        eff_mode = "clean"
+    _docx_name, docx_bytes = build_report_docx(db, project_id, export_mode=eff_mode)
     _xlsx_name, xlsx_bytes = excel_exporter.build_financial_xlsx(db, project_id)
     dr = build_data_request(db, project_id)
     rb = build_review_brief(db, project_id)
@@ -1293,6 +1530,7 @@ def build_archive_zip(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
         "pack_id": pack_id,
         "location": proj.get("location") or "",
         "version": __version__,
+        "export_mode": eff_mode,
         "generated_at": utc_now(),
         "vitals": vitals,
         "lint_summary": rb["sections"]["lint_summary"],

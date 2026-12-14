@@ -1256,7 +1256,7 @@ class CoreBackendTests(unittest.TestCase):
                 hdrs["Content-Type"] = content_type
             r = urllib.request.Request(f"{base}{path}", data=data, headers=hdrs, method=method)
             try:
-                with urllib.request.urlopen(r, timeout=10) as resp:
+                with urllib.request.urlopen(r, timeout=30) as resp:
                     return resp.status, resp.read(), dict(resp.headers.items())
             except urllib.error.HTTPError as e:
                 return e.code, e.read(), dict(e.headers.items())
@@ -1803,7 +1803,7 @@ class CoreBackendTests(unittest.TestCase):
                 manifest = json.loads(zf.read("00_交付清单与元数据_manifest.json").decode("utf-8"))
                 self.assertEqual(manifest["project_id"], pid)
                 self.assertEqual(manifest["pack_id"], "industrial-park")
-                self.assertEqual(manifest["version"], "0.7.0")
+                self.assertEqual(manifest["version"], "0.8.0")
                 self.assertEqual(manifest["tables_count"], 5)
                 self.assertEqual(manifest["charts_count"], 3)
 
@@ -2498,6 +2498,249 @@ chapter_pruning_map:
                 self.assertGreaterEqual(len(audit_log), 5)
                 self.assertTrue(any(e["reason"] == "总工审定总体布局定稿" for e in audit_log))
                 self.assertTrue(any(e["action"] == "unlock" for e in audit_log))
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    # ---- 16. v0.8.0: What-If Scheme Comparator (0 DB Mutation!), Insert-to-Chapter & Sheet 8 Excel ----
+    def test_v080_whatif_schemes_insert_to_chapter_and_sheet8_excel(self) -> None:
+        self.db.ensure_demo_seeded()
+        live_slots_before = {s["slot_key"]: s["value"] for s in self.db.list_slots("liangma-demo")}
+        locked_blk_before = self.db.get_block("liangma-demo", "blk_ch05_2")["html_content"]
+
+        server = create_server(self.cfg, ai_engine=self.ai, auto_seed_demo=True)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{port}"
+        try:
+            # 1. POST /schemes -> creates Scheme 2 in sandbox without touching live project_slots!
+            req_c = urllib.request.Request(
+                f"{base}/api/projects/liangma-demo/schemes",
+                data=json.dumps(
+                    {
+                        "name": "方案二：20班集约节能比选方案",
+                        "description": "压缩地下室并优化建安造价",
+                        "overrides": {"class_count": 20, "underground_area": 7000, "eng_cost": 17500},
+                        "is_recommended": False,
+                    },
+                    ensure_ascii=False,
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_c, timeout=15) as r:
+                self.assertEqual(r.status, 201)
+                cres = json.loads(r.read())
+
+            sid = cres["scheme"]["id"]
+            self.assertEqual(cres["baseline"]["metrics"]["class_count"], 24)
+            self.assertAlmostEqual(cres["baseline"]["metrics"]["total_investment"], 22652.79, places=2)
+            self.assertEqual(cres["scheme"]["metrics"]["class_count"], 20)
+            self.assertEqual(cres["scheme"]["metrics"]["total_students"], 900)
+            # (17500 + 1904.13) * 1.05 = 20374.34 (contingency=970.21)
+            self.assertAlmostEqual(cres["scheme"]["metrics"]["total_investment"], 20374.34, places=2)
+            self.assertLess(cres["scheme"]["deltas"]["total_investment"]["delta"], 0)
+            self.assertLess(cres["scheme"]["deltas"]["total_investment"]["delta_pct"], -9.0)
+
+            # Confirm ZERO live DB slot mutation!
+            live_slots_after = {s["slot_key"]: s["value"] for s in self.db.list_slots("liangma-demo")}
+            self.assertEqual(live_slots_before, live_slots_after)
+
+            # 2. PATCH /schemes/:sid -> mark recommended
+            req_p = urllib.request.Request(
+                f"{base}/api/projects/liangma-demo/schemes/{sid}",
+                data=json.dumps({"is_recommended": True}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="PATCH",
+            )
+            with urllib.request.urlopen(req_p, timeout=10) as r:
+                pres = json.loads(r.read())
+                self.assertTrue(pres["scheme"]["is_recommended"])
+                self.assertFalse(pres["baseline"]["is_recommended"])
+
+            # 3. POST /schemes/insert-to-chapter (ch05) -> inserts HTML comparison table & leaves locked block intact!
+            req_ins = urllib.request.Request(
+                f"{base}/api/projects/liangma-demo/schemes/insert-to-chapter",
+                data=json.dumps({"chapter_id": "ch05"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_ins, timeout=15) as r:
+                self.assertEqual(r.status, 200)
+                ires = json.loads(r.read())
+                self.assertEqual(ires["chapter_id"], "ch05")
+                self.assertIn("<table", ires["block"]["html_content"])
+                self.assertIn("方案二：20班集约节能比选方案", ires["block"]["html_content"])
+            self.assertEqual(self.db.get_block("liangma-demo", "blk_ch05_2")["html_content"], locked_blk_before)
+
+            # 4. GET /export/xlsx -> now has 8 sheets including 08_多方案比选分析 with live Excel delta formulas!
+            with urllib.request.urlopen(f"{base}/api/projects/liangma-demo/export/xlsx", timeout=20) as r:
+                self.assertEqual(r.status, 200)
+                xlsx_bytes = r.read()
+            wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes), data_only=False)
+            self.assertEqual(len(wb.sheetnames), 8)
+            self.assertEqual(wb.sheetnames[-1], "08_多方案比选分析")
+            ws8 = wb["08_多方案比选分析"]
+            s8_formulas = []
+            for row in ws8.iter_rows(values_only=True):
+                for val in row:
+                    if isinstance(val, str):
+                        for err_tok in ("#REF!", "#NAME?", "#DIV/0!", "#VALUE!", "#N/A"):
+                            self.assertNotIn(err_tok, val)
+                        if val.startswith("="):
+                            s8_formulas.append(val)
+            self.assertGreaterEqual(len(s8_formulas), 30)
+            self.assertTrue(any("-$C" in f for f in s8_formulas))
+            self.assertTrue(any("/$C" in f for f in s8_formulas))
+
+            # 5. DELETE /schemes/:sid -> removes scheme cleanly
+            req_del = urllib.request.Request(f"{base}/api/projects/liangma-demo/schemes/{sid}", method="DELETE")
+            with urllib.request.urlopen(req_del, timeout=10) as r:
+                dres = json.loads(r.read())
+                self.assertTrue(dres["ok"])
+                self.assertEqual(len(dres["schemes"]), 0)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    # ---- 17. v0.8.0: JSONL .zip Hot-Import (Zip-Slip Guard + <20ms), Scanned-PDF Detector & Dual-Mode DOCX ----
+    def test_v080_jsonl_zip_hot_import_scanned_pdf_and_dual_mode_docx(self) -> None:
+        import fitz  # PyMuPDF
+
+        self.db.ensure_demo_seeded()
+        # Add a lock audit record so review-mode quality audit trail appendix has real lock logs
+        self.db.log_block_lock("liangma-demo", "blk_ch05_2", "ch05", "5.2.2 空间组织与清华文脉", "lock", actor="杨总工", reason="总工定稿审定")
+
+        server = create_server(self.cfg, ai_engine=self.ai, auto_seed_demo=True)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{port}"
+        try:
+            # 1. Zip-slip security test: malicious ../escape.txt MUST be rejected with HTTP 400!
+            evil_buf = io.BytesIO()
+            with zipfile.ZipFile(evil_buf, "w") as zf:
+                zf.writestr("../escape.txt", "evil")
+                zf.writestr("standard.json", "{}")
+            ctype, mp_evil = _build_multipart({}, [("file", "evil.zip", evil_buf.getvalue(), "application/zip")])
+            req_evil = urllib.request.Request(
+                f"{base}/api/projects/liangma-demo/refs/import-jsonl-pack",
+                data=mp_evil,
+                headers={"Content-Type": ctype},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(req_evil, timeout=10)
+            self.assertEqual(ctx.exception.code, 400)
+
+            # 2. Real hot-import of DB11/685-2021 .zip pack from mock-intake-kit!
+            sample_zip_path = _REPO_ROOT / "mock-intake-kit" / "标准图谱包示例-DB11_685-2021海绵城市.zip"
+            self.assertTrue(sample_zip_path.exists(), f"Expected sample zip at {sample_zip_path}")
+            zip_bytes = sample_zip_path.read_bytes()
+            ctype, mp_ok = _build_multipart({}, [("file", sample_zip_path.name, zip_bytes, "application/zip")])
+            req_imp = urllib.request.Request(
+                f"{base}/api/projects/liangma-demo/refs/import-jsonl-pack",
+                data=mp_ok,
+                headers={"Content-Type": ctype},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_imp, timeout=15) as r:
+                self.assertEqual(r.status, 201)
+                imp = json.loads(r.read())
+                self.assertEqual(imp["standard_code"], "DB11/685-2021")
+                self.assertGreaterEqual(imp["clauses_count"], 5)
+                self.assertGreaterEqual(imp["tables_count"], 2)
+                self.assertGreaterEqual(imp["formulas_count"], 2)
+
+            # Immediately query GET /refs/graph?code=DB11/685-2021 -> <20ms with formulas/tables/explains!
+            qs = urllib.parse.urlencode({"code": "DB11/685-2021"})
+            # Warm once then measure warm lookup <20ms
+            with urllib.request.urlopen(f"{base}/api/projects/liangma-demo/refs/graph?{qs}", timeout=10) as r:
+                g1 = json.loads(r.read())
+                self.assertGreaterEqual(len(g1["clauses"]), 5)
+            with urllib.request.urlopen(f"{base}/api/projects/liangma-demo/refs/graph?{qs}", timeout=10) as r:
+                g2 = json.loads(r.read())
+                self.assertLess(g2["latency_ms"], 20.0)
+                self.assertTrue(any(c.get("formulas") for c in g2["clauses"]))
+                self.assertTrue(any(c.get("tables") for c in g2["clauses"]))
+                self.assertTrue(any(c.get("explains") for c in g2["clauses"]))
+
+            # Verify hot-imported DB11/685-2021 also appears in 4-type provenance!
+            pqs = urllib.parse.urlencode({"category": "constraint", "code": "DB11/685-2021"})
+            with urllib.request.urlopen(f"{base}/api/projects/liangma-demo/provenance?{pqs}", timeout=10) as r:
+                p_res = json.loads(r.read())
+                self.assertIsNotNone(p_res["focus"])
+                self.assertEqual(p_res["focus"]["item"]["code"], "DB11/685-2021")
+
+            # 3. Genuine image-only scanned PDF detection (raster PNG inserted into blank page -> 0 text chars!)
+            src_doc = fitz.open()
+            p0 = src_doc.new_page(width=400, height=200)
+            p0.insert_text((36, 80), "Scanned Image Only PDF Test", fontsize=16)
+            raster_png = p0.get_pixmap(dpi=120).tobytes("png")
+            src_doc.close()
+
+            scan_doc = fitz.open()
+            sp = scan_doc.new_page(width=400, height=200)
+            sp.insert_image(fitz.Rect(0, 0, 400, 200), stream=raster_png)
+            scanned_pdf_bytes = scan_doc.tobytes()
+            scan_doc.close()
+
+            ctype, mp_pdf = _build_multipart(
+                {"folder_cat": "立项与规划批复"},
+                [("file", "扫描件批复.pdf", scanned_pdf_bytes, "application/pdf")],
+            )
+            req_pdf = urllib.request.Request(
+                f"{base}/api/projects/liangma-demo/files/upload",
+                data=mp_pdf,
+                headers={"Content-Type": ctype},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_pdf, timeout=20) as r:
+                self.assertEqual(r.status, 201)
+                pdf_res = json.loads(r.read())
+                self.assertTrue(pdf_res["is_scanned_pdf"])
+                self.assertEqual(pdf_res["scanned_pages"], [1])
+                self.assertIn(pdf_res["ocr_status"], {"needs_ocr", "tesseract", "ai_ocr"})
+
+            # 4. Dual-Mode Word Export: ?mode=clean vs ?mode=review
+            with urllib.request.urlopen(f"{base}/api/projects/liangma-demo/export/docx?mode=clean", timeout=30) as r:
+                self.assertEqual(r.status, 200)
+                clean_bytes = r.read()
+            with urllib.request.urlopen(f"{base}/api/projects/liangma-demo/export/docx?mode=review", timeout=30) as r:
+                self.assertEqual(r.status, 200)
+                review_bytes = r.read()
+
+            def _extract_docx_all_text(b: bytes) -> str:
+                d = docx.Document(io.BytesIO(b))
+                return "\n".join(
+                    [p.text for p in d.paragraphs]
+                    + [c.text for t in d.tables for row in t.rows for c in row.cells]
+                )
+
+            clean_txt = _extract_docx_all_text(clean_bytes)
+            review_txt = _extract_docx_all_text(review_bytes)
+
+            # Both include Table & Figure Index
+            for txt in (clean_txt, review_txt):
+                self.assertIn("表目录与图目录", txt)
+                self.assertIn("一、表目录", txt)
+                self.assertIn("二、图目录", txt)
+                self.assertIn("表 1-1", txt)
+                self.assertIn("图 3-1", txt)
+
+            # Clean mode strips internal gap callouts, lock tags & audit appendix
+            self.assertIn("送审清洁版", clean_txt)
+            self.assertNotIn("【内部校审留白提示】", clean_txt)
+            self.assertNotIn("编制与三级校审质量追溯表", clean_txt)
+            self.assertNotIn("[人工定稿锁定]", clean_txt)
+
+            # Review mode retains internal gap callouts & appends Quality Audit Trail appendix
+            self.assertIn("内部校审版", review_txt)
+            self.assertIn("【内部校审留白提示】", review_txt)
+            self.assertIn("编制与三级校审质量追溯表", review_txt)
+            self.assertIn("总工定稿审定", review_txt)
+            self.assertIn("[人工定稿锁定]", review_txt)
         finally:
             server.shutdown()
             server.server_close()

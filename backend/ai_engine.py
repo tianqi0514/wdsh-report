@@ -1616,13 +1616,66 @@ class AIEngine:
         )
         existing_slots = self.db.list_slots(project_id) if hasattr(self.db, "list_slots") else []
         pages = parsed_pages
+        scan_meta: Dict[str, Any] = {
+            "is_scanned_pdf": False,
+            "scanned_pages": [],
+            "ocr_status": "not_needed",
+            "extracted_chars": 0,
+            "warning": None,
+        }
+        doc_parser_mod = _safe_import_sibling("doc_parser")
         if pages is None:
-            doc_parser_mod = _safe_import_sibling("doc_parser")
             stored_path = file_rec.get("stored_path") or file_rec.get("path")
             if doc_parser_mod is not None and stored_path and Path(str(stored_path)).is_file():
-                pages = doc_parser_mod.parse_file(Path(str(stored_path)), file_rec.get("filename") or "")
+                sp = Path(str(stored_path))
+                fname = str(file_rec.get("filename") or sp.name)
+                if hasattr(doc_parser_mod, "parse_document_bytes_with_meta"):
+                    pages, parsed_meta = doc_parser_mod.parse_document_bytes_with_meta(fname, sp.read_bytes())
+                    if isinstance(parsed_meta, dict):
+                        for mk in ("is_scanned_pdf", "scanned_pages", "ocr_status", "extracted_chars", "warning"):
+                            if mk in parsed_meta:
+                                scan_meta[mk] = parsed_meta[mk]
+                elif fname.lower().endswith(".pdf") and hasattr(doc_parser_mod, "parse_pdf"):
+                    pages, parsed_meta = doc_parser_mod.parse_pdf(sp.read_bytes())
+                    if isinstance(parsed_meta, dict):
+                        for mk in ("is_scanned_pdf", "scanned_pages", "ocr_status", "extracted_chars", "warning"):
+                            if mk in parsed_meta:
+                                scan_meta[mk] = parsed_meta[mk]
+                elif hasattr(doc_parser_mod, "parse_document_file"):
+                    pages = doc_parser_mod.parse_document_file(sp)
+                elif hasattr(doc_parser_mod, "parse_file"):
+                    pages = doc_parser_mod.parse_file(sp, fname)
+                else:
+                    pages = []
             else:
                 pages = []
+
+        # Also harvest any scanned-PDF metadata attached directly to file_rec or page dicts
+        if isinstance(file_rec, dict):
+            if file_rec.get("is_scanned_pdf"):
+                scan_meta["is_scanned_pdf"] = True
+            if file_rec.get("scanned_pages"):
+                scan_meta["scanned_pages"] = list(file_rec["scanned_pages"])
+            if file_rec.get("ocr_status"):
+                scan_meta["ocr_status"] = str(file_rec["ocr_status"])
+        total_txt_chars = 0
+        for p_item in (pages or []):
+            if isinstance(p_item, dict):
+                total_txt_chars += len(str(p_item.get("text") or p_item.get("content") or "").strip())
+                if p_item.get("is_scanned") or p_item.get("is_scanned_page"):
+                    scan_meta["is_scanned_pdf"] = True
+                    pno = p_item.get("page") or p_item.get("page_no")
+                    if pno is not None and pno not in scan_meta["scanned_pages"]:
+                        scan_meta["scanned_pages"].append(pno)
+        if not scan_meta["extracted_chars"]:
+            scan_meta["extracted_chars"] = total_txt_chars
+        if scan_meta["is_scanned_pdf"] and not scan_meta["warning"]:
+            pg_str = "、".join(str(p) for p in scan_meta["scanned_pages"][:6]) or "部分"
+            if scan_meta["ocr_status"] in ("tesseract", "ai_ocr"):
+                scan_meta["warning"] = f"检测到扫描件 PDF（第 {pg_str} 页无文字层），已自动通过 OCR（{scan_meta['ocr_status']}）提取文字。"
+            else:
+                scan_meta["ocr_status"] = "needs_ocr"
+                scan_meta["warning"] = f"检测到扫描件 PDF（第 {pg_str} 页无文字层且当前环境未安装本地 OCR 引擎），建议上传可检索文字版 PDF/Word 或在参数表手动补录。"
 
         cands = self.extract_file_slots(
             project_id,
@@ -1634,7 +1687,6 @@ class AIEngine:
         if allowed_slot_keys is not None:
             cands = [c for c in cands if c.get("slot_key") in allowed_slot_keys]
 
-        doc_parser_mod = _safe_import_sibling("doc_parser")
         if doc_parser_mod is not None and hasattr(doc_parser_mod, "build_intake_diffs"):
             diffs = doc_parser_mod.build_intake_diffs(file_rec, cands, existing_slots)
         else:
@@ -1652,6 +1704,12 @@ class AIEngine:
             "target_scope": eff_scope,
             "scoped_slot_count": len(allowed_slot_keys) if allowed_slot_keys is not None else len(existing_slots),
             "diffs": saved_diffs,
+            "is_scanned_pdf": bool(scan_meta["is_scanned_pdf"]),
+            "scanned_pages": list(scan_meta["scanned_pages"]),
+            "ocr_status": str(scan_meta["ocr_status"]),
+            "extracted_chars": int(scan_meta["extracted_chars"]),
+            "warning": scan_meta["warning"],
+            "ocr_warning": str(scan_meta["warning"] or ""),
         }
 
     # ------------------------------------------------------------------
@@ -1734,14 +1792,70 @@ class AIEngine:
                 parts.append(f"  · 例外情形：{_trim_on_sentence(str(et), 90)}")
         return "\n".join(parts)
 
-    def _build_chapter_clause_graph_digest(self, pack_id: str, chapter_id: str, max_chars: int = 2400) -> str:
-        """Build two-stage pruned standards precedence + verbatim clause graph digest for a chapter."""
+    def _get_project_extra_graph_dirs(self, project_id: Optional[str]) -> List[Path]:
+        """Resolve per-project hot-imported jsonl_standards directory (<project_dir>/jsonl_standards/) if present."""
+        if not project_id:
+            return []
+        candidates: List[Path] = []
+        try:
+            if hasattr(self.db, "get_project_jsonl_dirs"):
+                for d in (self.db.get_project_jsonl_dirs(project_id) or []):
+                    candidates.append(Path(d))
+            if hasattr(self.db, "project_dir"):
+                pdir = Path(self.db.project_dir(project_id))
+                candidates.append(pdir / "jsonl_standards")
+            elif hasattr(self.db, "project_db_path"):
+                pdir = Path(self.db.project_db_path(project_id)).parent
+                candidates.append(pdir / "jsonl_standards")
+        except Exception:
+            pass
+        proj_root = getattr(self.config, "projects_dir", None)
+        if proj_root:
+            candidates.append(Path(proj_root) / str(project_id) / "jsonl_standards")
+        seen = set()
+        existing: List[Path] = []
+        for d in candidates:
+            try:
+                rd = d.resolve()
+            except Exception:
+                rd = d
+            if str(rd) not in seen and d.is_dir():
+                seen.add(str(rd))
+                existing.append(d)
+        return existing
+
+    def _call_graph_method(
+        self, graph: Any, method_name: str, *args: Any, extra_dirs: Optional[List[Path]] = None, **kwargs: Any
+    ) -> Any:
+        """Invoke a StandardsGraphEngine method passing extra_dirs when supported by the signature."""
+        fn = getattr(graph, method_name, None)
+        if fn is None:
+            return {}
+        call_kwargs = dict(kwargs)
+        if extra_dirs:
+            try:
+                sig = inspect.signature(fn)
+                if "extra_dirs" in sig.parameters:
+                    call_kwargs["extra_dirs"] = extra_dirs
+            except Exception:
+                pass
+        return fn(*args, **call_kwargs)
+
+    def _build_chapter_clause_graph_digest(
+        self,
+        pack_id: str,
+        chapter_id: str,
+        max_chars: int = 2400,
+        project_id: Optional[str] = None,
+    ) -> str:
+        """Build two-stage pruned standards precedence + verbatim clause graph digest for a chapter (incl. project hot-imported JSONL packs)."""
         graph = self._get_standards_graph()
         if graph is None:
             return ""
+        extra_dirs = self._get_project_extra_graph_dirs(project_id)
         lines: List[str] = []
         try:
-            pruned = graph.prune_standards_for_chapter(pack_id, chapter_id) if hasattr(graph, "prune_standards_for_chapter") else {}
+            pruned = self._call_graph_method(graph, "prune_standards_for_chapter", pack_id, chapter_id, extra_dirs=extra_dirs)
         except Exception:
             pruned = {}
         if isinstance(pruned, dict):
@@ -1776,10 +1890,8 @@ class AIEngine:
                     lines.append(f"⚠️ 废止替代红线：{sw}")
 
         try:
-            search_res = (
-                graph.search_clauses(pack_id, query="", chapter_id=chapter_id, limit=8)
-                if hasattr(graph, "search_clauses")
-                else {}
+            search_res = self._call_graph_method(
+                graph, "search_clauses", pack_id, query="", chapter_id=chapter_id, limit=8, extra_dirs=extra_dirs
             )
             clauses = search_res.get("clauses") if isinstance(search_res, dict) else (search_res if isinstance(search_res, list) else [])
         except Exception:
@@ -1878,13 +1990,14 @@ class AIEngine:
         if selected_block_ctx:
             context_str += f"\n【用户选中正文块】\n{selected_block_ctx}\n"
 
-        # v0.6.0: Ground Copilot in StandardsGraphEngine verbatim clauses + precedence notes
+        # v0.6.0 / v0.8.0: Ground Copilot in StandardsGraphEngine verbatim clauses + hot-imported project JSONL packs
         graph = self._get_standards_graph()
         if graph is not None:
+            extra_dirs = self._get_project_extra_graph_dirs(project_id)
             try:
                 g_lines: List[str] = []
                 if chapter_id and hasattr(graph, "prune_standards_for_chapter"):
-                    pr = graph.prune_standards_for_chapter(pack_id, chapter_id) or {}
+                    pr = self._call_graph_method(graph, "prune_standards_for_chapter", pack_id, chapter_id, extra_dirs=extra_dirs) or {}
                     for ov in (pr.get("local_overrides") or [])[:3]:
                         if isinstance(ov, dict):
                             g_lines.append(
@@ -1892,7 +2005,9 @@ class AIEngine:
                                 f"{ov.get('national_code') or ov.get('overridden') or ''}（{ov.get('rule') or ov.get('reason') or ''}）"
                             )
                 if hasattr(graph, "search_clauses"):
-                    sr = graph.search_clauses(pack_id, query=user_query or "", chapter_id=chapter_id, limit=5) or {}
+                    sr = self._call_graph_method(
+                        graph, "search_clauses", pack_id, query=user_query or "", chapter_id=chapter_id, limit=5, extra_dirs=extra_dirs
+                    ) or {}
                     g_clauses = sr.get("clauses") if isinstance(sr, dict) else []
                     for cl in (g_clauses or [])[:4]:
                         if isinstance(cl, dict):
@@ -2359,8 +2474,11 @@ class AIEngine:
         precedence_notes: List[Any] = []
         graph = self._get_standards_graph()
         if graph is not None and hasattr(graph, "search_clauses"):
+            extra_dirs = self._get_project_extra_graph_dirs(project_id)
             try:
-                gres = graph.search_clauses(pack_id, query=query or "", chapter_id=chapter_id, limit=5) or {}
+                gres = self._call_graph_method(
+                    graph, "search_clauses", pack_id, query=query or "", chapter_id=chapter_id, limit=5, extra_dirs=extra_dirs
+                ) or {}
                 if isinstance(gres, dict):
                     graph_clauses = list(gres.get("clauses") or [])[:5]
                     precedence_notes = list(gres.get("precedence_notes") or [])[:4]
@@ -3370,8 +3488,10 @@ class AIEngine:
                 + "\n".join(mandatory_lines)
             )
 
-        # v0.6.0: Two-stage chapter precedence pruning + verbatim JSONL clause graph grounding
-        clause_graph_digest = self._build_chapter_clause_graph_digest(pack_id, chapter_id, max_chars=2400)
+        # v0.6.0 / v0.8.0: Two-stage chapter precedence pruning + verbatim JSONL clause graph grounding (incl. hot-imported project packs)
+        clause_graph_digest = self._build_chapter_clause_graph_digest(
+            pack_id, chapter_id, max_chars=2400, project_id=project_id
+        )
         if clause_graph_digest:
             sections.append(
                 "【本章优先适用规范与权威条文图谱（须严守地方优先口径、精确条款号与关联公式/附表）】\n"
@@ -5041,19 +5161,25 @@ class AIEngine:
         graph_context_lines: List[str] = []
         graph = self._get_standards_graph()
         if graph is not None:
+            extra_dirs = self._get_project_extra_graph_dirs(project_id)
             try:
                 cl_nodes: List[Dict[str, Any]] = []
                 if standard_code and hasattr(graph, "get_clause_graph"):
-                    gres = graph.get_clause_graph(pack_id, standard_code, clause_no=clause_no or None) or {}
+                    gres = self._call_graph_method(
+                        graph, "get_clause_graph", pack_id, standard_code, clause_no=clause_no or None, extra_dirs=extra_dirs
+                    ) or {}
                     cl_nodes = list(gres.get("clauses") or []) if isinstance(gres, dict) else []
                     for pn in (gres.get("precedence_notes") or [])[:3] if isinstance(gres, dict) else []:
                         graph_context_lines.append(f"⚡ 优先口径：{pn}")
                 if not cl_nodes and hasattr(graph, "search_clauses"):
-                    sres = graph.search_clauses(
+                    sres = self._call_graph_method(
+                        graph,
+                        "search_clauses",
                         pack_id,
                         query=f"{standard_code} {clause_no} {finding_title}".strip(),
                         chapter_id=resolved_cid,
                         limit=3,
+                        extra_dirs=extra_dirs,
                     ) or {}
                     cl_nodes = list(sres.get("clauses") or []) if isinstance(sres, dict) else []
                 for cn in cl_nodes[:3]:

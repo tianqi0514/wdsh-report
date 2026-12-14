@@ -4,10 +4,12 @@ from __future__ import annotations
 import hashlib
 import io
 import re
+import shutil
+import subprocess
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from .db import DEFAULT_SLOT_SCHEMA, format_slot_value, make_id, parse_numeric
 
@@ -28,40 +30,148 @@ def parse_document_file(file_path: Path) -> List[Dict[str, str]]:
     return _parse_text(file_path)
 
 
-def parse_document_bytes(filename: str, data: bytes) -> List[Dict[str, str]]:
+def _run_tesseract_png(png_bytes: bytes, tesseract_bin: str) -> str:
+    """Attempt local Tesseract OCR on one rendered PNG page (chi_sim+eng -> eng fallback)."""
+    for lang in ("chi_sim+eng", "eng"):
+        try:
+            proc = subprocess.run(
+                [tesseract_bin, "stdin", "stdout", "-l", lang],
+                input=png_bytes,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=15,
+            )
+            if proc.returncode == 0:
+                txt = proc.stdout.decode("utf-8", errors="ignore").strip()
+                if txt:
+                    return txt
+        except Exception:
+            continue
+    return ""
+
+
+def parse_pdf(
+    data: bytes,
+    ocr_callback: Optional[Callable[[List[Tuple[int, bytes]]], Dict[int, str]]] = None,
+    max_ocr_pages: int = 6,
+) -> Tuple[List[Dict[str, str]], Dict[str, Any]]:
+    """Parse PDF bytes with automatic scanned/image-only page detection & optional OCR recovery."""
+    import fitz  # PyMuPDF
+
+    pages: List[Dict[str, str]] = []
+    scanned_pages: List[int] = []
+    page_images: List[Tuple[int, bytes]] = []
+
+    with fitz.open(stream=data, filetype="pdf") as doc:
+        for idx, page in enumerate(doc, start=1):
+            txt = (page.get_text("text") or "").strip()
+            non_ws = len(re.sub(r"\s+", "", txt))
+            has_imgs = False
+            try:
+                has_imgs = len(page.get_images(full=True)) > 0
+            except Exception:
+                has_imgs = False
+            if non_ws < 30 and (has_imgs or non_ws == 0):
+                scanned_pages.append(idx)
+                if len(page_images) < max_ocr_pages:
+                    try:
+                        pix = page.get_pixmap(dpi=150)
+                        page_images.append((idx, pix.tobytes("png")))
+                    except Exception:
+                        pass
+            pages.append({"page": f"P{idx}", "text": txt})
+
+    if not pages:
+        pages = [{"page": "P1", "text": ""}]
+
+    is_scanned = len(scanned_pages) > 0
+    ocr_status = "not_needed"
+    recovered_pages = 0
+
+    if is_scanned:
+        tesseract_bin = shutil.which("tesseract")
+        if tesseract_bin and page_images:
+            for p_idx, png_b in page_images:
+                ocr_txt = _run_tesseract_png(png_b, tesseract_bin)
+                if ocr_txt:
+                    pages[p_idx - 1]["text"] = (pages[p_idx - 1]["text"] + "\n" + ocr_txt).strip()
+                    recovered_pages += 1
+            ocr_status = "tesseract" if recovered_pages > 0 else "needs_ocr"
+        elif ocr_callback is not None and page_images:
+            try:
+                cb_map = ocr_callback(page_images) or {}
+                if isinstance(cb_map, dict):
+                    for p_idx, ocr_txt in cb_map.items():
+                        pi = int(p_idx)
+                        if 1 <= pi <= len(pages) and str(ocr_txt or "").strip():
+                            pages[pi - 1]["text"] = (pages[pi - 1]["text"] + "\n" + str(ocr_txt).strip()).strip()
+                            recovered_pages += 1
+            except Exception:
+                pass
+            ocr_status = "ai_ocr" if recovered_pages > 0 else "needs_ocr"
+        else:
+            ocr_status = "needs_ocr"
+
+    extracted_chars = sum(len(re.sub(r"\s+", "", p.get("text") or "")) for p in pages)
+    warning = ""
+    if is_scanned and ocr_status == "needs_ocr":
+        pg_str = "、".join(f"P{p}" for p in scanned_pages[:6])
+        warning = f"检测到扫描件/纯图片 PDF（{pg_str} 缺少可提取文字层），当前环境未安装 OCR 引擎，建议上传可复制文字版 PDF/DOCX/XLSX 或在参数台账中手工补录。"
+    elif is_scanned and ocr_status in {"tesseract", "ai_ocr"}:
+        warning = f"检测到扫描件 PDF（共 {len(scanned_pages)} 页），已自动通过 {ocr_status} 识别恢复 {recovered_pages} 页文字。"
+
+    meta = {
+        "is_scanned_pdf": is_scanned,
+        "scanned_pages": scanned_pages,
+        "ocr_status": ocr_status,
+        "extracted_chars": extracted_chars,
+        "page_count": len(pages),
+        "warning": warning,
+    }
+    return pages, meta
+
+
+def parse_document_bytes_with_meta(
+    filename: str,
+    data: bytes,
+    ocr_callback: Optional[Callable[[List[Tuple[int, bytes]]], Dict[int, str]]] = None,
+) -> Tuple[List[Dict[str, str]], Dict[str, Any]]:
+    """Parse bytes for PDF/DOCX/XLSX/MD/TXT returning (pages, parse_meta)."""
     ext = Path(filename).suffix.lower()
     if ext == ".pdf":
-        import fitz  # PyMuPDF
-
-        pages: List[Dict[str, str]] = []
-        with fitz.open(stream=data, filetype="pdf") as doc:
-            for idx, page in enumerate(doc, start=1):
-                txt = (page.get_text("text") or "").strip()
-                pages.append({"page": f"P{idx}", "text": txt})
-        return pages or [{"page": "P1", "text": ""}]
+        return parse_pdf(data, ocr_callback=ocr_callback)
     if ext == ".docx":
         import docx
 
         document = docx.Document(io.BytesIO(data))
-        return _extract_docx_pages(document)
-    if ext in {".xlsx", ".xlsm"}:
+        pages = _extract_docx_pages(document)
+    elif ext in {".xlsx", ".xlsm"}:
         import openpyxl
 
         wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True)
-        return _extract_xlsx_pages(wb)
-    text = _decode_bytes(data)
-    return _split_text_pages(text)
+        pages = _extract_xlsx_pages(wb)
+    else:
+        text = _decode_bytes(data)
+        pages = _split_text_pages(text)
+    extracted_chars = sum(len(re.sub(r"\s+", "", p.get("text") or "")) for p in pages)
+    return pages, {
+        "is_scanned_pdf": False,
+        "scanned_pages": [],
+        "ocr_status": "not_needed",
+        "extracted_chars": extracted_chars,
+        "page_count": len(pages),
+        "warning": "",
+    }
+
+
+def parse_document_bytes(filename: str, data: bytes) -> List[Dict[str, str]]:
+    pages, _meta = parse_document_bytes_with_meta(filename, data)
+    return pages
 
 
 def _parse_pdf(file_path: Path) -> List[Dict[str, str]]:
-    import fitz  # PyMuPDF
-
-    pages: List[Dict[str, str]] = []
-    with fitz.open(str(file_path)) as doc:
-        for idx, page in enumerate(doc, start=1):
-            txt = (page.get_text("text") or "").strip()
-            pages.append({"page": f"P{idx}", "text": txt})
-    return pages or [{"page": "P1", "text": ""}]
+    pages, _meta = parse_pdf(file_path.read_bytes())
+    return pages
 
 
 def _extract_docx_pages(document: Any) -> List[Dict[str, str]]:

@@ -7,12 +7,15 @@ and expands clause neighbors (`EXPLAINS`, `USES_TABLE`, `USES_FORMULA`, `CONDITI
 """
 from __future__ import annotations
 
+import io
 import json
 import re
+import shutil
 import threading
 import time
+import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 import yaml
 
@@ -177,8 +180,35 @@ class StandardsGraphEngine:
     def __init__(self, packs_dir: Optional[Path] = None) -> None:
         self._packs_dir = Path(packs_dir) if packs_dir is not None else (Path(__file__).resolve().parent.parent / "packs")
         self._repo_packs_dir = Path(__file__).resolve().parent.parent / "packs"
-        self._cache: Dict[str, _PackGraphCache] = {}
+        self._cache: Dict[Any, _PackGraphCache] = {}
         self._lock = threading.RLock()
+
+    def invalidate_cache(self, pack_id: Optional[str] = None) -> None:
+        """Immediately invalidate cached pack graphs (e.g. after hot-importing a JSONL .zip pack)."""
+        with self._lock:
+            if pack_id is None:
+                self._cache.clear()
+            else:
+                keys = [k for k in self._cache.keys() if k == pack_id or (isinstance(k, tuple) and k and k[0] == pack_id)]
+                for k in keys:
+                    self._cache.pop(k, None)
+
+    @staticmethod
+    def _normalize_extra_dirs(extra_dirs: Optional[Sequence[Any]]) -> Tuple[Path, ...]:
+        if not extra_dirs:
+            return ()
+        out: List[Path] = []
+        seen: Set[str] = set()
+        for raw in extra_dirs:
+            if not raw:
+                continue
+            p = Path(raw)
+            if p.exists() and p.is_dir():
+                rp = str(p.resolve())
+                if rp not in seen:
+                    seen.add(rp)
+                    out.append(p)
+        return tuple(out)
 
     def _resolve_pack_dir(self, pack_id: str) -> Path:
         cand = self._packs_dir / pack_id
@@ -189,7 +219,26 @@ class StandardsGraphEngine:
             return fallback
         return cand
 
-    def _compute_mtime_sig(self, pack_dir: Path) -> float:
+    @staticmethod
+    def _stat_jsonl_root(jdir: Path) -> float:
+        sig = 0.0
+        if not jdir.exists() or not jdir.is_dir():
+            return sig
+        try:
+            sig += jdir.stat().st_mtime
+            for child in jdir.iterdir():
+                if child.is_dir():
+                    sig += child.stat().st_mtime
+                    for f in child.iterdir():
+                        if f.is_file():
+                            sig += f.stat().st_mtime
+                elif child.is_file():
+                    sig += child.stat().st_mtime
+        except OSError:
+            pass
+        return sig
+
+    def _compute_mtime_sig(self, pack_dir: Path, extra_dirs: Tuple[Path, ...] = ()) -> float:
         sig = 0.0
         prec_p = pack_dir / "standard_precedence.yaml"
         if prec_p.exists():
@@ -197,35 +246,28 @@ class StandardsGraphEngine:
                 sig += prec_p.stat().st_mtime
             except OSError:
                 pass
-        jdir = pack_dir / "jsonl_standards"
-        if jdir.exists() and jdir.is_dir():
-            try:
-                sig += jdir.stat().st_mtime
-                for child in jdir.iterdir():
-                    if child.is_dir():
-                        sig += child.stat().st_mtime
-                        for f in child.iterdir():
-                            if f.is_file():
-                                sig += f.stat().st_mtime
-            except OSError:
-                pass
+        sig += self._stat_jsonl_root(pack_dir / "jsonl_standards")
+        for ed in extra_dirs:
+            sig += self._stat_jsonl_root(ed)
         return sig
 
-    def _load_pack_cache(self, pack_id: str) -> _PackGraphCache:
+    def _load_pack_cache(self, pack_id: str, extra_dirs: Optional[Sequence[Any]] = None) -> _PackGraphCache:
+        norm_extras = self._normalize_extra_dirs(extra_dirs)
+        cache_key: Any = (pack_id, tuple(str(p.resolve()) for p in norm_extras)) if norm_extras else pack_id
         now = time.monotonic()
         with self._lock:
-            cached = self._cache.get(pack_id)
+            cached = self._cache.get(cache_key)
             if cached is not None and (now - cached.checked_at) < 2.0:
                 return cached
         pack_dir = self._resolve_pack_dir(pack_id)
-        sig = self._compute_mtime_sig(pack_dir)
+        sig = self._compute_mtime_sig(pack_dir, norm_extras)
         with self._lock:
-            cached = self._cache.get(pack_id)
+            cached = self._cache.get(cache_key)
             if cached is not None and cached.pack_dir == pack_dir and abs(cached.mtime_sig - sig) < 1e-6:
                 cached.checked_at = now
                 return cached
-            built = self._build_pack_cache(pack_id, pack_dir, sig)
-            self._cache[pack_id] = built
+            built = self._build_pack_cache(pack_id, pack_dir, sig, extra_dirs=norm_extras)
+            self._cache[cache_key] = built
             return built
 
     def _normalize_precedence(self, pack_id: str, raw: Dict[str, Any]) -> Dict[str, Any]:
@@ -411,22 +453,37 @@ class StandardsGraphEngine:
                 )
         return notes
 
-    def _build_pack_cache(self, pack_id: str, pack_dir: Path, mtime_sig: float) -> _PackGraphCache:
+    def _build_pack_cache(
+        self,
+        pack_id: str,
+        pack_dir: Path,
+        mtime_sig: float,
+        extra_dirs: Tuple[Path, ...] = (),
+    ) -> _PackGraphCache:
         cache = _PackGraphCache(pack_id, pack_dir, mtime_sig)
         prec_raw = _read_yaml(pack_dir / "standard_precedence.yaml")
         cache.precedence = self._normalize_precedence(pack_id, prec_raw)
 
+        roots: List[Path] = []
         jdir = pack_dir / "jsonl_standards"
-        if not jdir.exists() or not jdir.is_dir():
-            return cache
+        if jdir.exists() and jdir.is_dir():
+            roots.append(jdir)
+        for ed in extra_dirs:
+            if ed.exists() and ed.is_dir():
+                roots.append(ed)
 
-        for std_dir in sorted(jdir.iterdir()):
-            if not std_dir.is_dir():
-                continue
-            std_meta = _read_json(std_dir / "standard.json")
-            if not std_meta and not (std_dir / "sources.jsonl").exists():
-                continue
-            self._ingest_standard_dir(cache, std_dir, std_meta)
+        for root in roots:
+            # Support both root/<std_slug>/standard.json AND direct root/standard.json
+            if (root / "standard.json").exists() or (root / "sources.jsonl").exists():
+                std_meta = _read_json(root / "standard.json")
+                self._ingest_standard_dir(cache, root, std_meta)
+            for std_dir in sorted(root.iterdir()):
+                if not std_dir.is_dir():
+                    continue
+                std_meta = _read_json(std_dir / "standard.json")
+                if not std_meta and not (std_dir / "sources.jsonl").exists():
+                    continue
+                self._ingest_standard_dir(cache, std_dir, std_meta)
 
         return cache
 
@@ -446,7 +503,7 @@ class StandardsGraphEngine:
         std_key = normalize_std_code(std_code) or std_dir.name.upper()
 
         aliases = list(meta_block.get("aliases") or std_meta.get("aliases") or [])
-        aliases.extend([std_code, std_id, std_dir.name])
+        aliases.extend([std_code, std_code.replace("/", "-"), std_code.replace("-", "/"), std_id, std_dir.name])
         # Also register base code without year (e.g. GB50099 for GB50099-2011) if not already claimed
         base_no_year = re.sub(r"-\d{4}$", "", std_key)
         cache.standards[std_key] = {
@@ -841,10 +898,170 @@ class StandardsGraphEngine:
             cache.clauses_by_std.setdefault(std_key, []).append(card)
             cache.clause_tokens.append(toks)
 
+    # ==================== HOT-IMPORT EXTERNAL JSONL .ZIP PACK (v0.8.0) ====================
+
+    def import_jsonl_zip(self, zip_bytes: bytes, target_root_dir: Path) -> Dict[str, Any]:
+        """Validate & hot-import an external STANDARD_JSONL_RUNTIME_V1 `.zip` pack with strict zip-slip protection."""
+        t0 = time.perf_counter()
+        if not zip_bytes:
+            raise ValueError("上传的 .zip 标准图谱包为空")
+
+        max_uncompressed = 20 * 1024 * 1024  # 20 MB hard limit
+        max_members = 200
+        allowed_files = {
+            "standard.json",
+            "mind_map.jsonl",
+            "sources.jsonl",
+            "rules.jsonl",
+            "tables.jsonl",
+            "formulas.jsonl",
+            "relations.jsonl",
+        }
+        required_files = {"standard.json", "sources.jsonl", "rules.jsonl", "relations.jsonl"}
+
+        try:
+            zf = zipfile.ZipFile(io.BytesIO(zip_bytes), "r")
+        except Exception as exc:
+            raise ValueError(f"无效的 .zip 压缩包: {exc}")
+
+        with zf:
+            infos = zf.infolist()
+            if not infos:
+                raise ValueError("压缩包为空")
+            if len(infos) > max_members:
+                raise ValueError(f"压缩包文件数量超限（>{max_members}）")
+
+            total_size = 0
+            clean_members: List[Tuple[str, zipfile.ZipInfo]] = []
+            for info in infos:
+                raw_name = info.filename
+                # Reject macOS resource forks cleanly without failing
+                if raw_name.startswith("__MACOSX/") or "/__MACOSX/" in raw_name or Path(raw_name).name.startswith("._"):
+                    continue
+                # Strict zip-slip & symlink defense
+                if raw_name.startswith("/") or raw_name.startswith("\\") or re.match(r"^[A-Za-z]:", raw_name):
+                    raise ValueError(f"安全拦截：检测到绝对路径成员 {raw_name}")
+                norm_posix = raw_name.replace("\\", "/")
+                parts = [p for p in norm_posix.split("/") if p]
+                if any(p == ".." for p in parts):
+                    raise ValueError(f"安全拦截：检测到路径穿越成员 {raw_name}")
+                unix_mode = (info.external_attr >> 16) & 0o170000
+                if unix_mode == 0o120000:
+                    raise ValueError(f"安全拦截：禁止导入符号链接 {raw_name}")
+                if info.is_dir():
+                    continue
+                total_size += int(info.file_size or 0)
+                if total_size > max_uncompressed:
+                    raise ValueError("安全拦截：解压体积超过 20MB 上限")
+                clean_members.append((norm_posix, info))
+
+            # Locate standard.json (root or single nested directory)
+            std_json_candidates = [(p, inf) for p, inf in clean_members if p.split("/")[-1] == "standard.json"]
+            if not std_json_candidates:
+                raise ValueError("标准图谱包缺少必需文件 standard.json")
+            std_json_candidates.sort(key=lambda x: len(x[0].split("/")))
+            std_json_path, std_json_info = std_json_candidates[0]
+            prefix = std_json_path.rsplit("/", 1)[0] + "/" if "/" in std_json_path else ""
+
+            pack_files: Dict[str, bytes] = {}
+            for norm_posix, info in clean_members:
+                if prefix and not norm_posix.startswith(prefix):
+                    continue
+                rel = norm_posix[len(prefix) :] if prefix else norm_posix
+                if "/" in rel:
+                    continue
+                if rel in allowed_files:
+                    pack_files[rel] = zf.read(info)
+
+            missing_req = sorted(required_files - set(pack_files.keys()))
+            if missing_req:
+                raise ValueError(f"标准图谱包缺少必需文件: {', '.join(missing_req)}")
+
+        # Validate JSON & JSONL integrity BEFORE writing anything to disk
+        try:
+            std_meta = json.loads(pack_files["standard.json"].decode("utf-8"))
+            if not isinstance(std_meta, dict):
+                raise ValueError("standard.json 必须是 JSON 对象")
+        except Exception as exc:
+            raise ValueError(f"standard.json 解析失败: {exc}")
+
+        parsed_counts: Dict[str, int] = {}
+        for fname, raw_b in pack_files.items():
+            if not fname.endswith(".jsonl"):
+                continue
+            cnt = 0
+            try:
+                text = raw_b.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise ValueError(f"{fname} 必须为 UTF-8 编码: {exc}")
+            for line_no, line in enumerate(text.splitlines(), start=1):
+                s = line.strip()
+                if not s:
+                    continue
+                try:
+                    obj = json.loads(s)
+                    if not isinstance(obj, dict):
+                        raise ValueError("每行必须为 JSON 对象")
+                    cnt += 1
+                except Exception as exc:
+                    raise ValueError(f"{fname} 第 {line_no} 行 JSON 无效: {exc}")
+            parsed_counts[fname] = cnt
+
+        meta_block = std_meta.get("metadata") if isinstance(std_meta.get("metadata"), dict) else {}
+        std_code = str(
+            _pick_first(meta_block, "standard_code", "code")
+            or _pick_first(std_meta, "standard_code", "code")
+            or prefix.strip("/")
+            or "IMPORTED-STANDARD"
+        ).strip()
+        std_title = str(
+            _pick_first(meta_block, "standard_title", "title", "name")
+            or _pick_first(std_meta, "standard_title", "title", "name")
+            or std_code
+        ).strip()
+        std_id = str(
+            _pick_first(meta_block, "standard_id", "id")
+            or _pick_first(std_meta, "standard_id", "id")
+            or std_code
+        ).strip()
+
+        safe_slug = re.sub(r"[^A-Za-z0-9._\-\u4e00-\u9fff]+", "-", std_code).strip("-") or "imported-standard"
+        root_resolved = Path(target_root_dir).resolve()
+        root_resolved.mkdir(parents=True, exist_ok=True)
+        dest_dir = (root_resolved / safe_slug).resolve()
+        if root_resolved not in dest_dir.parents:
+            raise ValueError("安全拦截：目标提取路径越界")
+
+        # Extract cleanly into dest_dir
+        if dest_dir.exists():
+            shutil.rmtree(dest_dir, ignore_errors=True)
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        for fname, raw_b in pack_files.items():
+            (dest_dir / fname).write_bytes(raw_b)
+
+        # Immediately invalidate cache & test-ingest into a temporary cache to report exact clause count
+        self.invalidate_cache()
+        probe_cache = _PackGraphCache("imported", dest_dir.parent, 0.0)
+        self._ingest_standard_dir(probe_cache, dest_dir, std_meta)
+
+        return {
+            "standard_code": std_code,
+            "title": std_title,
+            "standard_title": std_title,
+            "standard_id": std_id,
+            "slug": safe_slug,
+            "clauses_count": len(probe_cache.clauses),
+            "rules_count": parsed_counts.get("rules.jsonl", 0),
+            "tables_count": parsed_counts.get("tables.jsonl", 0),
+            "formulas_count": parsed_counts.get("formulas.jsonl", 0),
+            "relations_count": parsed_counts.get("relations.jsonl", 0),
+            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+
     # ==================== PUBLIC QUERY API ====================
 
-    def list_loaded_standards(self, pack_id: str) -> List[Dict[str, Any]]:
-        cache = self._load_pack_cache(pack_id)
+    def list_loaded_standards(self, pack_id: str, extra_dirs: Optional[Sequence[Any]] = None) -> List[Dict[str, Any]]:
+        cache = self._load_pack_cache(pack_id, extra_dirs=extra_dirs)
         return [
             {
                 "standard_code": s["standard_code"],
@@ -855,12 +1072,17 @@ class StandardsGraphEngine:
             for k, s in cache.standards.items()
         ]
 
-    def get_precedence(self, pack_id: str) -> Dict[str, Any]:
-        cache = self._load_pack_cache(pack_id)
+    def get_precedence(self, pack_id: str, extra_dirs: Optional[Sequence[Any]] = None) -> Dict[str, Any]:
+        cache = self._load_pack_cache(pack_id, extra_dirs=extra_dirs)
         return dict(cache.precedence)
 
-    def prune_standards_for_chapter(self, pack_id: str, chapter_id: str) -> Dict[str, Any]:
-        cache = self._load_pack_cache(pack_id)
+    def prune_standards_for_chapter(
+        self,
+        pack_id: str,
+        chapter_id: str,
+        extra_dirs: Optional[Sequence[Any]] = None,
+    ) -> Dict[str, Any]:
+        cache = self._load_pack_cache(pack_id, extra_dirs=extra_dirs)
         cid = _normalize_chapter_id(chapter_id)
         ch_entry = (cache.precedence.get("chapter_pruning_map") or {}).get(cid) or {}
         priority_stds = list(ch_entry.get("priority_standards") or [])
@@ -913,9 +1135,10 @@ class StandardsGraphEngine:
         pack_id: str,
         standard_code: str,
         clause_no: Optional[str] = None,
+        extra_dirs: Optional[Sequence[Any]] = None,
     ) -> Dict[str, Any]:
         t0 = time.perf_counter()
-        cache = self._load_pack_cache(pack_id)
+        cache = self._load_pack_cache(pack_id, extra_dirs=extra_dirs)
         std_key = self._resolve_std_key(cache, standard_code)
         if not std_key:
             return {
@@ -958,11 +1181,12 @@ class StandardsGraphEngine:
         chapter_id: Optional[str] = None,
         modality: Optional[str] = None,
         limit: int = 12,
+        extra_dirs: Optional[Sequence[Any]] = None,
     ) -> Dict[str, Any]:
         t0 = time.perf_counter()
-        cache = self._load_pack_cache(pack_id)
+        cache = self._load_pack_cache(pack_id, extra_dirs=extra_dirs)
 
-        pruned_info = self.prune_standards_for_chapter(pack_id, chapter_id) if chapter_id else None
+        pruned_info = self.prune_standards_for_chapter(pack_id, chapter_id, extra_dirs=extra_dirs) if chapter_id else None
         pruned_stds = pruned_info["priority_standards"] if pruned_info else []
         pruned_norms = {normalize_std_code(s.get("code", "")) for s in pruned_stds}
 
@@ -1047,7 +1271,7 @@ class StandardsGraphEngine:
             "pack_id": pack_id,
             "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             "total_packs_loaded": len(cache.standards),
-            "loaded_standards": self.list_loaded_standards(pack_id),
+            "loaded_standards": self.list_loaded_standards(pack_id, extra_dirs=extra_dirs),
             "pruned_standards": pruned_stds,
             "precedence_notes": prec_notes,
             "clauses": results,

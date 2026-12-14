@@ -70,11 +70,18 @@
         <button class="btn btn-sm btn-dark" id="btn-export-word" onclick="toggleExportMenu(event)" title="一键导出报批 Word、公式版财务 Excel 或完整归档包">导出交付 ▾</button>
         <div class="export-menu" id="export-menu">
           <div class="export-menu-head">一键报批交付件导出</div>
+          <div class="export-mode-wrap" onclick="event.stopPropagation()">
+            <div class="export-mode-bar" role="group" aria-label="Word 导出模式">
+              <button type="button" class="export-mode-btn active" id="expmode-menu-clean" onclick="setExportMode('clean', event)">📄 送审清洁版</button>
+              <button type="button" class="export-mode-btn" id="expmode-menu-review" onclick="setExportMode('review', event)">🔍 内部校审版</button>
+            </div>
+            <div class="export-mode-hint" id="export-mode-hint">送审清洁版：含图表目录，自动隐藏内部留白标记</div>
+          </div>
           <button class="export-menu-item" onclick="exportDeliverable('docx')">
             <span class="export-menu-icon">📄</span>
             <span class="export-menu-body">
-              <span class="export-menu-title">报批 Word 详稿 (.docx)</span>
-              <span class="export-menu-sub">含封面目录、5 大附表与 3 幅高清图表</span>
+              <span class="export-menu-title" id="export-docx-menu-title">报批 Word 详稿 · 送审清洁版 (.docx)</span>
+              <span class="export-menu-sub">含封面、图表目录、5 大附表与 3 幅高清图表</span>
             </span>
           </button>
           <button class="export-menu-item" onclick="exportDeliverable('xlsx')">
@@ -250,10 +257,11 @@
             <div class="segmented" role="tablist">
               <button class="seg-btn active" id="ptab-slots" onclick="switchParamsSubTab('slots')">⊞ 参数编辑台</button>
               <button class="seg-btn" id="ptab-tables" onclick="switchParamsSubTab('tables')">📊 专业附表预览 (5表)</button>
+              <button class="seg-btn" id="ptab-schemes" onclick="switchParamsSubTab('schemes')">⚖️ 方案比选沙盘</button>
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <span class="params-subhint" id="params-tables-hint">0 LLM 确定性计算 · 修改任意槽位后 0.1s 自动同步 5 大报批与财务附表（含 FIRR/FNPV）</span>
-              <button class="btn btn-sm btn-slate" id="btn-export-xlsx-inline" onclick="exportDeliverable('xlsx')" title="导出含真公式的 7-Sheet 投资与财务评价底稿 (.xlsx)">📊 导出公式版 Excel</button>
+              <button class="btn btn-sm btn-slate" id="btn-export-xlsx-inline" onclick="exportDeliverable('xlsx')" title="导出含真公式的投资、财务评价与多方案比选底稿 (.xlsx)">📊 导出公式版 Excel</button>
             </div>
           </div>
           <div id="params-slots-pane">
@@ -263,6 +271,9 @@
           <div id="params-tables-pane" style="display:none;">
             <div id="std-charts-root"></div>
             <div id="std-tables-root"></div>
+          </div>
+          <div id="params-schemes-pane" style="display:none;">
+            <div id="schemes-root"></div>
           </div>
         </div>
       </section>
@@ -278,6 +289,8 @@
             <div class="view-actions">
               <button class="btn btn-sm" onclick="triggerPolicyFileUpload()">＋ 上传红头文件</button>
               <input type="file" id="policy-file-input" accept=".pdf,.docx,.md,.txt" style="display:none;" onchange="handlePolicyFileSelected(this)" />
+              <button class="btn btn-sm btn-terra" id="btn-import-jsonl-zip" onclick="triggerJsonlPackUpload()" title="热导入外部 STANDARD_JSONL_RUNTIME_V1 标准图谱包 (.zip)">＋ 导入标准图谱包 (.zip)</button>
+              <input type="file" id="jsonl-pack-input" accept=".zip" style="display:none;" onchange="handleJsonlPackSelected(this)" />
               <button class="btn btn-sm btn-slate" id="btn-web-search" onclick="triggerWebPolicySearch()">🌐 Tavily 实时政策检索</button>
             </div>
           </div>

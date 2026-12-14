@@ -70,9 +70,13 @@
     stageFilter: 'all',      // all | pending | ready
     stdLens: 'all',
     draftMode: 'full',       // full (精炼初稿) | detailed (报批详稿·分节深化)
-    paramsSubTab: 'slots',   // slots | tables
+    paramsSubTab: 'slots',   // slots | tables | schemes
     standardTables: [],
     standardCharts: [],
+    schemesData: null,
+    schemeBuilderOpen: false,
+    editingSchemeId: null,
+    exportMode: 'clean',     // clean (送审清洁版) | review (内部校审版)
     snapshots: [],
     snapshotDiffCache: {},
     confirmRestoreId: null,
@@ -95,6 +99,9 @@
     isRunningMetamorphic: false,
     isUploadingBatch: false,
     isSavingExportSettings: false,
+    isSavingScheme: false,
+    isInsertingScheme: false,
+    isImportingJsonlZip: false,
   };
 
   /* ==================== UTILITIES & API CLIENT ==================== */
@@ -326,6 +333,10 @@
     STATE.changedSlotKeys = new Set();
     STATE.standardTables = [];
     STATE.standardCharts = [];
+    STATE.schemesData = null;
+    STATE.schemeBuilderOpen = false;
+    STATE.editingSchemeId = null;
+    STATE.exportMode = 'clean';
     STATE.snapshots = [];
     STATE.snapshotDiffCache = {};
     STATE.confirmRestoreId = null;
@@ -375,6 +386,7 @@
       apiFetch(projApi('settings/export')),
       apiFetch(projApi('provenance')),
       apiFetch(projApi('scope-options')),
+      apiFetch(projApi('schemes')),
     ]);
 
     const val = (i) => (tasks[i].status === 'fulfilled' ? tasks[i].value : null);
@@ -430,12 +442,18 @@
 
     const expSetData = val(14);
     STATE.exportSettings = (expSetData && (expSetData.settings || expSetData)) || null;
+    if (STATE.exportSettings && (STATE.exportSettings.default_export_mode === 'review' || STATE.exportSettings.default_export_mode === 'clean')) {
+      STATE.exportMode = STATE.exportSettings.default_export_mode;
+    }
 
     const provData = val(15);
     STATE.provenance = provData || null;
 
     const scopeData = val(16);
     STATE.scopeOptions = scopeData || null;
+
+    const schemesRes = val(17);
+    STATE.schemesData = schemesRes || null;
 
     // Choose initial chapter (prefer ch05 for Liangma-J demo, else first chapter)
     const defaultCh = STATE.chapters.find((c) => c.id === 'ch05' && STATE.project && STATE.project.is_demo)
@@ -566,6 +584,7 @@
     renderParamsTable();
     renderStandardCharts();
     renderStandardTables();
+    renderSchemesView();
     renderRefsPrecedenceBar();
     renderRefsGraphPreview();
     renderRefsList();
@@ -577,6 +596,7 @@
     renderQualityMetrics();
     renderBlindReview();
     updateProvenanceCounts();
+    syncExportModeUi();
     syncDraftModeUi();
     updateContextPill();
   }
@@ -646,6 +666,37 @@
     $('export-menu')?.classList.remove('open');
   }
 
+  function setExportMode(mode, ev) {
+    if (ev && ev.stopPropagation) ev.stopPropagation();
+    STATE.exportMode = mode === 'review' ? 'review' : 'clean';
+    syncExportModeUi();
+    const sel = $('exp-set-default-mode');
+    if (sel) sel.value = STATE.exportMode;
+    $('expmode-modal-clean')?.classList.toggle('active', STATE.exportMode === 'clean');
+    $('expmode-modal-review')?.classList.toggle('active', STATE.exportMode === 'review');
+    toast(STATE.exportMode === 'review'
+      ? '🔍 已切换为「内部校审版」（保留留白高亮 + 附《三级校审质量追溯表》）'
+      : '📄 已切换为「送审清洁版」（隐藏内部留白标记 + 含图表目录）', 2400);
+  }
+
+  function syncExportModeUi() {
+    const isReview = STATE.exportMode === 'review';
+    $('expmode-menu-clean')?.classList.toggle('active', !isReview);
+    $('expmode-menu-review')?.classList.toggle('active', isReview);
+    const hint = $('export-mode-hint');
+    if (hint) {
+      hint.textContent = isReview
+        ? '内部校审版：保留留白高亮，末尾附《编制与三级校审质量追溯表》'
+        : '送审清洁版：含图表目录，自动隐藏内部留白标记';
+    }
+    const docxTitle = $('export-docx-menu-title');
+    if (docxTitle) {
+      docxTitle.textContent = isReview
+        ? '报批 Word 详稿 · 内部校审版 (.docx)'
+        : '报批 Word 详稿 · 送审清洁版 (.docx)';
+    }
+  }
+
   async function exportDeliverable(kind) {
     closeExportMenu();
     if (!STATE.projectId) {
@@ -657,11 +708,13 @@
       return;
     }
     const pname = STATE.project ? STATE.project.name : '可研报告';
+    const expMode = STATE.exportMode === 'review' ? 'review' : 'clean';
+    const modeSuffix = expMode === 'review' ? '内部校审版' : '送审清洁版';
     const specs = {
       docx: {
-        path: projApi('export/docx'),
-        filename: `${pname}_可研报批详稿.docx`,
-        loading: '正在生成报批 Word 详稿 (.docx，含目录与3幅高清图表)...',
+        path: projApi(`export/docx?mode=${encodeURIComponent(expMode)}`),
+        filename: `${pname}_可研报批详稿_${modeSuffix}.docx`,
+        loading: `正在生成 Word 详稿（${modeSuffix} · 含图表目录与 3 幅高清图表）...`,
       },
       xlsx: {
         path: projApi('export/xlsx'),
@@ -669,9 +722,9 @@
         loading: '正在生成真公式财务与工程底稿 (.xlsx)...',
       },
       zip: {
-        path: projApi('export/archive-zip'),
-        filename: `${pname}_一键报批归档包.zip`,
-        loading: '正在打包一键报批归档包 (.zip，含 Word + 公式 Excel + 提资单 + 简报 + 原图)...',
+        path: projApi(`export/archive-zip?mode=${encodeURIComponent(expMode)}`),
+        filename: `${pname}_一键报批归档包_${modeSuffix}.zip`,
+        loading: `正在打包一键报批归档包（${modeSuffix} · Word + Excel + 提资单 + 简报 + 原图）...`,
       },
       'data-request': {
         path: projApi('export/data-request?format=docx'),
@@ -1021,7 +1074,7 @@
                         <span style="color:${statusColor}">${statusLabel}${fl.page_count ? ` · ${fl.page_count}页` : ''}</span>
                         <span>${fl.diffs_count ? `核对(${fl.diffs_count}) →` : '查看 →'}</span>
                       </div>
-                      ${scopeInfo ? `<div style="margin-top:4px;"><span class="scope-pill-tag ${scopeInfo.targeted ? 'targeted' : ''}" title="${escAttr(scopeInfo.title)}">${escHtml(scopeInfo.text)}</span></div>` : ''}
+                      ${scopeInfo ? `<div style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap;align-items:center;"><span class="scope-pill-tag ${scopeInfo.targeted ? 'targeted' : ''}" title="${escAttr(scopeInfo.title)}">${escHtml(scopeInfo.text)}</span>${fl.is_scanned_pdf ? '<span class="pill warn" style="font-size:10px;padding:1px 6px;">📷 扫描件</span>' : ''}</div>` : ''}
                     </div>`;
                 }).join('') : `<div style="font-size:11px;color:var(--ink-3);padding:4px 8px;">暂无文件</div>`}
               </div>
@@ -1407,7 +1460,14 @@
         const totDiffs = (res && res.total_diffs !== undefined) ? res.total_diffs : ((res && Array.isArray(res.combined_diffs)) ? res.combined_diffs.length : 0);
         const confCnt = (res && res.conflict_count) || 0;
         const fillCnt = (res && res.fill_count) || 0;
-        toast(`✓ 批量解析完成：${upCnt} 份文件${scopeTag}，抽取 ${totDiffs} 项指标（冲突 ${confCnt} · 补白 ${fillCnt}）`, 4500);
+        const scannedFiles = (res && Array.isArray(res.files))
+          ? res.files.filter((x) => x && (x.is_scanned_pdf || (x.file && x.file.is_scanned_pdf)))
+          : [];
+        if (scannedFiles.length) {
+          notifyScannedPdfIfNeeded(scannedFiles[0]);
+        } else {
+          toast(`✓ 批量解析完成：${upCnt} 份文件${scopeTag}，抽取 ${totDiffs} 项指标（冲突 ${confCnt} · 补白 ${fillCnt}）`, 4500);
+        }
         openBatchFileDiffModal(res);
       } catch (err) {
         toast(`批量上传失败：${err.message}`, 4500);
@@ -1431,7 +1491,11 @@
       const diffCnt = (res && res.diffs) ? res.diffs.length : 0;
       const scopedSlotsNote = (res && res.scoped_slot_count && targetScope.mode === 'scoped')
         ? `（定向扫描 ${res.scoped_slot_count} 个槽位）` : '';
-      toast(`已解析《${file.name}》（${res.pages_count || 1}页）${scopedSlotsNote}，抽取 ${diffCnt} 项指标`);
+      if (res && res.is_scanned_pdf) {
+        notifyScannedPdfIfNeeded(res, file.name);
+      } else {
+        toast(`已解析《${file.name}》（${res.pages_count || 1}页）${scopedSlotsNote}，抽取 ${diffCnt} 项指标`);
+      }
     } catch (err) {
       toast(`上传《${file.name}》失败：${err.message}`, 4000);
     }
@@ -1518,6 +1582,41 @@
     openFileDiffModal(pendingFile.id);
   }
 
+  function formatScannedPdfBanner(meta) {
+    if (!meta || !meta.is_scanned_pdf) return '';
+    const pages = Array.isArray(meta.scanned_pages) && meta.scanned_pages.length
+      ? `第 ${meta.scanned_pages.join('、')} 页`
+      : '部分页面';
+    const ocrStatus = String(meta.ocr_status || 'needs_ocr');
+    const ocrDetail = ocrStatus === 'tesseract'
+      ? '已自动启用 Tesseract OCR 识别文字层。'
+      : (ocrStatus === 'ai_ocr'
+        ? '已自动启用视觉 OCR 辅助解析。'
+        : '未检测到可提取文字层且当前容器未内置本地 OCR 引擎，请核对已抽结果、手工补录关键指标，或补传带文字层的电子版 PDF。');
+    return `
+      <div class="scanned-pdf-banner">
+        <span>📷</span>
+        <div>
+          <strong>检测到扫描件 / 纯图片 PDF（${escHtml(pages)}无文字层）</strong>
+          <div style="margin-top:2px;">${escHtml(ocrDetail)}</div>
+        </div>
+      </div>`;
+  }
+
+  function notifyScannedPdfIfNeeded(meta, fallbackName = '') {
+    if (!meta) return;
+    const isScanned = Boolean(meta.is_scanned_pdf || (meta.file && meta.file.is_scanned_pdf));
+    if (!isScanned) return;
+    const pagesArr = meta.scanned_pages || (meta.file && meta.file.scanned_pages) || [];
+    const pagesTxt = Array.isArray(pagesArr) && pagesArr.length ? `第 ${pagesArr.join('、')} 页` : '部分页面';
+    const ocrStatus = String(meta.ocr_status || (meta.file && meta.file.ocr_status) || 'needs_ocr');
+    const ocrHint = ocrStatus === 'tesseract' || ocrStatus === 'ai_ocr'
+      ? '已启用 OCR 解析'
+      : '已启用扫描件解析提示（建议补传文字版或手动核对）';
+    const fname = fallbackName || (meta.file && meta.file.filename) || meta.filename || '';
+    toast(`📷 检测到扫描件 PDF${fname ? `《${fname}》` : ''}（${pagesTxt}无文字层），${ocrHint}`, 6000);
+  }
+
   async function openFileDiffModal(fileId, preloaded = null) {
     $('modal-title').textContent = '📄 抽取清单与历史差异裁决台';
     $('modal-body').innerHTML = `<div class="loading-card"><span class="spinner"></span> 正在加载抽取差异...</div>`;
@@ -1527,6 +1626,13 @@
     const batchFiles = (preloaded && Array.isArray(preloaded.batchFiles)) ? preloaded.batchFiles : null;
     const batchSummary = (preloaded && preloaded.batchSummary) ? preloaded.batchSummary : null;
     const fileError = (preloaded && preloaded.fileError) ? preloaded.fileError : null;
+    const scannedMeta = preloaded && (preloaded.is_scanned_pdf || (preloaded.file && preloaded.file.is_scanned_pdf))
+      ? {
+          is_scanned_pdf: true,
+          scanned_pages: preloaded.scanned_pages || (preloaded.file && preloaded.file.scanned_pages) || [],
+          ocr_status: preloaded.ocr_status || (preloaded.file && preloaded.file.ocr_status) || 'needs_ocr',
+        }
+      : null;
 
     try {
       const data = (preloaded && Array.isArray(preloaded.diffs))
@@ -1536,6 +1642,11 @@
           : await apiFetch(projApi(`files/${encodeURIComponent(fileId)}/diffs`)));
 
       const file = data.file || STATE.files.find((f) => f.id === fileId) || { id: fileId, filename: fileId };
+      const finalScanned = scannedMeta || (file.is_scanned_pdf ? {
+        is_scanned_pdf: true,
+        scanned_pages: file.scanned_pages || [],
+        ocr_status: file.ocr_status || 'needs_ocr',
+      } : null);
       const diffs = data.diffs || [];
       const decisions = {};
       diffs.forEach((d) => {
@@ -1546,7 +1657,7 @@
         }
       });
 
-      STATE.modalDiffState = { fileId: file.id, file, diffs, decisions, batchFiles, batchSummary, fileError };
+      STATE.modalDiffState = { fileId: file.id, file, diffs, decisions, batchFiles, batchSummary, fileError, scannedMeta: finalScanned };
       renderFileDiffModal();
     } catch (err) {
       $('modal-body').innerHTML = `<div class="info-card">加载文件差异失败：${escHtml(err.message)}</div>`;
@@ -1616,8 +1727,10 @@
 
     if (!diffs.length) {
       const scopeInfo = formatFileScopeBadge(file);
+      const scannedBanner = formatScannedPdfBanner(st.scannedMeta);
       $('modal-body').innerHTML = `
         ${batchHeaderHtml}
+        ${scannedBanner}
         ${scopeInfo ? `<div style="margin-bottom:10px;"><span class="scope-pill-tag ${scopeInfo.targeted ? 'targeted' : ''}" title="${escAttr(scopeInfo.title)}">生效作用域：${escHtml(scopeInfo.text)}</span></div>` : ''}
         <div class="info-card">
           <p><strong>文件信息：</strong>${escHtml(file.filename)} ${file.folder_cat ? `<span class="pill neutral" style="margin-left:5px;">${escHtml(file.folder_cat)}</span>` : ''} ${file.page_count ? `（${file.page_count} 页）` : ''}</p>
@@ -1677,8 +1790,10 @@
     }).join('');
 
     const scopeInfo = formatFileScopeBadge(file);
+    const scannedBanner = formatScannedPdfBanner(st.scannedMeta);
     $('modal-body').innerHTML = `
       ${batchHeaderHtml}
+      ${scannedBanner}
       ${scopeInfo ? `<div style="margin-bottom:10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;"><span class="scope-pill-tag ${scopeInfo.targeted ? 'targeted' : ''}" title="${escAttr(scopeInfo.title)}">生效作用域：${escHtml(scopeInfo.text)}</span><span style="font-size:11px;color:var(--ink-3);">${scopeInfo.targeted ? '已按定向作用域过滤非关联章节槽位' : '全文扫描第 1–10 章全部槽位'}</span></div>` : ''}
       <p style="font-size:12px;color:var(--ink-2);margin-bottom:12px;">
         新上传文件抽取结果进入暂存表，<strong>绝不静默覆盖正文</strong>。请逐项选择裁决后提交，系统将 0.1s 确定性重算全篇指标，并在人工锁定段生成红绿修订建议卡：
@@ -1804,7 +1919,7 @@
       </div>`;
   }
 
-  function hydrateBlockHtml(rawHtml) {
+  function hydrateBlockHtml(rawHtml, blockId = '') {
     const wrap = document.createElement('div');
     wrap.innerHTML = rawHtml || '';
 
@@ -1821,14 +1936,44 @@
         } else {
           el.textContent = formatValWithUnit(s.value, s.unit);
         }
-        el.title = `${s.label || key} · 来源：${s.source_file || '计算派生'}（点击微编辑）`;
+        el.title = `${s.label || key} · 来源：${s.source_file || '计算派生'}（单击查全链路溯源 / 双击就地微编辑）`;
       }
     });
 
     wrap.querySelectorAll('.cite-pill').forEach((el) => {
       el.setAttribute('contenteditable', 'false');
-      el.title = '点击在右侧展开完整条文与依据说明';
+      el.title = '点击在右侧展开标准条款图谱与受影响段落透镜';
     });
+
+    // Enable inline cell editing + subtle hover row-management toolbar for HTML tables
+    if (blockId) {
+      const tables = Array.from(wrap.querySelectorAll('table'));
+      tables.forEach((tbl, tIdx) => {
+        if (tbl.closest('.inline-table-wrap')) return;
+        tbl.setAttribute('data-inline-table-idx', String(tIdx));
+        tbl.querySelectorAll('td, th').forEach((cell) => {
+          cell.classList.add('editable-cell');
+          cell.setAttribute('contenteditable', 'true');
+        });
+        const holder = document.createElement('div');
+        holder.className = 'inline-table-wrap';
+        holder.setAttribute('data-editor-table-wrap', '1');
+        const toolbar = document.createElement('div');
+        toolbar.className = 'inline-table-toolbar';
+        toolbar.setAttribute('contenteditable', 'false');
+        toolbar.setAttribute('data-editor-chrome', '1');
+        toolbar.innerHTML = `
+          <span>📊 可点击单元格就地编辑（失焦自动保存并加 🔒 保护锁）</span>
+          <span style="display:inline-flex;gap:5px;align-items:center;">
+            <button type="button" class="btn btn-xs" onmousedown="event.preventDefault()" onclick="event.stopPropagation();inlineTableAddRow('${escAttr(blockId)}', ${tIdx})">＋ 加一行</button>
+            <button type="button" class="btn btn-xs" onmousedown="event.preventDefault()" onclick="event.stopPropagation();inlineTableDelRow('${escAttr(blockId)}', ${tIdx})">－ 删末行</button>
+            <button type="button" class="btn btn-xs btn-slate" onmousedown="event.preventDefault()" onclick="event.stopPropagation();saveInlineTableNow('${escAttr(blockId)}')">💾 保存</button>
+          </span>`;
+        tbl.parentNode.insertBefore(holder, tbl);
+        holder.appendChild(toolbar);
+        holder.appendChild(tbl);
+      });
+    }
 
     return wrap.innerHTML;
   }
@@ -1955,7 +2100,7 @@
       ].filter(Boolean).join(' ');
 
       const rawHtml = (b.is_collapsed && b.raw_summary_html) ? b.raw_summary_html : (b.html_content || '');
-      const hydrated = hydrateBlockHtml(rawHtml);
+      const hydrated = hydrateBlockHtml(rawHtml, b.id);
       const lockMetaParts = [
         b.locked_by ? `锁定人：${b.locked_by}` : '',
         b.locked_at ? `时间：${b.locked_at}` : '',
@@ -2032,12 +2177,89 @@
   function sanitizeBlockHtmlForSave(rawHtml) {
     const wrap = document.createElement('div');
     wrap.innerHTML = rawHtml || '';
+    wrap.querySelectorAll('[data-editor-chrome="1"]').forEach((el) => el.remove());
+    wrap.querySelectorAll('[data-editor-table-wrap="1"]').forEach((holder) => {
+      const parent = holder.parentNode;
+      while (holder.firstChild) {
+        parent.insertBefore(holder.firstChild, holder);
+      }
+      holder.remove();
+    });
+    wrap.querySelectorAll('table[data-inline-table-idx]').forEach((tbl) => {
+      tbl.removeAttribute('data-inline-table-idx');
+    });
+    wrap.querySelectorAll('td.editable-cell, th.editable-cell').forEach((cell) => {
+      cell.classList.remove('editable-cell');
+      cell.removeAttribute('contenteditable');
+    });
     wrap.querySelectorAll('.slot-chip, .cite-pill').forEach((el) => {
       el.classList.remove('ripple-pulse', 'updated', 'missing');
       el.removeAttribute('title');
       el.removeAttribute('contenteditable');
     });
     return wrap.innerHTML.trim();
+  }
+
+  async function persistInlineTableEdit(blockId, successMsg) {
+    const bodyEl = $(`block-body-${blockId}`);
+    if (!bodyEl) return;
+    const cleanHtml = sanitizeBlockHtmlForSave(bodyEl.innerHTML);
+    STATE.dirtySnapshots[blockId] = cleanHtml;
+    STATE.userEditedBlocks.delete(blockId);
+    try {
+      const res = await apiFetch(projApi(`blocks/${encodeURIComponent(blockId)}`), {
+        method: 'PATCH',
+        body: { html_content: cleanHtml },
+      });
+      if (res && res.block) replaceLocalBlock(res.block);
+      renderEditor();
+      fetchQualityMetrics(false);
+      fetchProvenance();
+      toast(successMsg || '✓ 已保存表格修改并自动加 🔒 保护锁');
+    } catch (err) {
+      toast(`保存表格失败：${err.message}`, 3500);
+    }
+  }
+
+  async function inlineTableAddRow(blockId, tableIdx) {
+    const bodyEl = $(`block-body-${blockId}`);
+    if (!bodyEl) return;
+    const tbl = bodyEl.querySelector(`table[data-inline-table-idx="${tableIdx}"]`) || bodyEl.querySelectorAll('table')[tableIdx];
+    if (!tbl) return;
+    const tbody = tbl.querySelector('tbody') || tbl;
+    const rows = tbody.querySelectorAll('tr');
+    const colCount = rows.length
+      ? rows[rows.length - 1].querySelectorAll('td, th').length
+      : (tbl.querySelectorAll('thead tr th, tr th').length || 3);
+    const tr = document.createElement('tr');
+    for (let i = 0; i < Math.max(1, colCount); i += 1) {
+      const td = document.createElement('td');
+      td.className = 'editable-cell';
+      td.setAttribute('contenteditable', 'true');
+      td.textContent = i === 0 ? '新增项' : '待填';
+      tr.appendChild(td);
+    }
+    tbody.appendChild(tr);
+    await persistInlineTableEdit(blockId, '✓ 已新增表格行并自动加 🔒 保护锁');
+  }
+
+  async function inlineTableDelRow(blockId, tableIdx) {
+    const bodyEl = $(`block-body-${blockId}`);
+    if (!bodyEl) return;
+    const tbl = bodyEl.querySelector(`table[data-inline-table-idx="${tableIdx}"]`) || bodyEl.querySelectorAll('table')[tableIdx];
+    if (!tbl) return;
+    const tbody = tbl.querySelector('tbody') || tbl;
+    const rows = Array.from(tbody.querySelectorAll('tr')).filter((r) => !r.closest('thead'));
+    if (rows.length <= 1) {
+      toast('表格至少保留 1 行数据');
+      return;
+    }
+    rows[rows.length - 1].remove();
+    await persistInlineTableEdit(blockId, '✓ 已删除表格末行并自动加 🔒 保护锁');
+  }
+
+  async function saveInlineTableNow(blockId) {
+    await persistInlineTableEdit(blockId, '✓ 已保存正文表格修改并自动加 🔒 保护锁');
   }
 
   function markBlockEdited(blockId) {
@@ -2657,16 +2879,458 @@
   }
 
   function switchParamsSubTab(tab) {
-    STATE.paramsSubTab = tab === 'tables' ? 'tables' : 'slots';
-    $('ptab-slots')?.classList.toggle('active', STATE.paramsSubTab === 'slots');
-    $('ptab-tables')?.classList.toggle('active', STATE.paramsSubTab === 'tables');
-    if ($('params-slots-pane')) $('params-slots-pane').style.display = STATE.paramsSubTab === 'slots' ? 'block' : 'none';
-    if ($('params-tables-pane')) $('params-tables-pane').style.display = STATE.paramsSubTab === 'tables' ? 'block' : 'none';
-    if (STATE.paramsSubTab === 'tables') {
+    const valid = ['slots', 'tables', 'schemes'].includes(tab) ? tab : 'slots';
+    STATE.paramsSubTab = valid;
+    ['slots', 'tables', 'schemes'].forEach((k) => {
+      $(`ptab-${k}`)?.classList.toggle('active', valid === k);
+      const pane = $(`params-${k}-pane`);
+      if (pane) pane.style.display = valid === k ? 'block' : 'none';
+    });
+    if (valid === 'tables') {
       fetchStandardTables();
       fetchStandardCharts();
+    } else if (valid === 'schemes') {
+      fetchSchemes();
     } else {
       renderParamsTable();
+    }
+  }
+
+  /* ----- v0.8.0 WHAT-IF SCHEME COMPARATOR (⚖️ 方案比选沙盘) ----- */
+
+  function getPackSchemeOverrideFields() {
+    const pid = String((STATE.project && STATE.project.pack_id) || 'edu-school');
+    if (pid.includes('hospital')) {
+      return [
+        { key: 'bed_count', label: '规划床位数', unit: '床', type: 'number' },
+        { key: 'above_ground_area', label: '地上建筑面积', unit: 'm²', type: 'number' },
+        { key: 'underground_area', label: '地下建筑面积', unit: 'm²', type: 'number' },
+        { key: 'eng_cost', label: '建安工程费用', unit: '万元', type: 'number' },
+        { key: 'medical_equip_cost', label: '医疗设备购置费', unit: '万元', type: 'number' },
+        { key: 'other_cost', label: '工程建设其他费', unit: '万元', type: 'number' },
+      ];
+    }
+    if (pid.includes('industrial') || pid.includes('park')) {
+      return [
+        { key: 'site_area_mu', label: '规划用地面积', unit: '亩', type: 'number' },
+        { key: 'above_ground_area', label: '地上计容建面', unit: 'm²', type: 'number' },
+        { key: 'underground_area', label: '地下建筑面积', unit: 'm²', type: 'number' },
+        { key: 'eng_cost', label: '工程费用', unit: '万元', type: 'number' },
+        { key: 'other_cost', label: '工程建设其他费', unit: '万元', type: 'number' },
+        { key: 'special_bond_amount', label: '地方专项债额度', unit: '万元', type: 'number' },
+      ];
+    }
+    return [
+      { key: 'class_count', label: '办学规模（班数）', unit: '班', type: 'number' },
+      { key: 'above_ground_area', label: '地上建筑面积', unit: 'm²', type: 'number' },
+      { key: 'underground_area', label: '地下建筑面积', unit: 'm²', type: 'number' },
+      { key: 'eng_cost', label: '工程费用', unit: '万元', type: 'number' },
+      { key: 'other_cost', label: '工程建设其他费', unit: '万元', type: 'number' },
+      { key: 'green_star', label: '绿建星级目标', unit: '', type: 'text' },
+    ];
+  }
+
+  async function fetchSchemes() {
+    if (!STATE.projectId) return null;
+    try {
+      const res = await apiFetch(projApi('schemes'));
+      STATE.schemesData = res || null;
+      renderSchemesView();
+      return STATE.schemesData;
+    } catch (err) {
+      const root = $('schemes-root');
+      if (root) root.innerHTML = `<div class="info-card empty-hint">加载方案比选沙盘失败：${escHtml(err.message)}</div>`;
+      return null;
+    }
+  }
+
+  function extractBaselineSlotVal(key, baselineObj) {
+    if (baselineObj) {
+      if (baselineObj.slots && baselineObj.slots[key] !== undefined) {
+        const v = baselineObj.slots[key];
+        return (v && typeof v === 'object' && 'value' in v) ? v.value : v;
+      }
+      if (baselineObj.metrics && baselineObj.metrics[key] !== undefined) {
+        const v = baselineObj.metrics[key];
+        return (v && typeof v === 'object' && 'value' in v) ? v.value : v;
+      }
+      if (baselineObj[key] !== undefined) return baselineObj[key];
+    }
+    const s = STATE.slotMap[key];
+    return s ? s.value : '';
+  }
+
+  function formatSchemeDeltaBadge(delta, deltaPct, metricKey, unit, prefer = '') {
+    const numDelta = Number(delta);
+    const numPct = Number(deltaPct);
+    const hasDelta = delta !== null && delta !== undefined && delta !== '' && !Number.isNaN(numDelta);
+    const hasPct = deltaPct !== null && deltaPct !== undefined && deltaPct !== '' && !Number.isNaN(numPct);
+    if (!hasDelta && !hasPct) return '';
+    if (hasDelta && Math.abs(numDelta) < 1e-6 && (!hasPct || Math.abs(numPct) < 1e-6)) {
+      return '<span class="scheme-delta-pill flat">持平</span>';
+    }
+    const lowerIsBetter = prefer === 'lower'
+      ? true
+      : (prefer === 'higher' ? false : /cost|investment|far|om|deficit|energy|duration/i.test(String(metricKey || '')));
+    const refSign = hasDelta ? numDelta : numPct;
+    const cls = prefer === 'neutral' ? 'flat' : ((lowerIsBetter ? (refSign < 0) : (refSign > 0)) ? 'good' : 'warn');
+    const sign = refSign > 0 ? '+' : '';
+    const pctStr = hasPct ? `${numPct > 0 ? '+' : ''}${Math.round(numPct * 100) / 100}%` : '';
+    const u = cleanUnit(unit);
+    const valStr = hasDelta ? `${sign}${formatNum(numDelta)}${u ? u : ''}` : '';
+    const text = pctStr && valStr ? `${valStr} (${pctStr})` : (pctStr || valStr);
+    return `<span class="scheme-delta-pill ${cls}">${escHtml(text)}</span>`;
+  }
+
+  function normalizeSchemeRows(data) {
+    const ct = data && data.comparison_table;
+    const schemes = (data && Array.isArray(data.schemes)) ? data.schemes : [];
+    const baseline = (data && data.baseline) || {};
+
+    // Case 1: comparison_table has structured rows [{key/metric_key, label, unit, baseline_value/baseline, scheme_values/schemes/values}]
+    const rawRows = Array.isArray(ct) ? ct : ((ct && Array.isArray(ct.rows)) ? ct.rows : ((ct && Array.isArray(ct.metrics)) ? ct.metrics : []));
+    if (rawRows.length && typeof rawRows[0] === 'object' && !Array.isArray(rawRows[0])) {
+      return rawRows.map((r) => {
+        const key = r.key || r.metric_key || r.slot_key || '';
+        const label = r.label || r.metric || r.name || key;
+        const unit = cleanUnit(r.unit || '');
+        const prefer = r.prefer || '';
+        const baseVal = r.baseline_value !== undefined ? r.baseline_value : (r.baseline !== undefined ? r.baseline : extractBaselineSlotVal(key, baseline));
+        const cells = schemes.map((sc, idx) => {
+          let cell = null;
+          if (r.schemes && typeof r.schemes === 'object' && !Array.isArray(r.schemes)) {
+            cell = r.schemes[sc.id] || r.schemes[sc.name];
+          } else if (Array.isArray(r.schemes)) {
+            cell = r.schemes.find((x) => x && (x.scheme_id === sc.id || x.id === sc.id))
+              || r.schemes.filter((x) => x && !x.is_baseline)[idx];
+          } else if (Array.isArray(r.values)) {
+            cell = r.values.find((x) => x && (x.scheme_id === sc.id || x.id === sc.id))
+              || r.values.filter((x) => x && !x.is_baseline)[idx];
+          } else if (r.deltas && typeof r.deltas === 'object') {
+            cell = r.deltas[sc.id];
+          }
+          if (cell && typeof cell === 'object') {
+            return {
+              value: cell.value !== undefined ? cell.value : cell.val,
+              delta: cell.delta,
+              delta_pct: cell.delta_pct,
+              prefer: cell.prefer || prefer,
+              compliance: cell.compliance,
+            };
+          }
+          // Fallback: inspect sc.metrics / sc.evaluated / sc.deltas
+          const mVal = (sc.metrics && sc.metrics[key] !== undefined)
+            ? sc.metrics[key]
+            : ((sc.evaluated && sc.evaluated[key] !== undefined) ? sc.evaluated[key] : cell);
+          const dObj = (sc.deltas && sc.deltas[key]) || {};
+          return {
+            value: (mVal && typeof mVal === 'object' && 'value' in mVal) ? mVal.value : mVal,
+            delta: dObj.delta,
+            delta_pct: dObj.delta_pct,
+            prefer: dObj.prefer || prefer,
+            compliance: dObj.compliance,
+          };
+        });
+        return { key, label, unit, prefer, baseVal, cells };
+      });
+    }
+
+    // Fallback: build rows from pack override + key derived slots
+    const fallbackKeys = [
+      ...getPackSchemeOverrideFields().map((f) => ({ key: f.key, label: f.label, unit: f.unit })),
+      { key: 'total_students', label: '学位总数', unit: '人' },
+      { key: 'total_area', label: '总建筑面积', unit: 'm²' },
+      { key: 'far', label: '容积率', unit: '' },
+      { key: 'total_investment', label: '估算总投资', unit: '万元' },
+    ];
+    const seen = new Set();
+    return fallbackKeys.filter((fk) => {
+      if (seen.has(fk.key)) return false;
+      seen.add(fk.key);
+      return Boolean(STATE.slotMap[fk.key]);
+    }).map((fk) => {
+      const baseVal = extractBaselineSlotVal(fk.key, baseline);
+      const cells = schemes.map((sc) => {
+        const m = sc.metrics || sc.evaluated || sc.slots || {};
+        const raw = m[fk.key];
+        const v = (raw && typeof raw === 'object' && 'value' in raw) ? raw.value : raw;
+        const dObj = (sc.deltas && sc.deltas[fk.key]) || {};
+        const d = dObj.delta !== undefined ? dObj.delta : ((typeof v === 'number' && typeof baseVal === 'number') ? (v - baseVal) : null);
+        const dp = dObj.delta_pct !== undefined ? dObj.delta_pct : ((typeof d === 'number' && typeof baseVal === 'number' && baseVal !== 0) ? (d / baseVal * 100) : null);
+        return { value: v, delta: d, delta_pct: dp };
+      });
+      return { key: fk.key, label: fk.label, unit: fk.unit, baseVal, cells };
+    });
+  }
+
+  function renderSchemesView() {
+    const root = $('schemes-root');
+    if (!root) return;
+    const data = STATE.schemesData;
+    const schemes = (data && Array.isArray(data.schemes)) ? data.schemes : [];
+    const baseline = (data && data.baseline) || {};
+    const fields = getPackSchemeOverrideFields();
+
+    const ptab = $('ptab-schemes');
+    if (ptab) {
+      ptab.textContent = schemes.length ? `⚖️ 方案比选沙盘 (${schemes.length})` : '⚖️ 方案比选沙盘';
+    }
+
+    const editingScheme = STATE.editingSchemeId ? schemes.find((s) => s.id === STATE.editingSchemeId) : null;
+    const showBuilder = STATE.schemeBuilderOpen || Boolean(editingScheme) || schemes.length === 0;
+    const ovMap = (editingScheme && editingScheme.overrides) || {};
+
+    const builderHtml = showBuilder ? `
+      <div class="scheme-builder-card" id="scheme-builder-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
+          <strong style="font-size:13px;">${editingScheme ? `✎ 编辑比选方案 · ${escHtml(editingScheme.name)}` : '＋ 新建 What-If 比选方案（纯内存沙盘，绝不修改基准方案）'}</strong>
+          ${schemes.length > 0 ? `<button class="btn btn-xs" onclick="cancelSchemeBuilder()">收起表单</button>` : ''}
+        </div>
+        <div class="scheme-builder-top">
+          <div class="form-field" style="margin-bottom:0;">
+            <label for="scheme-name-input">比选方案名称</label>
+            <input id="scheme-name-input" type="text" value="${escAttr(editingScheme ? editingScheme.name : `方案${schemes.length + 2}：集约节能比选方案`)}" placeholder="如：方案二：54班集约节能比选方案" />
+          </div>
+          <div class="form-field" style="margin-bottom:0;">
+            <label for="scheme-desc-input">方案设计思路 / 差异说明</label>
+            <input id="scheme-desc-input" type="text" value="${escAttr(editingScheme ? (editingScheme.description || '') : '')}" placeholder="如：优化地下室规模与装配式方案，控制总投资" />
+          </div>
+        </div>
+        <div style="font-size:11.5px;font-weight:700;color:var(--ink-2);margin-bottom:6px;">
+          调整任意关键参数（仅提交与基准不同的覆写值，0.1s 沙盘全量重算）：
+        </div>
+        <div class="scheme-override-grid">
+          ${fields.map((f) => {
+            const baseVal = extractBaselineSlotVal(f.key, baseline);
+            const curVal = ovMap[f.key] !== undefined ? ovMap[f.key] : baseVal;
+            const isMod = ovMap[f.key] !== undefined && String(ovMap[f.key]) !== String(baseVal);
+            return `
+              <div class="scheme-override-item ${isMod ? 'modified' : ''}" id="sch-ov-wrap-${escAttr(f.key)}">
+                <label for="sch-ov-${escAttr(f.key)}">
+                  <span>${escHtml(f.label)}</span>
+                  <span style="font-size:10px;color:var(--ink-3);font-weight:500;">${escHtml(cleanUnit(f.unit))}</span>
+                </label>
+                <input id="sch-ov-${escAttr(f.key)}" data-scheme-key="${escAttr(f.key)}" data-base-val="${escAttr(baseVal ?? '')}" data-val-type="${escAttr(f.type)}" type="text" value="${escAttr(curVal ?? '')}" oninput="handleSchemeOverrideInput(this)" />
+                <div class="scheme-override-base">基准：${escHtml(formatValWithUnit(baseVal, f.unit))}</div>
+              </div>`;
+          }).join('')}
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--ink-2);cursor:pointer;">
+            <input type="checkbox" id="scheme-rec-checkbox" ${editingScheme && editingScheme.is_recommended ? 'checked' : ''} />
+            <span>设为 ★ 推荐方案</span>
+          </label>
+          <div style="display:flex;gap:7px;">
+            ${editingScheme ? `<button class="btn btn-sm" onclick="cancelSchemeBuilder()">取消编辑</button>` : ''}
+            <button class="btn btn-sm btn-dark" id="btn-submit-scheme" onclick="submitSchemeForm()">
+              ${editingScheme ? '✓ 保存方案修改并重算' : '⚡ 计算并保存比选方案'}
+            </button>
+          </div>
+        </div>
+      </div>` : '';
+
+    const rows = normalizeSchemeRows(data);
+    const ct = data && data.comparison_table;
+    const recText = (ct && ct.recommendation_text) || (data && data.recommendation_text) || '';
+    const rawSummaryHtml = (ct && ct.summary_html) || (data && data.summary_html) || '';
+    const summaryBoxContent = recText
+      ? `<strong>💡 比选结论与推荐意见：</strong>${escHtml(recText)}`
+      : (rawSummaryHtml && !/<table[\s>]/i.test(rawSummaryHtml) ? rawSummaryHtml : '');
+
+    const tableHtml = schemes.length ? `
+      <div class="scheme-cmp-card">
+        <div class="scheme-cmp-head">
+          <div>
+            <strong style="font-size:13px;">📊 技术经济方案比选表（基准方案 A vs ${schemes.length} 个比选方案）</strong>
+            <span style="font-size:11.5px;color:var(--ink-3);margin-left:8px;">纯内存 calc.py 确定性测算 · 绿色=指标更优 · 陶土橙=成本增高/需关注</span>
+          </div>
+          <span class="pill ok">0 误差沙盘</span>
+        </div>
+        <div class="scheme-cmp-scroll">
+          <table class="scheme-cmp-table">
+            <thead>
+              <tr>
+                <th style="min-width:140px;">技术经济指标</th>
+                <th style="min-width:130px;">
+                  <div>基准方案 A（当前在编）</div>
+                  <div style="font-size:10.5px;font-weight:500;color:var(--ink-3);margin-top:2px;">实时项目真相源</div>
+                </th>
+                ${schemes.map((sc) => `
+                  <th class="${sc.is_recommended ? 'is-rec-col' : ''}" style="min-width:180px;">
+                    <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                      <span>${escHtml(sc.name)}</span>
+                      ${sc.is_recommended ? '<span class="pill green">★ 推荐方案</span>' : ''}
+                    </div>
+                    ${sc.description ? `<div style="font-size:10.5px;font-weight:500;color:var(--ink-2);margin-top:2px;">${escHtml(sc.description)}</div>` : ''}
+                    <div class="scheme-col-actions">
+                      <button class="btn btn-xs ${sc.is_recommended ? 'active-toggle' : ''}" onclick="toggleRecommendScheme('${escAttr(sc.id)}')">${sc.is_recommended ? '★ 已推荐' : '☆ 设推荐'}</button>
+                      <button class="btn btn-xs" onclick="startEditScheme('${escAttr(sc.id)}')">✎ 编辑</button>
+                      <button class="btn btn-xs" onclick="deleteSchemeItem('${escAttr(sc.id)}')">🗑 删除</button>
+                    </div>
+                  </th>`).join('')}
+              </tr>
+            </thead>
+            <tbody>
+              ${rows.map((r) => `
+                <tr>
+                  <td><strong>${escHtml(r.label)}</strong>${r.unit ? ` <span style="font-size:10.5px;color:var(--ink-3);">(${escHtml(r.unit)})</span>` : ''}</td>
+                  <td class="num-val"><strong>${escHtml(formatNum(r.baseVal))}</strong></td>
+                  ${r.cells.map((c) => `
+                    <td class="num-val">
+                      <strong>${escHtml(formatNum(c.value))}</strong>
+                      ${formatSchemeDeltaBadge(c.delta, c.delta_pct, r.key, r.unit, c.prefer || r.prefer)}
+                    </td>`).join('')}
+                </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
+        ${summaryBoxContent ? `<div class="scheme-summary-box">${summaryBoxContent}</div>` : ''}
+      </div>` : `
+      <div class="info-card empty-hint">
+        尚未创建比选方案。在上方输入调整参数（如减少班数、压缩地下建面或调整造价），点击「⚡ 计算并保存比选方案」即可 0.1s 生成并排技术经济比选表与 Excel Sheet 8！
+      </div>`;
+
+    root.innerHTML = `
+      <div class="scheme-toolbar">
+        <div>
+          <strong style="font-size:13px;">⚖️ 多方案 What-If 技术经济比选沙盘</strong>
+          <div style="font-size:11.5px;color:var(--ink-2);margin-top:2px;">在不改动基准方案的前提下，实时测算不同建设规模/造价/节能方案的指标差异，一键写入第 5 章正文与导出 Excel 第 8 表。</div>
+        </div>
+        <div style="display:flex;gap:7px;flex-wrap:wrap;align-items:center;">
+          ${schemes.length > 0 && !showBuilder ? `<button class="btn btn-sm" onclick="toggleSchemeBuilder(true)">＋ 新建比选方案</button>` : ''}
+          <button class="btn btn-sm btn-terra" id="btn-insert-schemes-ch05" onclick="insertSchemesToChapter('ch05')" ${schemes.length === 0 ? 'disabled' : ''}>＋ 插入第5章比选正文</button>
+          <button class="btn btn-sm btn-slate" onclick="exportDeliverable('xlsx')">📊 导出含比选表 Excel</button>
+        </div>
+      </div>
+      ${builderHtml}
+      ${tableHtml}`;
+  }
+
+  function toggleSchemeBuilder(open) {
+    STATE.schemeBuilderOpen = Boolean(open);
+    if (!open) STATE.editingSchemeId = null;
+    renderSchemesView();
+  }
+
+  function startEditScheme(sid) {
+    STATE.editingSchemeId = sid;
+    STATE.schemeBuilderOpen = true;
+    renderSchemesView();
+    $('scheme-builder-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  function cancelSchemeBuilder() {
+    STATE.editingSchemeId = null;
+    STATE.schemeBuilderOpen = false;
+    renderSchemesView();
+  }
+
+  function handleSchemeOverrideInput(input) {
+    const key = input.getAttribute('data-scheme-key');
+    const base = input.getAttribute('data-base-val') || '';
+    const isMod = String(input.value).trim() !== String(base).trim();
+    $(`sch-ov-wrap-${key}`)?.classList.toggle('modified', isMod);
+  }
+
+  async function submitSchemeForm() {
+    if (!STATE.projectId || STATE.isSavingScheme) return;
+    const name = ($('scheme-name-input')?.value || '').trim();
+    if (!name) {
+      toast('请填写比选方案名称');
+      $('scheme-name-input')?.focus();
+      return;
+    }
+    const description = ($('scheme-desc-input')?.value || '').trim();
+    const is_recommended = Boolean($('scheme-rec-checkbox')?.checked);
+
+    const overrides = {};
+    document.querySelectorAll('#scheme-builder-card input[data-scheme-key]').forEach((inp) => {
+      const k = inp.getAttribute('data-scheme-key');
+      const base = inp.getAttribute('data-base-val') || '';
+      const raw = inp.value.trim();
+      if (raw !== '' && raw !== String(base).trim()) {
+        const typ = inp.getAttribute('data-val-type');
+        const num = Number(raw);
+        overrides[k] = (typ === 'number' && !Number.isNaN(num)) ? num : raw;
+      }
+    });
+
+    STATE.isSavingScheme = true;
+    const btn = $('btn-submit-scheme');
+    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> 沙盘测算中…'; }
+
+    try {
+      if (STATE.editingSchemeId) {
+        await apiFetch(projApi(`schemes/${encodeURIComponent(STATE.editingSchemeId)}`), {
+          method: 'PATCH',
+          body: { name, description, overrides, is_recommended },
+        });
+        toast(`✓ 已更新比选方案「${name}」并完成沙盘重算`);
+      } else {
+        await apiFetch(projApi('schemes'), {
+          method: 'POST',
+          body: { name, description, overrides, is_recommended },
+        });
+        toast(`✓ 已新建比选方案「${name}」（0.1s 沙盘测算完成，基准方案未受影响）`);
+      }
+      STATE.editingSchemeId = null;
+      STATE.schemeBuilderOpen = false;
+      await fetchSchemes();
+    } catch (err) {
+      toast(`保存比选方案失败：${err.message}`, 4000);
+    } finally {
+      STATE.isSavingScheme = false;
+      if (btn) { btn.disabled = false; btn.textContent = '⚡ 计算并保存比选方案'; }
+    }
+  }
+
+  async function toggleRecommendScheme(sid) {
+    const schemes = (STATE.schemesData && Array.isArray(STATE.schemesData.schemes)) ? STATE.schemesData.schemes : [];
+    const target = schemes.find((s) => s.id === sid);
+    if (!target) return;
+    try {
+      await apiFetch(projApi(`schemes/${encodeURIComponent(sid)}`), {
+        method: 'PATCH',
+        body: { is_recommended: !target.is_recommended },
+      });
+      await fetchSchemes();
+      toast(!target.is_recommended ? `★ 已将「${target.name}」设为推荐方案` : '已取消推荐标记');
+    } catch (err) {
+      toast(`更新推荐状态失败：${err.message}`, 3500);
+    }
+  }
+
+  async function deleteSchemeItem(sid) {
+    try {
+      await apiFetch(projApi(`schemes/${encodeURIComponent(sid)}`), { method: 'DELETE' });
+      if (STATE.editingSchemeId === sid) STATE.editingSchemeId = null;
+      await fetchSchemes();
+      toast('已删除该比选方案');
+    } catch (err) {
+      toast(`删除方案失败：${err.message}`, 3500);
+    }
+  }
+
+  async function insertSchemesToChapter(chapterId = 'ch05') {
+    if (!STATE.projectId || STATE.isInsertingScheme) return;
+    STATE.isInsertingScheme = true;
+    const btn = $('btn-insert-schemes-ch05');
+    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> 正在写入正文…'; }
+    try {
+      const res = await apiFetch(projApi('schemes/insert-to-chapter'), {
+        method: 'POST',
+        body: { chapter_id: chapterId },
+      });
+      const outCh = (res && res.chapter_id) || chapterId;
+      const outBlkId = (res && res.block && res.block.id) || '';
+      await refreshChaptersSummary();
+      await jumpToBlock(outCh, outBlkId);
+      toast(`✓ 已将多方案技术经济比选表插入第 5 章正文（不触碰任何人工锁定段）`, 4200);
+    } catch (err) {
+      toast(`插入比选正文失败：${err.message}`, 4000);
+    } finally {
+      STATE.isInsertingScheme = false;
+      if (btn) { btn.disabled = false; btn.textContent = '＋ 插入第5章比选正文'; }
     }
   }
 
@@ -2945,7 +3609,7 @@
     if (!s) return '';
     const mDoc = s.match(/[\u4e00-\u9fa5]{2,10}[〔\[（(]\d{4}[〕\]）)]\d+号/);
     if (mDoc) return mDoc[0].replace(/\[/g, '〔').replace(/\]/g, '〕');
-    const mGb = s.match(/(?:GB\/T|GB|JGJ\/T|JGJ|DB11\/T|DB11|CJJ\/T|CJJ|T\/[A-Z]+|建标)\s*[\d\.]+(?:[\-—–－]\d{2,4})?/i);
+    const mGb = s.match(/(?:GB\/T|GB|JGJ\/T|JGJ|DB\d+\/T|DB\d+\/?|CJJ\/T|CJJ|CECA\/GC|T\/[A-Z]+|建标)\s*[\d\.]+(?:[\-—–－]\d{2,4})?/i);
     if (mGb) return mGb[0].replace(/[—–－]/g, '-').replace(/\s+/g, ' ').trim();
     return '';
   }
@@ -3535,6 +4199,45 @@
       }),
     ];
     container.innerHTML = pills.join('');
+  }
+
+  function triggerJsonlPackUpload() {
+    const inp = $('jsonl-pack-input');
+    if (inp) { inp.value = ''; inp.click(); }
+  }
+
+  async function handleJsonlPackSelected(input) {
+    const file = input && input.files && input.files[0];
+    if (!file || STATE.isImportingJsonlZip) return;
+    STATE.isImportingJsonlZip = true;
+    const btn = $('btn-import-jsonl-zip');
+    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> 热加载图谱包…'; }
+
+    const fd = new FormData();
+    fd.append('file', file);
+    toast(`正在校验并热加载 JSONL 标准图谱包：${file.name}...`, 4000);
+    try {
+      const res = await apiFetch(projApi('refs/import-jsonl-pack'), { method: 'POST', body: fd });
+      const code = (res && res.standard_code) || file.name.replace(/\.zip$/i, '');
+      const clCnt = (res && res.clauses_count) ?? 0;
+      const fmCnt = (res && res.formulas_count) ?? 0;
+      const tbCnt = (res && res.tables_count) ?? 0;
+      const lat = (res && res.latency_ms !== undefined && res.latency_ms !== null) ? `${res.latency_ms}ms` : '<2ms';
+      toast(`✓ 已热加载 ${code}：${clCnt} 条条款 · ${fmCnt} 个公式 · ${tbCnt} 张附表（${lat}）`, 5000);
+
+      STATE.refGraphSelectedCode = code;
+      await Promise.all([
+        fetchRefs(),
+        fetchRefsGraphPreview({ code }),
+        fetchProvenance(),
+      ]);
+      inspectClauseGraph(code, '');
+    } catch (err) {
+      toast(`导入标准图谱包失败：${err.message}`, 4500);
+    } finally {
+      STATE.isImportingJsonlZip = false;
+      if (btn) { btn.disabled = false; btn.textContent = '＋ 导入标准图谱包 (.zip)'; }
+    }
   }
 
   function triggerPolicyFileUpload() {
@@ -6175,10 +6878,13 @@
     const projectCode = cfg.project_code || '';
     const reportDate = cfg.report_date || '';
     const typo = cfg.typography_preset === 'modern_yahei' ? 'modern_yahei' : 'gov_fangsong';
+    const defMode = (cfg.default_export_mode === 'review' || STATE.exportMode === 'review') ? 'review' : 'clean';
+    STATE.exportMode = defMode;
+    syncExportModeUi();
 
     $('modal-body').innerHTML = `
       <p style="font-size:12px;color:var(--ink-2);margin-bottom:12px;">
-        配置政府报批 Word 封面页眉、编制单位资信与公文排版字体。保存后，下次导出 <strong>.docx</strong> 或 <strong>.zip 归档包</strong> 将自动生效：
+        配置政府报批 Word 封面页眉、编制单位资信、公文排版字体与默认导出模式。保存后，下次导出 <strong>.docx</strong> 或 <strong>.zip 归档包</strong> 将自动生效：
       </p>
       <div class="cover-form-grid">
         <div class="form-field">
@@ -6207,6 +6913,15 @@
             <option value="gov_fangsong" ${typo === 'gov_fangsong' ? 'selected' : ''}>仿宋公文体（仿宋_GB2312 / 黑体 · 政府报批标准）</option>
             <option value="modern_yahei" ${typo === 'modern_yahei' ? 'selected' : ''}>现代商务体（微软雅黑 · 汇报审阅版）</option>
           </select>
+        </div>
+      </div>
+
+      <div class="form-field" style="margin-top:2px;">
+        <label for="exp-set-default-mode">默认 Word 导出模式 (default_export_mode)</label>
+        <input type="hidden" id="exp-set-default-mode" value="${escAttr(defMode)}" />
+        <div class="export-mode-bar" style="margin-top:4px;">
+          <button type="button" class="export-mode-btn ${defMode === 'clean' ? 'active' : ''}" id="expmode-modal-clean" onclick="setExportMode('clean')">📄 送审清洁版（隐藏内部留白 + 含图表目录）</button>
+          <button type="button" class="export-mode-btn ${defMode === 'review' ? 'active' : ''}" id="expmode-modal-review" onclick="setExportMode('review')">🔍 内部校审版（保留留白 + 附三级校审追溯表）</button>
         </div>
       </div>
 
@@ -6285,6 +7000,7 @@
       project_code: ($('exp-set-project-code')?.value || '').trim(),
       report_date: ($('exp-set-report-date')?.value || '').trim(),
       typography_preset: ($('exp-set-typography')?.value || 'gov_fangsong'),
+      default_export_mode: ($('exp-set-default-mode')?.value || STATE.exportMode || 'clean'),
     };
 
     try {
@@ -6521,6 +7237,7 @@
         renderParamsTable();
         fetchStandardTables();
         fetchStandardCharts();
+        fetchSchemes();
       }
       if (v === 'refs') {
         if (!STATE.refPrecedence) fetchRefPrecedence();
@@ -6723,6 +7440,7 @@
     closeProjectMenu,
     toggleExportMenu,
     closeExportMenu,
+    setExportMode,
     exportDeliverable,
     openNewProjectModal,
     handleNewProjPackChange,
@@ -6764,6 +7482,9 @@
     setActiveBlock,
     markBlockEdited,
     handleBlockBlur,
+    inlineTableAddRow,
+    inlineTableDelRow,
+    saveInlineTableNow,
     toggleBlockLock,
     toggleActiveBlockLock,
     batchLockChapter,
@@ -6785,6 +7506,15 @@
     switchParamsSubTab,
     fetchStandardTables,
     fetchStandardCharts,
+    fetchSchemes,
+    toggleSchemeBuilder,
+    startEditScheme,
+    cancelSchemeBuilder,
+    handleSchemeOverrideInput,
+    submitSchemeForm,
+    toggleRecommendScheme,
+    deleteSchemeItem,
+    insertSchemesToChapter,
     setRefCat,
     debouncedRefSearch,
     fetchRefs,
@@ -6792,6 +7522,8 @@
     selectPrecedenceChapter,
     filterRefsByPrunedStandard,
     fetchRefsGraphPreview,
+    triggerJsonlPackUpload,
+    handleJsonlPackSelected,
     triggerPolicyFileUpload,
     handlePolicyFileSelected,
     triggerWebPolicySearch,

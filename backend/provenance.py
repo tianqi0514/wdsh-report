@@ -1010,6 +1010,7 @@ def _build_constraints(
     blocks: List[Dict[str, Any]],
     ch_meta: Dict[str, Dict[str, Any]],
     standards_graph: Optional[StandardsGraphEngine] = None,
+    extra_dirs: Optional[List[Any]] = None,
 ) -> List[Dict[str, Any]]:
     # Pre-index blocks for fast citation & code matching
     block_index: List[Dict[str, Any]] = []
@@ -1076,10 +1077,10 @@ def _build_constraints(
     seen_keys: Set[Tuple[str, str]] = set()
     covered_norm_codes: Set[str] = set()
 
-    # 1. Authoritative JSONL Clause Graph cards (StandardsGraphEngine)
+    # 1. Authoritative JSONL Clause Graph cards (StandardsGraphEngine + project hot-imported JSONL packs)
     if standards_graph is not None:
         try:
-            cache = standards_graph._load_pack_cache(pack_id)
+            cache = standards_graph._load_pack_cache(pack_id, extra_dirs=extra_dirs)
             for card in cache.clauses:
                 std_code = card.get("standard_code") or ""
                 cno = card.get("clause_no") or ""
@@ -1335,9 +1336,12 @@ def build_project_provenance(
     )
     usage_map = _extract_block_slot_usage(blocks, ch_meta)
 
+    extra_dirs = db.get_project_jsonl_dirs(project_id) if hasattr(db, "get_project_jsonl_dirs") else []
     formulas, formula_keys = _build_pack_formulas(pack_id, slots_map, bj1309_adopted, usage_map)
     facts = _build_facts(slots, formula_keys, diffs, files_by_id, usage_map)
-    constraints = _build_constraints(pack_id, refs, blocks, ch_meta, standards_graph=standards_graph)
+    constraints = _build_constraints(
+        pack_id, refs, blocks, ch_meta, standards_graph=standards_graph, extra_dirs=extra_dirs
+    )
     others = _build_others(interfaces, blocks, lock_audit, ch_meta, slots_map)
 
     counts = {

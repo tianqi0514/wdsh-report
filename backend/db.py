@@ -845,6 +845,20 @@ class WorkbenchDB:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS project_schemes (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    description TEXT DEFAULT '',
+                    overrides_json TEXT NOT NULL DEFAULT '{}',
+                    is_recommended INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
             if cols and fcols:
                 _BLOCK_SCHEMA_MIGRATED.add(db_key)
         except sqlite3.OperationalError:
@@ -886,6 +900,16 @@ class WorkbenchDB:
         p = self.project_dir(project_id) / "uploads"
         p.mkdir(parents=True, exist_ok=True)
         return p
+
+    def project_jsonl_dir(self, project_id: str, create: bool = False) -> Path:
+        p = self.project_dir(project_id) / "jsonl_standards"
+        if create:
+            p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    def get_project_jsonl_dirs(self, project_id: str) -> List[Path]:
+        p = self.project_jsonl_dir(project_id, create=False)
+        return [p] if (p.exists() and p.is_dir()) else []
 
     # ==================== SCHEMA INITIALIZATION ====================
 
@@ -1656,6 +1680,9 @@ class WorkbenchDB:
         preset = str(src.get("typography_preset") or "gov_fangsong").strip()
         if preset not in {"gov_fangsong", "modern_yahei"}:
             preset = "gov_fangsong"
+        exp_mode = str(src.get("default_export_mode") or "clean").strip().lower()
+        if exp_mode not in {"clean", "review"}:
+            exp_mode = "clean"
         return {
             "author_org": str(src.get("author_org") or "").strip(),
             "client_org": str(src.get("client_org") or "").strip(),
@@ -1663,6 +1690,7 @@ class WorkbenchDB:
             "report_date": str(src.get("report_date") or "").strip(),
             "qualification_grade": str(src.get("qualification_grade") or "").strip(),
             "typography_preset": preset,
+            "default_export_mode": exp_mode,
         }
 
     def get_export_settings(self, project_id: str) -> Dict[str, str]:
@@ -1676,7 +1704,15 @@ class WorkbenchDB:
     def update_export_settings(self, project_id: str, settings: Dict[str, Any]) -> Dict[str, str]:
         current = self.get_export_settings(project_id)
         merged = dict(current)
-        for k in ("author_org", "client_org", "project_code", "report_date", "qualification_grade", "typography_preset"):
+        for k in (
+            "author_org",
+            "client_org",
+            "project_code",
+            "report_date",
+            "qualification_grade",
+            "typography_preset",
+            "default_export_mode",
+        ):
             if k in settings and settings[k] is not None:
                 merged[k] = str(settings[k]).strip()
         normalized = self._normalize_export_settings(merged)
@@ -3650,3 +3686,103 @@ class WorkbenchDB:
             "blocks": refreshed,
             "audit_entries": audit_entries,
         }
+
+    # ==================== v0.8.0 PROJECT WHAT-IF SCHEMES ====================
+
+    @staticmethod
+    def _row_to_scheme(row: sqlite3.Row) -> Dict[str, Any]:
+        d = dict(row)
+        raw_ov = _from_json(d.pop("overrides_json", "{}"), {})
+        d["overrides"] = raw_ov if isinstance(raw_ov, dict) else {}
+        d["is_recommended"] = bool(d.get("is_recommended"))
+        return d
+
+    def list_schemes(self, project_id: str) -> List[Dict[str, Any]]:
+        with self._connect(self.project_db_path(project_id)) as conn:
+            rows = conn.execute(
+                "SELECT * FROM project_schemes ORDER BY created_at ASC, rowid ASC"
+            ).fetchall()
+        return [self._row_to_scheme(r) for r in rows]
+
+    def get_scheme(self, project_id: str, scheme_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect(self.project_db_path(project_id)) as conn:
+            row = conn.execute(
+                "SELECT * FROM project_schemes WHERE id = ?", (scheme_id,)
+            ).fetchone()
+        return self._row_to_scheme(row) if row else None
+
+    def create_scheme(
+        self,
+        project_id: str,
+        name: str,
+        description: str = "",
+        overrides: Optional[Dict[str, Any]] = None,
+        is_recommended: bool = False,
+        scheme_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        sid = str(scheme_id or make_id("sch"))
+        now = utc_now()
+        clean_ov = {str(k).strip(): v for k, v in (overrides or {}).items() if str(k).strip() and v is not None and str(v).strip() != ""}
+        db_path = self.project_db_path(project_id)
+        with self._get_lock(db_path):
+            with self._connect(db_path) as conn:
+                if is_recommended:
+                    conn.execute("UPDATE project_schemes SET is_recommended = 0")
+                conn.execute(
+                    """
+                    INSERT INTO project_schemes (
+                        id, project_id, name, description, overrides_json, is_recommended, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        sid,
+                        project_id,
+                        str(name).strip(),
+                        str(description or "").strip(),
+                        _to_json(clean_ov),
+                        1 if is_recommended else 0,
+                        now,
+                        now,
+                    ),
+                )
+        self.touch_project(project_id)
+        self.log_decision(project_id, "create_scheme", "scheme", sid, {"name": name, "overrides": clean_ov}, actor="human")
+        return self.get_scheme(project_id, sid) or {"id": sid, "name": name, "overrides": clean_ov}
+
+    def update_scheme(self, project_id: str, scheme_id: str, **fields: Any) -> Optional[Dict[str, Any]]:
+        existing = self.get_scheme(project_id, scheme_id)
+        if not existing:
+            return None
+        now = utc_now()
+        name = str(fields.get("name") if fields.get("name") is not None else existing["name"]).strip() or existing["name"]
+        desc = str(fields.get("description") if fields.get("description") is not None else existing.get("description", "")).strip()
+        if "overrides" in fields and isinstance(fields["overrides"], dict):
+            ov = {str(k).strip(): v for k, v in fields["overrides"].items() if str(k).strip() and v is not None and str(v).strip() != ""}
+        else:
+            ov = existing["overrides"]
+        is_rec = bool(fields["is_recommended"]) if "is_recommended" in fields else bool(existing["is_recommended"])
+        db_path = self.project_db_path(project_id)
+        with self._get_lock(db_path):
+            with self._connect(db_path) as conn:
+                if is_rec:
+                    conn.execute("UPDATE project_schemes SET is_recommended = 0 WHERE id != ?", (scheme_id,))
+                conn.execute(
+                    """
+                    UPDATE project_schemes
+                    SET name = ?, description = ?, overrides_json = ?, is_recommended = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (name, desc, _to_json(ov), 1 if is_rec else 0, now, scheme_id),
+                )
+        self.touch_project(project_id)
+        self.log_decision(project_id, "update_scheme", "scheme", scheme_id, {"name": name, "is_recommended": is_rec}, actor="human")
+        return self.get_scheme(project_id, scheme_id)
+
+    def delete_scheme(self, project_id: str, scheme_id: str) -> bool:
+        with self._connect(self.project_db_path(project_id)) as conn:
+            cur = conn.execute("DELETE FROM project_schemes WHERE id = ?", (scheme_id,))
+            deleted = cur.rowcount > 0
+        if deleted:
+            self.touch_project(project_id)
+            self.log_decision(project_id, "delete_scheme", "scheme", scheme_id, {}, actor="human")
+        return deleted
