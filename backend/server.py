@@ -30,10 +30,11 @@ from . import charts as charts_mod
 from . import doc_parser
 from . import excel_exporter
 from . import exporter
+from . import provenance as provenance_mod
 from . import ref_engine
 from . import verify as verify_mod
 from .config import WorkbenchConfig, load_config
-from .db import WorkbenchDB, make_id, utc_now
+from .db import WorkbenchDB, make_id, normalize_target_scope, utc_now
 from .standards_graph import StandardsGraphEngine
 
 try:
@@ -175,8 +176,10 @@ class WorkbenchApp:
         filename: str,
         file_bytes: bytes,
         folder_cat: str = "方案设计提资",
+        target_scope: Any = None,
     ) -> Dict[str, Any]:
         self._require_project(project_id)
+        scope = normalize_target_scope(target_scope)
         uploads_dir = self.db.project_uploads_dir(project_id)
         safe_name = re.sub(r"[^A-Za-z0-9._\-\u4e00-\u9fff]", "_", filename) or "uploaded_file"
         fid = make_id("file")
@@ -201,28 +204,75 @@ class WorkbenchApp:
                 "status": "active",
                 "note": f"已解析 {len(pages)} 页，抽取中...",
                 "extracted_text": pages,
+                "target_scope": scope,
             },
         )
 
         existing_slots = self.db.list_slots(project_id)
-        regex_cands = doc_parser.extract_slots_deterministic(pages, existing_slots)
+        allowed_keys = self.db.resolve_scope_slot_keys(project_id, scope) if scope["mode"] == "scoped" else None
+        extraction_slots = (
+            [s for s in existing_slots if s["slot_key"] in allowed_keys]
+            if allowed_keys is not None
+            else existing_slots
+        )
+
+        regex_cands = doc_parser.extract_slots_deterministic(pages, extraction_slots)
         ai_cands: List[Dict[str, Any]] = []
         try:
             if self.ai is not None and hasattr(self.ai, "extract_file_slots"):
-                ai_cands = self.ai.extract_file_slots(project_id, file_rec, pages, existing_slots) or []
+                try:
+                    ai_cands = (
+                        self.ai.extract_file_slots(
+                            project_id,
+                            file_rec,
+                            pages,
+                            extraction_slots,
+                            target_scope=scope,
+                        )
+                        or []
+                    )
+                except TypeError:
+                    ai_cands = self.ai.extract_file_slots(project_id, file_rec, pages, extraction_slots) or []
         except Exception:
             ai_cands = []
 
         merged = doc_parser.merge_extractions(ai_cands, regex_cands)
+        if allowed_keys is not None:
+            merged = [
+                c
+                for c in merged
+                if (c.get("slot_key") in allowed_keys)
+                or (calc_mod.SLOT_ALIASES.get(str(c.get("slot_key") or ""), "") in allowed_keys)
+            ]
+
         diffs = doc_parser.build_intake_diffs(file_rec, merged, existing_slots)
         saved_diffs = [self.db.insert_file_diff(project_id, d) for d in diffs]
 
         pending_cnt = sum(1 for d in saved_diffs if d["decision"] == "pending" and d["diff_kind"] != "UNCHANGED")
-        note = f"待确认差异 {pending_cnt} 项" if pending_cnt > 0 else f"已解析 {len(pages)} 页（{len(saved_diffs)} 项一致）"
+        scope_prefix = "【定向提资】" if scope["mode"] == "scoped" else ""
+        note = (
+            f"{scope_prefix}待确认差异 {pending_cnt} 项"
+            if pending_cnt > 0
+            else f"{scope_prefix}已解析 {len(pages)} 页（{len(saved_diffs)} 项一致）"
+        )
         self.db.update_file_status(project_id, fid, note=note)
         file_rec = self.db.get_file(project_id, fid) or file_rec
-        self.db.log_decision(project_id, "upload_file", "file", fid, {"filename": filename, "diffs": len(saved_diffs)}, actor="human")
-        return {"file": file_rec, "diffs": saved_diffs, "pages_count": len(pages)}
+        scoped_cnt = len(allowed_keys) if allowed_keys is not None else len(existing_slots)
+        self.db.log_decision(
+            project_id,
+            "upload_file",
+            "file",
+            fid,
+            {"filename": filename, "diffs": len(saved_diffs), "target_scope": scope, "scoped_slot_count": scoped_cnt},
+            actor="human",
+        )
+        return {
+            "file": file_rec,
+            "diffs": saved_diffs,
+            "pages_count": len(pages),
+            "target_scope": scope,
+            "scoped_slot_count": scoped_cnt,
+        }
 
     def _apply_file_diffs(self, project_id: str, file_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         self._require_project(project_id)
@@ -646,6 +696,30 @@ class WorkbenchApp:
                 imported.append(self._intake_single_file(pid, "模拟提资包_方案设计说明.md", sample_md, folder_cat="方案设计提资"))
             return _ok({"imported": imported, "count": len(imported)})
 
+        # ---- v0.7.0 PROVENANCE & SCOPED UPLOAD OPTIONS ----
+        if sub == "/provenance" and method == "GET":
+            self._require_project(pid)
+            category = (query.get("category", ["all"])[0] or "all").strip()
+            slot_key = (query.get("slot_key", [""])[0] or "").strip() or None
+            code = (query.get("code", [""])[0] or "").strip() or None
+            clause = (query.get("clause", [""])[0] or "").strip() or None
+            block_id = (query.get("block_id", [""])[0] or "").strip() or None
+            prov = provenance_mod.build_project_provenance(
+                self.db,
+                pid,
+                category=category,
+                slot_key=slot_key,
+                code=code,
+                clause=clause,
+                block_id=block_id,
+                standards_graph=self.standards_graph,
+            )
+            return _ok(prov)
+
+        if sub == "/scope-options" and method == "GET":
+            self._require_project(pid)
+            return _ok(self.db.get_scope_options(pid))
+
         # ---- FILES & DIFFS ----
         if sub == "/files" and method == "GET":
             self._require_project(pid)
@@ -659,20 +733,23 @@ class WorkbenchApp:
         if sub == "/files/upload-batch" and method == "POST":
             self._require_project(pid)
             ctype = headers.get("content-type", "")
-            raw_items: List[Tuple[str, bytes, str]] = []
+            raw_items: List[Tuple[str, bytes, str, Dict[str, Any]]] = []
             default_folder = "auto"
+            batch_scope = normalize_target_scope(None)
 
             if "multipart/form-data" in ctype.lower():
                 fields, file_parts = _parse_multipart_list(ctype, body)
                 if not file_parts:
                     raise APIError("未检测到上传文件（multipart files）", status=400, code="NO_FILE")
                 default_folder = (fields.get("folder_cat") or "auto").strip()
+                batch_scope = normalize_target_scope(fields.get("target_scope"))
                 for _field_name, fname, fbytes in file_parts:
                     cat = _classify_folder_cat(fname) if default_folder.lower() in {"", "auto"} else default_folder
-                    raw_items.append((fname, fbytes, cat))
+                    raw_items.append((fname, fbytes, cat, batch_scope))
             else:
                 data = _json_body()
                 default_folder = str(data.get("folder_cat") or "auto").strip()
+                batch_scope = normalize_target_scope(data.get("target_scope"))
                 items_in = data.get("files") or []
                 if not isinstance(items_in, list) or not items_in:
                     raise APIError("缺少 files 列表", status=400, code="NO_FILE")
@@ -690,17 +767,23 @@ class WorkbenchApp:
                         continue
                     it_cat = str(it.get("folder_cat") or default_folder).strip()
                     cat = _classify_folder_cat(fname) if it_cat.lower() in {"", "auto"} else it_cat
-                    raw_items.append((fname, fbytes, cat))
+                    it_scope = normalize_target_scope(it["target_scope"]) if "target_scope" in it else batch_scope
+                    raw_items.append((fname, fbytes, cat, it_scope))
                 if not raw_items:
                     raise APIError("未解析到有效文件内容", status=400, code="NO_FILE")
 
             uploaded_files: List[Dict[str, Any]] = []
             combined_diffs: List[Dict[str, Any]] = []
             errors: List[Dict[str, str]] = []
+            scoped_slot_count = (
+                len(self.db.resolve_scope_slot_keys(pid, batch_scope))
+                if batch_scope["mode"] == "scoped"
+                else len(self.db.list_slots(pid))
+            )
 
-            for fname, fbytes, cat in raw_items:
+            for fname, fbytes, cat, it_scope in raw_items:
                 try:
-                    res_one = self._intake_single_file(pid, fname, fbytes, folder_cat=cat)
+                    res_one = self._intake_single_file(pid, fname, fbytes, folder_cat=cat, target_scope=it_scope)
                     frec = res_one["file"]
                     diffs_one = res_one["diffs"]
                     uploaded_files.append(
@@ -710,6 +793,8 @@ class WorkbenchApp:
                             "pages_count": res_one["pages_count"],
                             "diffs_count": len(diffs_one),
                             "diffs": diffs_one,
+                            "target_scope": res_one["target_scope"],
+                            "scoped_slot_count": res_one["scoped_slot_count"],
                         }
                     )
                     for d in diffs_one:
@@ -731,6 +816,8 @@ class WorkbenchApp:
                     "conflict_count": conflict_cnt,
                     "fill_count": fill_cnt,
                     "combined_diffs": combined_diffs,
+                    "target_scope": batch_scope,
+                    "scoped_slot_count": scoped_slot_count,
                 },
                 status=201,
             )
@@ -743,25 +830,37 @@ class WorkbenchApp:
                 if not files_dict:
                     raise APIError("未检测到上传文件字段", status=400, code="NO_FILE")
                 folder_cat = fields.get("folder_cat") or "方案设计提资"
+                scope = normalize_target_scope(fields.get("target_scope"))
                 results = []
                 for _field_name, (fname, fbytes) in files_dict.items():
-                    results.append(self._intake_single_file(pid, fname, fbytes, folder_cat=folder_cat))
+                    results.append(self._intake_single_file(pid, fname, fbytes, folder_cat=folder_cat, target_scope=scope))
                 if len(results) == 1:
                     return _ok(results[0], status=201)
-                return _ok({"file": results[0]["file"], "diffs": results[0]["diffs"], "pages_count": results[0]["pages_count"], "uploaded": results}, status=201)
+                return _ok(
+                    {
+                        "file": results[0]["file"],
+                        "diffs": results[0]["diffs"],
+                        "pages_count": results[0]["pages_count"],
+                        "target_scope": results[0]["target_scope"],
+                        "scoped_slot_count": results[0]["scoped_slot_count"],
+                        "uploaded": results,
+                    },
+                    status=201,
+                )
             else:
                 data = _json_body()
                 fname = str(data.get("filename") or "").strip()
                 if not fname:
                     raise APIError("缺少 filename 字段", status=400, code="MISSING_FILENAME")
                 folder_cat = str(data.get("folder_cat") or "方案设计提资")
+                scope = normalize_target_scope(data.get("target_scope"))
                 if data.get("content_base64"):
                     fbytes = base64.b64decode(data["content_base64"])
                 elif "text_content" in data:
                     fbytes = str(data["text_content"]).encode("utf-8")
                 else:
                     raise APIError("缺少文件内容（multipart file 或 text_content/content_base64）", status=400, code="MISSING_CONTENT")
-                res = self._intake_single_file(pid, fname, fbytes, folder_cat=folder_cat)
+                res = self._intake_single_file(pid, fname, fbytes, folder_cat=folder_cat, target_scope=scope)
                 return _ok(res, status=201)
 
         m_fdiff = re.match(r"^/files/([^/]+)/diffs$", sub)
@@ -1008,6 +1107,23 @@ class WorkbenchApp:
             )
             return _ok({"block": blk, "vitals": calc_mod.compute_vitals(self.db, pid)}, status=201)
 
+        m_ch_lock = re.match(r"^/chapters/([^/]+)/lock-batch$", sub)
+        if m_ch_lock and method == "POST":
+            self._require_project(pid)
+            cid = urllib.parse.unquote(m_ch_lock.group(1))
+            chapters = self.db.list_chapters(pid)
+            if not any(c["id"] == cid for c in chapters):
+                raise APIError(f"章节不存在: {cid}", status=404, code="CHAPTER_NOT_FOUND")
+            data = _json_body()
+            action = str(data.get("action") or "lock_ready").strip().lower()
+            reason = str(data.get("reason") or "").strip()
+            actor = str(data.get("actor") or "human").strip() or "human"
+            try:
+                res = self.db.batch_lock_chapter(pid, cid, action=action, reason=reason, actor=actor)
+            except ValueError as exc:
+                raise APIError(str(exc), status=400, code="INVALID_LOCK_ACTION")
+            return _ok({**res, "vitals": calc_mod.compute_vitals(self.db, pid)})
+
         m_blk = re.match(r"^/blocks/([^/]+)$", sub)
         if m_blk and method in {"PATCH", "PUT"}:
             self._require_project(pid)
@@ -1023,7 +1139,21 @@ class WorkbenchApp:
                 return _ok({"block": blk, "vitals": calc_mod.compute_vitals(self.db, pid)})
 
             upd: Dict[str, Any] = {"id": bid}
-            for k in ("title", "stage", "owner", "locked", "html_content", "raw_summary_html", "is_collapsed", "slot_keys", "ref_ids", "blank_meta", "verdict", "suggestion"):
+            for k in (
+                "title",
+                "stage",
+                "owner",
+                "locked",
+                "lock_reason",
+                "html_content",
+                "raw_summary_html",
+                "is_collapsed",
+                "slot_keys",
+                "ref_ids",
+                "blank_meta",
+                "verdict",
+                "suggestion",
+            ):
                 if k in data:
                     upd[k] = data[k]
             # Per design spec: human editing html_content auto-sets owner='human' & locked=1 unless explicitly specified
@@ -1032,7 +1162,29 @@ class WorkbenchApp:
                     upd["owner"] = "human"
                 if "locked" not in data:
                     upd["locked"] = True
-            blk = self.db.upsert_block(pid, upd)
+            prev_locked = bool(existing.get("locked"))
+            target_locked = bool(upd["locked"]) if "locked" in upd else prev_locked
+            if target_locked != prev_locked:
+                actor = str(data.get("actor") or "human").strip() or "human"
+                now_ts = utc_now()
+                eff_reason = str(data.get("lock_reason") or data.get("reason") or "").strip() or (
+                    "人工编辑定稿自动锁定" if ("html_content" in data and target_locked) else ("人工锁定" if target_locked else "人工解锁")
+                )
+                upd["locked_at"] = now_ts if target_locked else ""
+                upd["locked_by"] = actor if target_locked else ""
+                upd["lock_reason"] = eff_reason if target_locked else ""
+                blk = self.db.upsert_block(pid, upd)
+                self.db.log_block_lock(
+                    pid,
+                    bid,
+                    existing["chapter_id"],
+                    blk.get("title") or bid,
+                    "lock" if target_locked else "unlock",
+                    actor=actor,
+                    reason=eff_reason,
+                )
+            else:
+                blk = self.db.upsert_block(pid, upd)
             self.db.log_decision(pid, "edit_block", "block", bid, {"keys": list(data.keys())}, actor="human")
             return _ok({"block": blk, "vitals": calc_mod.compute_vitals(self.db, pid)})
 
@@ -1045,9 +1197,39 @@ class WorkbenchApp:
                 raise APIError(f"正文块不存在: {bid}", status=404, code="BLOCK_NOT_FOUND")
             data = _json_body()
             new_locked = bool(data["locked"]) if "locked" in data else (not existing["locked"])
-            blk = self.db.upsert_block(pid, {"id": bid, "locked": new_locked, "owner": "human" if new_locked else existing["owner"]})
-            self.db.log_decision(pid, "toggle_block_lock", "block", bid, {"locked": new_locked}, actor="human")
-            return _ok({"block": blk})
+            actor = str(data.get("actor") or "human").strip() or "human"
+            raw_reason = str(data.get("reason") or data.get("lock_reason") or "").strip()
+            eff_reason = raw_reason or ("人工定稿锁定防改写" if new_locked else "人工解锁允许AI协作")
+            now_ts = utc_now()
+            blk = self.db.upsert_block(
+                pid,
+                {
+                    "id": bid,
+                    "locked": new_locked,
+                    "owner": "human" if new_locked else existing["owner"],
+                    "locked_at": now_ts if new_locked else "",
+                    "locked_by": actor if new_locked else "",
+                    "lock_reason": eff_reason if new_locked else "",
+                },
+            )
+            audit_entry = self.db.log_block_lock(
+                pid,
+                bid,
+                existing["chapter_id"],
+                blk.get("title") or bid,
+                "lock" if new_locked else "unlock",
+                actor=actor,
+                reason=eff_reason,
+            )
+            self.db.log_decision(
+                pid,
+                "toggle_block_lock",
+                "block",
+                bid,
+                {"locked": new_locked, "reason": eff_reason, "actor": actor},
+                actor=actor,
+            )
+            return _ok({"block": blk, "audit_entry": audit_entry})
 
         m_blk_sug = re.match(r"^/blocks/([^/]+)/suggestion/(accept|dismiss)$", sub)
         if m_blk_sug and method == "POST":

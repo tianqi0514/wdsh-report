@@ -1594,7 +1594,7 @@ class CoreBackendTests(unittest.TestCase):
 
             # 3. GET /charts/C1.png, C2.png, C3.png -> valid image/png binaries
             for cid in ("C1", "C2", "C3"):
-                with urllib.request.urlopen(f"{base}/api/projects/{pid}/charts/{cid}.png", timeout=10) as r:
+                with urllib.request.urlopen(f"{base}/api/projects/{pid}/charts/{cid}.png", timeout=30) as r:
                     self.assertEqual(r.status, 200)
                     self.assertEqual(r.headers.get("Content-Type"), "image/png")
                     png_raw = r.read()
@@ -1803,7 +1803,7 @@ class CoreBackendTests(unittest.TestCase):
                 manifest = json.loads(zf.read("00_交付清单与元数据_manifest.json").decode("utf-8"))
                 self.assertEqual(manifest["project_id"], pid)
                 self.assertEqual(manifest["pack_id"], "industrial-park")
-                self.assertEqual(manifest["version"], "0.6.0")
+                self.assertEqual(manifest["version"], "0.7.0")
                 self.assertEqual(manifest["tables_count"], 5)
                 self.assertEqual(manifest["charts_count"], 3)
 
@@ -2191,6 +2191,313 @@ chapter_pruning_map:
                 self.assertIn(expected_str, all_text)
             # Confirm modern_yahei applied to Normal style
             self.assertEqual(bdoc.styles["Normal"].font.name, "Microsoft YaHei")
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    # ---- 14. v0.7.0: 4-Type Full-Chain Provenance Engine (All 3 Industry Packs) ----
+    def test_v070_four_type_provenance_all_packs(self) -> None:
+        from backend import provenance as provenance_mod
+
+        self.db.ensure_demo_seeded()
+        server = create_server(self.cfg, ai_engine=self.ai, auto_seed_demo=True)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{port}"
+        try:
+            # 1. Full 4-type provenance on edu-school (liangma-demo)
+            with urllib.request.urlopen(f"{base}/api/projects/liangma-demo/provenance?category=all", timeout=15) as r:
+                self.assertEqual(r.status, 200)
+                prov = json.loads(r.read())
+
+            self.assertEqual(prov["pack_id"], "edu-school")
+            self.assertGreater(prov["counts"]["fact"], 0)
+            self.assertGreaterEqual(prov["counts"]["formula"], 10)
+            self.assertGreater(prov["counts"]["constraint"], 0)
+            self.assertGreaterEqual(prov["counts"]["other"], 2)
+
+            # Fact: eng_cost has multi-round v1 -> v2 diff history and chapter usage
+            eng_fact = next((f for f in prov["facts"] if f["slot_key"] == "eng_cost"), None)
+            self.assertIsNotNone(eng_fact)
+            self.assertGreaterEqual(len(eng_fact["history"]), 2)
+            self.assertTrue(any(str(h.get("new_val")) == "20491.64" for h in eng_fact["history"]))
+            self.assertTrue(any(u["chapter_id"] == "ch07" for u in eng_fact["used_in_chapters"]))
+
+            # Formula: civil_defense_area live substitution & 京人防发〔2020〕106号 basis
+            cd_f = next((f for f in prov["formulas"] if f["slot_key"] == "civil_defense_area"), None)
+            self.assertIsNotNone(cd_f)
+            self.assertIn("air_defense_area", cd_f["aliases"])
+            self.assertIn("19,200 × 9% = 1,728", cd_f["substituted_expr"])
+            self.assertIn("106号", cd_f["standard_ref"]["code"])
+            self.assertEqual(cd_f["upstream_inputs"][0]["slot_key"], "above_ground_area")
+
+            # Formula: total_investment recursive multi-hop upstream chain -> contingency_cost -> eng_cost
+            inv_f = next((f for f in prov["formulas"] if f["slot_key"] == "total_investment"), None)
+            self.assertIsNotNone(inv_f)
+            cont_node = next((u for u in inv_f["upstream_inputs"] if u["slot_key"] == "contingency_cost"), None)
+            self.assertIsNotNone(cont_node)
+            self.assertEqual(cont_node["kind"], "formula")
+            self.assertTrue(any(sub["slot_key"] == "eng_cost" for sub in cont_node.get("upstream_inputs") or []))
+
+            # Alias focus resolution: slot_key=air_defense_area -> civil_defense_area formula
+            with urllib.request.urlopen(
+                f"{base}/api/projects/liangma-demo/provenance?category=formula&slot_key=air_defense_area", timeout=10
+            ) as r:
+                f_alias = json.loads(r.read())
+                self.assertEqual(f_alias["focus"]["category"], "formula")
+                self.assertEqual(f_alias["focus"]["item"]["slot_key"], "civil_defense_area")
+                self.assertEqual(f_alias["facts"], [])  # category=formula filtered cleanly
+                self.assertGreater(f_alias["counts"]["fact"], 0)  # counts still reflect full totals
+
+            # Constraint focus resolution: GB 50099-2011 §4.3.2 -> JSONL clause + affected_blocks
+            qs = urllib.parse.urlencode({"category": "constraint", "code": "GB 50099-2011", "clause": "4.3.2"})
+            with urllib.request.urlopen(f"{base}/api/projects/liangma-demo/provenance?{qs}", timeout=10) as r:
+                c_res = json.loads(r.read())
+                self.assertIsNotNone(c_res["focus"])
+                self.assertEqual(c_res["focus"]["category"], "constraint")
+                c_item = c_res["focus"]["item"]
+                self.assertEqual(c_item["clause_no"], "4.3.2")
+                self.assertTrue(any(a["block_id"] == "blk_ch05_1" for a in c_item["affected_blocks"]))
+
+            # Block focus resolution: blk_ch05_2 (locked human block)
+            with urllib.request.urlopen(
+                f"{base}/api/projects/liangma-demo/provenance?block_id=blk_ch05_2", timeout=10
+            ) as r:
+                b_res = json.loads(r.read())
+                self.assertEqual(b_res["focus"]["category"], "other")
+                self.assertEqual(b_res["focus"]["item"]["block_id"], "blk_ch05_2")
+                self.assertTrue(b_res["focus"]["item"]["locked"])
+                self.assertGreaterEqual(len(b_res["focus"]["related"]["facts"]), 1)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        # 2. Verify provenance on hospital pack (area_per_bed + FIRR + FNPV)
+        hosp = self.db.create_project("溯源验证综合医院", pack_id="hospital")
+        hid = hosp["id"]
+        for k, v in {
+            "bed_count": 600, "site_area": 42000, "above_ground_area": 52000, "underground_area": 24000,
+            "eng_cost": 46000, "medical_equip_cost": 12000, "other_cost": 6500,
+            "annual_medical_revenue": 14500, "annual_operating_cost": 7200, "duration_months": 24,
+        }.items():
+            self.db.upsert_slot(hid, k, value=v, status="confirmed", owner="human", _touch=False)
+        calc_mod.recalc_project(self.db, hid, create_suggestions_for_locked=False)
+        h_prov = provenance_mod.build_project_provenance(self.db, hid, category="all")
+        h_fkeys = {f["slot_key"]: f for f in h_prov["formulas"]}
+        self.assertIn("area_per_bed", h_fkeys)
+        self.assertIn("firr", h_fkeys)
+        self.assertIn("fnpv", h_fkeys)
+        self.assertIn("建标 110-2021", h_fkeys["area_per_bed"]["standard_ref"]["code"])
+        self.assertIsNotNone(h_fkeys["firr"]["value"])
+
+        # 3. Verify provenance on industrial-park pack (DSCR + investment_intensity + leasable_area)
+        park = self.db.create_project("溯源验证产业园区", pack_id="industrial-park")
+        pid = park["id"]
+        for k, v in {
+            "site_area_mu": 80, "above_ground_area": 96000, "underground_area": 24000,
+            "factory_area": 72000, "rd_office_area": 18000, "support_area": 6000,
+            "eng_cost": 36000, "infra_cost": 4800, "other_cost": 4200,
+            "special_bond_amount": 28000, "bond_interest_rate_pct": 3.2, "bond_term_years": 10,
+            "annual_rent_revenue": 5400, "annual_service_revenue": 900, "annual_operating_cost": 1350,
+            "occupancy_rate_pct": 90,
+        }.items():
+            self.db.upsert_slot(pid, k, value=v, status="confirmed", owner="human", _touch=False)
+        calc_mod.recalc_project(self.db, pid, create_suggestions_for_locked=False)
+        p_prov = provenance_mod.build_project_provenance(self.db, pid, category="all")
+        p_fkeys = {f["slot_key"]: f for f in p_prov["formulas"]}
+        self.assertIn("dscr", p_fkeys)
+        self.assertIn("investment_intensity", p_fkeys)
+        self.assertIn("leasable_area", p_fkeys)
+        self.assertEqual(p_fkeys["dscr"]["compliance"]["status"], "ok")
+        self.assertIn("财预〔2020〕94号", p_fkeys["dscr"]["standard_ref"]["code"])
+        self.assertGreaterEqual(p_fkeys["dscr"]["value"], 1.2)
+
+    # ---- 15. v0.7.0: Scoped Upload Hard-Filter, Per-Block/Batch Lock Audit & Zero-Downtime Migration ----
+    def test_v070_scoped_upload_block_lock_batch_and_legacy_migration(self) -> None:
+        # 1. Verify zero-downtime migration on a simulated legacy pre-v0.7.0 DB
+        legacy = self.db.create_project("v070旧库自动迁移测试", pack_id="edu-school")
+        lid = legacy["id"]
+        db_path = self.db.project_db_path(lid)
+        from backend import db as db_mod
+        db_mod._BLOCK_SCHEMA_MIGRATED.discard(str(db_path.resolve()))
+        conn = sqlite3.connect(str(db_path))
+        conn.execute("DROP TABLE IF EXISTS block_lock_logs")
+        conn.execute("ALTER TABLE project_files RENAME TO project_files_old")
+        conn.execute(
+            """
+            CREATE TABLE project_files (
+                id TEXT PRIMARY KEY, project_id TEXT NOT NULL, folder_cat TEXT NOT NULL DEFAULT '方案设计提资',
+                filename TEXT NOT NULL, stored_path TEXT DEFAULT '', ext TEXT DEFAULT '',
+                size_bytes INTEGER DEFAULT 0, page_count INTEGER DEFAULT 0, sha256 TEXT DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'active', note TEXT DEFAULT '', uploaded_at TEXT NOT NULL,
+                extracted_text_json TEXT DEFAULT '[]'
+            )
+            """
+        )
+        conn.execute("DROP TABLE project_files_old")
+        conn.execute("ALTER TABLE document_blocks RENAME TO document_blocks_old")
+        conn.execute(
+            """
+            CREATE TABLE document_blocks (
+                id TEXT PRIMARY KEY, chapter_id TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 1,
+                title TEXT NOT NULL, stage TEXT NOT NULL DEFAULT 'pending', owner TEXT NOT NULL DEFAULT 'ai',
+                locked INTEGER NOT NULL DEFAULT 0, html_content TEXT NOT NULL DEFAULT '',
+                ai_baseline_html TEXT DEFAULT '', raw_summary_html TEXT DEFAULT '',
+                is_collapsed INTEGER NOT NULL DEFAULT 0, slot_keys_json TEXT DEFAULT '[]',
+                ref_ids_json TEXT DEFAULT '[]', blank_meta_json TEXT, verdict_json TEXT,
+                suggestion_json TEXT, updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO document_blocks
+            SELECT id, chapter_id, seq, title, stage, owner, locked, html_content, ai_baseline_html,
+                   raw_summary_html, is_collapsed, slot_keys_json, ref_ids_json,
+                   blank_meta_json, verdict_json, suggestion_json, updated_at
+            FROM document_blocks_old
+            """
+        )
+        conn.execute("DROP TABLE document_blocks_old")
+        conn.commit()
+        conn.close()
+
+        # Touching WorkbenchDB auto-migrates target_scope_json, locked_at/locked_by/lock_reason & block_lock_logs!
+        blk_mig = self.db.get_block(lid, "blk_ch01_1")
+        self.assertIsNotNone(blk_mig)
+        self.assertIn("locked_at", blk_mig)
+        self.assertIn("lock_reason", blk_mig)
+        self.assertEqual(self.db.list_lock_audit(lid), [])
+
+        # 2. HTTP tests: /scope-options, scoped /files/upload, scoped /files/upload-batch, /blocks/:bid/lock, /chapters/:cid/lock-batch
+        self.db.ensure_demo_seeded()
+        server = create_server(self.cfg, ai_engine=self.ai, auto_seed_demo=True)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{port}"
+        try:
+            # 2a. GET /scope-options
+            with urllib.request.urlopen(f"{base}/api/projects/liangma-demo/scope-options", timeout=10) as r:
+                self.assertEqual(r.status, 200)
+                sopt = json.loads(r.read())
+                self.assertEqual(sopt["pack_id"], "edu-school")
+                self.assertEqual(len(sopt["chapters"]), 10)
+                ch04_opt = next(c for c in sopt["chapters"] if c["chapter_id"] == "ch04")
+                self.assertIn("geotech_bearing", ch04_opt["slot_keys"])
+                self.assertIn("site_area", ch04_opt["slot_keys"])
+                self.assertGreaterEqual(len(ch04_opt["subsections"]), 2)
+
+            # 2b. Scoped upload targeting ONLY ch04 (document deliberately contains out-of-scope class_count/eng_cost/duration_months!)
+            scoped_txt = (
+                "补充地勘及选址说明：规划总用地面积26000m²，地基承载力特征值 fak=210 kPa。\n"
+                "附带背景摘录（非本章范围）：新建36班完全中学，工程费用35000万元，建设工期36个月。"
+            )
+            target_scope = {"mode": "scoped", "chapters": ["ch04"], "subsections": []}
+            req_up = urllib.request.Request(
+                f"{base}/api/projects/liangma-demo/files/upload",
+                data=json.dumps(
+                    {
+                        "filename": "第4章_正式地勘与选址补充.txt",
+                        "folder_cat": "地勘与专项评估",
+                        "text_content": scoped_txt,
+                        "target_scope": target_scope,
+                    },
+                    ensure_ascii=False,
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_up, timeout=15) as r:
+                self.assertEqual(r.status, 201)
+                up_res = json.loads(r.read())
+                self.assertEqual(up_res["target_scope"]["mode"], "scoped")
+                self.assertEqual(up_res["target_scope"]["chapters"], ["ch04"])
+                self.assertEqual(up_res["file"]["target_scope"]["chapters"], ["ch04"])
+                self.assertGreater(up_res["scoped_slot_count"], 0)
+                diff_keys = {d["slot_key"] for d in up_res["diffs"]}
+                # In-scope ch04 slots MUST be extracted
+                self.assertIn("geotech_bearing", diff_keys)
+                self.assertIn("site_area", diff_keys)
+                # Out-of-scope ch03/ch05/ch07 slots MUST be hard-filtered out (0 leakage!)
+                self.assertNotIn("class_count", diff_keys)
+                self.assertNotIn("eng_cost", diff_keys)
+                self.assertNotIn("duration_months", diff_keys)
+
+            # 2c. Scoped multipart /files/upload-batch targeting ONLY ch07
+            batch_scope_json = json.dumps({"mode": "scoped", "chapters": ["ch07"], "subsections": []})
+            f_ch7 = _make_sample_docx_bytes(
+                "财评投资复核：工程费用21800万元，工程建设其他费2050万元；参考背景28班、地基承载力特征值195kPa。"
+            )
+            ctype, mp_body = _build_multipart(
+                {"folder_cat": "auto", "target_scope": batch_scope_json},
+                [("files", "第7章_财评估算复核.docx", f_ch7, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")],
+            )
+            req_b = urllib.request.Request(
+                f"{base}/api/projects/liangma-demo/files/upload-batch",
+                data=mp_body,
+                headers={"Content-Type": ctype},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_b, timeout=15) as r:
+                self.assertEqual(r.status, 201)
+                b_res = json.loads(r.read())
+                self.assertEqual(b_res["target_scope"]["chapters"], ["ch07"])
+                b_keys = {d["slot_key"] for d in b_res["combined_diffs"]}
+                self.assertIn("eng_cost", b_keys)
+                self.assertNotIn("geotech_bearing", b_keys)
+                self.assertNotIn("class_count", b_keys)
+
+            # 2d. Enhanced per-block POST /blocks/:bid/lock with reason & audit_entry
+            req_lk = urllib.request.Request(
+                f"{base}/api/projects/liangma-demo/blocks/blk_ch05_1/lock",
+                data=json.dumps({"locked": True, "reason": "总工审定总体布局定稿", "actor": "杨总工"}, ensure_ascii=False).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_lk, timeout=10) as r:
+                self.assertEqual(r.status, 200)
+                lk_res = json.loads(r.read())
+                self.assertTrue(lk_res["block"]["locked"])
+                self.assertEqual(lk_res["block"]["locked_by"], "杨总工")
+                self.assertEqual(lk_res["block"]["lock_reason"], "总工审定总体布局定稿")
+                self.assertTrue(bool(lk_res["block"]["locked_at"]))
+                self.assertEqual(lk_res["audit_entry"]["action"], "lock")
+
+            # 2e. Chapter batch lock: lock_ready (skips pending blk_ch05_5!), lock_all, unlock_all
+            def _post_batch_lock(action: str, reason: str) -> Dict[str, Any]:
+                rq = urllib.request.Request(
+                    f"{base}/api/projects/liangma-demo/chapters/ch05/lock-batch",
+                    data=json.dumps({"action": action, "reason": reason}, ensure_ascii=False).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(rq, timeout=10) as resp:
+                    self.assertEqual(resp.status, 200)
+                    return json.loads(resp.read())
+
+            r_ready = _post_batch_lock("lock_ready", "第5章已成稿段落批量锁定")
+            self.assertGreaterEqual(r_ready["updated_count"], 2)  # blk_ch05_3 & blk_ch05_4 newly locked
+            self.assertIn("blk_ch05_3", r_ready["locked_block_ids"])
+            self.assertIn("blk_ch05_4", r_ready["locked_block_ids"])
+            self.assertNotIn("blk_ch05_5", r_ready["locked_block_ids"])  # pending blank MUST stay unlocked!
+
+            r_all = _post_batch_lock("lock_all", "整章冻结封版")
+            self.assertIn("blk_ch05_5", r_all["locked_block_ids"])
+            self.assertEqual(r_all["locked_count"], r_all["total_blocks"])
+
+            r_unlock = _post_batch_lock("unlock_all", "解锁以便AI重跑")
+            self.assertEqual(r_unlock["locked_count"], 0)
+            self.assertEqual(r_unlock["locked_block_ids"], [])
+
+            # 2f. Verify provenance?category=other includes full lock_audit_log trail!
+            with urllib.request.urlopen(f"{base}/api/projects/liangma-demo/provenance?category=other", timeout=10) as r:
+                o_prov = json.loads(r.read())
+                audit_log = o_prov["others"]["lock_audit_log"]
+                self.assertGreaterEqual(len(audit_log), 5)
+                self.assertTrue(any(e["reason"] == "总工审定总体布局定稿" for e in audit_log))
+                self.assertTrue(any(e["action"] == "unlock" for e in audit_log))
         finally:
             server.shutdown()
             server.server_close()

@@ -11,7 +11,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 import yaml
 
@@ -718,6 +718,70 @@ _PROCESS_LOCKS_GUARD = threading.Lock()
 _WAL_INITIALIZED: set = set()
 _BLOCK_SCHEMA_MIGRATED: set = set()
 
+DEFAULT_TARGET_SCOPE: Dict[str, Any] = {"mode": "all", "chapters": [], "subsections": []}
+
+# Deterministic chapter -> bound slot keys map per industry pack (used by Upload target_scope filtering)
+PACK_CHAPTER_SLOTS: Dict[str, Dict[str, List[str]]] = {
+    "edu-school": {
+        "ch01": ["class_count", "students_per_class", "total_students", "site_area", "total_area", "total_investment", "duration_months"],
+        "ch02": ["class_count", "students_per_class", "total_students", "staff_count"],
+        "ch03": ["class_count", "students_per_class", "primary_classes", "middle_classes", "total_students", "staff_count", "above_ground_area", "underground_area", "total_area", "land_per_student", "area_per_student", "civil_defense_area", "air_defense_area"],
+        "ch04": ["site_area", "far", "building_density", "green_rate", "geotech_bearing", "soil_bearing_capacity", "seismic_intensity", "seismic_category", "building_height"],
+        "ch05": ["above_ground_area", "underground_area", "total_area", "building_floors", "building_height", "building_density", "green_rate", "far", "civil_defense_area", "air_defense_area", "air_defense_parking", "parking_spaces", "hvac_load_kw", "seismic_intensity", "seismic_category", "green_star", "duration_months", "construction_period_months"],
+        "ch06": ["staff_count", "total_students", "duration_months"],
+        "ch07": ["eng_cost", "construction_cost", "other_cost", "contingency_cost", "total_investment", "renewable_energy_cost", "renewable_subsidy"],
+        "ch08": ["green_star", "green_rate", "renewable_energy_cost", "renewable_subsidy", "hvac_load_kw"],
+        "ch09": ["geotech_bearing", "seismic_intensity", "duration_months", "total_investment"],
+        "ch10": ["class_count", "total_students", "site_area", "total_area", "total_investment", "duration_months"],
+    },
+    "hospital": {
+        "ch01": ["bed_count", "outpatient_daily", "site_area", "total_area", "total_investment", "duration_months"],
+        "ch02": ["bed_count", "outpatient_daily"],
+        "ch03": ["bed_count", "outpatient_daily", "above_ground_area", "underground_area", "total_area", "area_per_bed", "civil_defense_area"],
+        "ch04": ["site_area", "far", "building_density", "green_rate", "geotech_bearing", "seismic_intensity", "seismic_category", "building_height"],
+        "ch05": ["above_ground_area", "underground_area", "total_area", "building_floors", "building_height", "civil_defense_area", "parking_spaces", "seismic_intensity", "seismic_category", "green_star", "duration_months"],
+        "ch06": ["bed_count", "outpatient_daily", "annual_medical_revenue", "annual_operating_cost", "duration_months"],
+        "ch07": ["eng_cost", "medical_equip_cost", "other_cost", "contingency_cost", "total_investment", "annual_medical_revenue", "annual_operating_cost"],
+        "ch08": ["green_star", "green_rate", "outpatient_daily"],
+        "ch09": ["geotech_bearing", "seismic_intensity", "duration_months", "total_investment"],
+        "ch10": ["bed_count", "total_area", "total_investment", "duration_months"],
+    },
+    "industrial-park": {
+        "ch01": ["site_area_mu", "site_area", "total_area", "leasable_area", "total_investment", "dscr", "duration_months"],
+        "ch02": ["site_area_mu", "leasable_area", "occupancy_rate_pct"],
+        "ch03": ["site_area_mu", "site_area", "above_ground_area", "underground_area", "total_area", "factory_area", "rd_office_area", "support_area", "leasable_area", "admin_land_ratio_pct", "far"],
+        "ch04": ["site_area_mu", "site_area", "admin_land_ratio_pct", "far", "building_density", "green_rate", "geotech_bearing", "seismic_intensity", "building_height"],
+        "ch05": ["above_ground_area", "underground_area", "total_area", "factory_area", "rd_office_area", "support_area", "building_floors", "building_height", "parking_spaces", "seismic_intensity", "green_star", "duration_months"],
+        "ch06": ["leasable_area", "occupancy_rate_pct", "annual_rent_revenue", "annual_service_revenue", "annual_operating_cost"],
+        "ch07": ["eng_cost", "infra_cost", "other_cost", "contingency_cost", "total_investment", "investment_intensity", "special_bond_amount", "bond_interest_rate_pct", "bond_term_years", "annual_rent_revenue", "annual_service_revenue", "annual_operating_cost", "occupancy_rate_pct", "dscr"],
+        "ch08": ["green_star", "green_rate", "investment_intensity"],
+        "ch09": ["geotech_bearing", "occupancy_rate_pct", "dscr", "duration_months", "total_investment"],
+        "ch10": ["site_area_mu", "total_area", "total_investment", "investment_intensity", "dscr", "duration_months"],
+    },
+}
+
+
+def normalize_target_scope(raw: Any) -> Dict[str, Any]:
+    """Normalize upload target_scope payload into {mode: 'all'|'scoped', chapters: [...], subsections: [...]}."""
+    if isinstance(raw, str):
+        s = raw.strip()
+        if not s:
+            return {"mode": "all", "chapters": [], "subsections": []}
+        try:
+            raw = json.loads(s)
+        except Exception:
+            return {"mode": "all", "chapters": [], "subsections": []}
+    if not isinstance(raw, dict):
+        return {"mode": "all", "chapters": [], "subsections": []}
+    chapters = [str(c).strip() for c in (raw.get("chapters") or []) if str(c).strip()]
+    subsections = [str(s).strip() for s in (raw.get("subsections") or []) if str(s).strip()]
+    mode = str(raw.get("mode") or ("scoped" if (chapters or subsections) else "all")).strip().lower()
+    if mode not in {"all", "scoped"}:
+        mode = "scoped" if (chapters or subsections) else "all"
+    if mode == "scoped" and not chapters and not subsections:
+        mode = "all"
+    return {"mode": mode, "chapters": list(dict.fromkeys(chapters)), "subsections": list(dict.fromkeys(subsections))}
+
 
 class WorkbenchDB:
     """Thread-safe SQLite manager for meta workbench.db and per-project 报告上下文.db."""
@@ -741,8 +805,20 @@ class WorkbenchDB:
             return
         try:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(document_blocks)").fetchall()}
-            if cols and "ai_baseline_html" not in cols:
-                conn.execute("ALTER TABLE document_blocks ADD COLUMN ai_baseline_html TEXT DEFAULT ''")
+            if cols:
+                if "ai_baseline_html" not in cols:
+                    conn.execute("ALTER TABLE document_blocks ADD COLUMN ai_baseline_html TEXT DEFAULT ''")
+                if "locked_at" not in cols:
+                    conn.execute("ALTER TABLE document_blocks ADD COLUMN locked_at TEXT DEFAULT ''")
+                if "locked_by" not in cols:
+                    conn.execute("ALTER TABLE document_blocks ADD COLUMN locked_by TEXT DEFAULT ''")
+                if "lock_reason" not in cols:
+                    conn.execute("ALTER TABLE document_blocks ADD COLUMN lock_reason TEXT DEFAULT ''")
+            fcols = {r[1] for r in conn.execute("PRAGMA table_info(project_files)").fetchall()}
+            if fcols and "target_scope_json" not in fcols:
+                conn.execute(
+                    """ALTER TABLE project_files ADD COLUMN target_scope_json TEXT DEFAULT '{"mode":"all","chapters":[],"subsections":[]}'"""
+                )
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS project_snapshots (
@@ -755,7 +831,21 @@ class WorkbenchDB:
                 )
                 """
             )
-            if cols:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS block_lock_logs (
+                    id TEXT PRIMARY KEY,
+                    block_id TEXT NOT NULL,
+                    chapter_id TEXT NOT NULL,
+                    block_title TEXT DEFAULT '',
+                    action TEXT NOT NULL,
+                    actor TEXT DEFAULT 'human',
+                    reason TEXT DEFAULT '',
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            if cols and fcols:
                 _BLOCK_SCHEMA_MIGRATED.add(db_key)
         except sqlite3.OperationalError:
             pass
@@ -839,7 +929,8 @@ class WorkbenchDB:
                     status TEXT NOT NULL DEFAULT 'active',
                     note TEXT DEFAULT '',
                     uploaded_at TEXT NOT NULL,
-                    extracted_text_json TEXT DEFAULT '[]'
+                    extracted_text_json TEXT DEFAULT '[]',
+                    target_scope_json TEXT DEFAULT '{"mode":"all","chapters":[],"subsections":[]}'
                 );
 
                 CREATE TABLE IF NOT EXISTS file_intake_diffs (
@@ -883,6 +974,9 @@ class WorkbenchDB:
                     stage TEXT NOT NULL DEFAULT 'pending',
                     owner TEXT NOT NULL DEFAULT 'ai',
                     locked INTEGER NOT NULL DEFAULT 0,
+                    locked_at TEXT DEFAULT '',
+                    locked_by TEXT DEFAULT '',
+                    lock_reason TEXT DEFAULT '',
                     html_content TEXT NOT NULL DEFAULT '',
                     ai_baseline_html TEXT DEFAULT '',
                     raw_summary_html TEXT DEFAULT '',
@@ -1012,6 +1106,17 @@ class WorkbenchDB:
                     trigger_type TEXT NOT NULL DEFAULT 'manual',
                     summary_json TEXT DEFAULT '{}',
                     payload_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS block_lock_logs (
+                    id TEXT PRIMARY KEY,
+                    block_id TEXT NOT NULL,
+                    chapter_id TEXT NOT NULL,
+                    block_title TEXT DEFAULT '',
+                    action TEXT NOT NULL,
+                    actor TEXT DEFAULT 'human',
+                    reason TEXT DEFAULT '',
                     created_at TEXT NOT NULL
                 );
                 """
@@ -1984,6 +2089,9 @@ class WorkbenchDB:
     def _row_to_block(self, row: sqlite3.Row) -> Dict[str, Any]:
         d = dict(row)
         d["locked"] = bool(d["locked"])
+        d["locked_at"] = str(d.get("locked_at") or "")
+        d["locked_by"] = str(d.get("locked_by") or "")
+        d["lock_reason"] = str(d.get("lock_reason") or "")
         d["is_collapsed"] = bool(d["is_collapsed"])
         d["slot_keys"] = _from_json(d.pop("slot_keys_json", "[]"), [])
         d["ref_ids"] = _from_json(d.pop("ref_ids_json", "[]"), [])
@@ -2065,7 +2173,21 @@ class WorkbenchDB:
             if stage not in {"pending", "ready"}:
                 stage = "ready" if stage in {"full", "core"} else "pending"
             owner = str(block.get("owner", existing["owner"] if existing else "ai"))
-            locked = int(bool(block.get("locked", existing["locked"] if existing else False)))
+            prev_locked = bool(existing["locked"]) if existing else False
+            locked = int(bool(block.get("locked", prev_locked)))
+            if locked:
+                if "locked_at" in block:
+                    locked_at = str(block.get("locked_at") or "")
+                elif not prev_locked or not (existing or {}).get("locked_at"):
+                    locked_at = now
+                else:
+                    locked_at = str((existing or {}).get("locked_at") or "")
+                locked_by = str(block.get("locked_by", (existing or {}).get("locked_by") or ("human" if owner == "human" else "human")))
+                lock_reason = str(block.get("lock_reason", (existing or {}).get("lock_reason") or ""))
+            else:
+                locked_at = ""
+                locked_by = ""
+                lock_reason = ""
             html_content = str(block.get("html_content", existing["html_content"] if existing else ""))
             raw_summary_html = str(block.get("raw_summary_html", existing["raw_summary_html"] if existing else ""))
             is_collapsed = int(bool(block.get("is_collapsed", existing["is_collapsed"] if existing else False)))
@@ -2103,10 +2225,11 @@ class WorkbenchDB:
                 conn.execute(
                     """
                     INSERT INTO document_blocks (
-                        id, chapter_id, seq, title, stage, owner, locked, html_content, ai_baseline_html,
+                        id, chapter_id, seq, title, stage, owner, locked, locked_at, locked_by, lock_reason,
+                        html_content, ai_baseline_html,
                         raw_summary_html, is_collapsed, slot_keys_json, ref_ids_json,
                         blank_meta_json, verdict_json, suggestion_json, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(id) DO UPDATE SET
                         chapter_id=excluded.chapter_id,
                         seq=excluded.seq,
@@ -2114,6 +2237,9 @@ class WorkbenchDB:
                         stage=excluded.stage,
                         owner=excluded.owner,
                         locked=excluded.locked,
+                        locked_at=excluded.locked_at,
+                        locked_by=excluded.locked_by,
+                        lock_reason=excluded.lock_reason,
                         html_content=excluded.html_content,
                         ai_baseline_html=excluded.ai_baseline_html,
                         raw_summary_html=excluded.raw_summary_html,
@@ -2126,7 +2252,8 @@ class WorkbenchDB:
                         updated_at=excluded.updated_at
                     """,
                     (
-                        bid, chapter_id, seq, title, stage, owner, locked, html_content, ai_baseline_html,
+                        bid, chapter_id, seq, title, stage, owner, locked, locked_at, locked_by, lock_reason,
+                        html_content, ai_baseline_html,
                         raw_summary_html, is_collapsed, _to_json(merged_keys), _to_json(merged_refs),
                         _to_json(blank_meta) if blank_meta is not None else None,
                         _to_json(verdict) if verdict is not None else None,
@@ -2186,13 +2313,15 @@ class WorkbenchDB:
         fid = str(file_rec.get("id") or make_id("file"))
         now = str(file_rec.get("uploaded_at") or utc_now())
         extracted = file_rec.get("extracted_text", [])
+        scope = normalize_target_scope(file_rec.get("target_scope"))
         with self._connect(self.project_db_path(project_id)) as conn:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO project_files (
                     id, project_id, folder_cat, filename, stored_path, ext,
-                    size_bytes, page_count, sha256, status, note, uploaded_at, extracted_text_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    size_bytes, page_count, sha256, status, note, uploaded_at,
+                    extracted_text_json, target_scope_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     fid,
@@ -2208,6 +2337,7 @@ class WorkbenchDB:
                     str(file_rec.get("note") or ""),
                     now,
                     _to_json(extracted),
+                    _to_json(scope),
                 ),
             )
         self.touch_project(project_id)
@@ -2221,6 +2351,7 @@ class WorkbenchDB:
             diffs = conn.execute("SELECT decision, diff_kind FROM file_intake_diffs WHERE file_id = ?", (file_id,)).fetchall()
         d = dict(row)
         d.pop("extracted_text_json", None)
+        d["target_scope"] = normalize_target_scope(d.pop("target_scope_json", None))
         d["diffs_count"] = len(diffs)
         d["pending_diffs_count"] = sum(1 for r in diffs if r["decision"] == "pending" and r["diff_kind"] != "UNCHANGED")
         return d
@@ -2240,6 +2371,7 @@ class WorkbenchDB:
         for r in rows:
             d = dict(r)
             d.pop("extracted_text_json", None)
+            d["target_scope"] = normalize_target_scope(d.pop("target_scope_json", None))
             tot, pend = counts.get(d["id"], (0, 0))
             d["diffs_count"] = tot
             d["pending_diffs_count"] = pend
@@ -3154,10 +3286,11 @@ class WorkbenchDB:
                     conn.execute(
                         """
                         INSERT INTO document_blocks (
-                            id, chapter_id, seq, title, stage, owner, locked, html_content, ai_baseline_html,
+                            id, chapter_id, seq, title, stage, owner, locked, locked_at, locked_by, lock_reason,
+                            html_content, ai_baseline_html,
                             raw_summary_html, is_collapsed, slot_keys_json, ref_ids_json,
                             blank_meta_json, verdict_json, suggestion_json, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             str(b["id"]),
@@ -3167,6 +3300,9 @@ class WorkbenchDB:
                             str(b.get("stage") or "pending"),
                             str(b.get("owner") or "ai"),
                             1 if b.get("locked") else 0,
+                            str(b.get("locked_at") or ""),
+                            str(b.get("locked_by") or ""),
+                            str(b.get("lock_reason") or ""),
                             str(b.get("html_content") or ""),
                             str(b.get("ai_baseline_html") or ""),
                             str(b.get("raw_summary_html") or ""),
@@ -3221,4 +3357,296 @@ class WorkbenchDB:
             "safety_snapshot_id": safety["id"],
             "snapshot": snap_meta,
             "safety_snapshot": safety,
+        }
+
+    # ==================== v0.7.0 SCOPED UPLOAD & LOCK AUDIT HELPERS ====================
+
+    @staticmethod
+    def _norm_chapter_id(raw: str) -> str:
+        s = str(raw or "").strip().lower()
+        m = re.match(r"^(?:ch)?0?(\d{1,2})$", s)
+        if m:
+            return f"ch{int(m.group(1)):02d}"
+        m2 = re.search(r"第\s*(\d{1,2})\s*章", s)
+        if m2:
+            return f"ch{int(m2.group(1)):02d}"
+        return s
+
+    def get_scope_options(self, project_id: str) -> Dict[str, Any]:
+        """Return chapter/subsection tree & chapter-bound slot keys for scoped upload selector."""
+        proj = self.get_project(project_id)
+        pack_id = (proj.get("pack_id") if proj else None) or "edu-school"
+        chapters = self.list_chapters(project_id)
+        blocks = self.get_all_blocks(project_id)
+        slots = self.list_slots(project_id)
+        existing_slot_keys = {s["slot_key"] for s in slots}
+        pack_map = PACK_CHAPTER_SLOTS.get(pack_id) or PACK_CHAPTER_SLOTS["edu-school"]
+
+        by_ch: Dict[str, List[Dict[str, Any]]] = {}
+        for b in blocks:
+            by_ch.setdefault(b["chapter_id"], []).append(b)
+
+        ch_options: List[Dict[str, Any]] = []
+        for ch in chapters:
+            cid = ch["id"]
+            cblks = by_ch.get(cid, [])
+            bound_keys: List[str] = []
+            seen_k: Set[str] = set()
+            for k in pack_map.get(cid, []):
+                if k not in seen_k and (not existing_slot_keys or k in existing_slot_keys):
+                    seen_k.add(k)
+                    bound_keys.append(k)
+            for b in cblks:
+                for k in b.get("slot_keys") or []:
+                    if k and k not in seen_k:
+                        seen_k.add(k)
+                        bound_keys.append(k)
+                bm = b.get("blank_meta")
+                if isinstance(bm, dict) and bm.get("missing_slot"):
+                    mk = str(bm["missing_slot"]).strip()
+                    if mk and mk not in seen_k:
+                        seen_k.add(mk)
+                        bound_keys.append(mk)
+            if not bound_keys:
+                bound_keys = list(pack_map.get(cid, []))
+            ch_options.append(
+                {
+                    "chapter_id": cid,
+                    "seq": ch["num"],
+                    "title": ch["title"],
+                    "label": f"第{ch['num']}章 {ch['title']}",
+                    "subsections": [
+                        {
+                            "id": b["id"],
+                            "title": b["title"],
+                            "stage": b["stage"],
+                            "locked": bool(b["locked"]),
+                            "slot_keys": list(b.get("slot_keys") or []),
+                        }
+                        for b in cblks
+                    ],
+                    "slot_keys": bound_keys,
+                    "slot_count": len(bound_keys),
+                }
+            )
+        return {
+            "project_id": project_id,
+            "pack_id": pack_id,
+            "total_slots": len(slots),
+            "chapters": ch_options,
+        }
+
+    def resolve_scope_slot_keys(self, project_id: str, target_scope: Any) -> Set[str]:
+        """Resolve normalized target_scope into exact allowed slot_keys (hard extraction guard)."""
+        scope = normalize_target_scope(target_scope)
+        proj = self.get_project(project_id)
+        pack_id = (proj.get("pack_id") if proj else None) or "edu-school"
+        pack_map = PACK_CHAPTER_SLOTS.get(pack_id) or PACK_CHAPTER_SLOTS["edu-school"]
+        all_slots = self.list_slots(project_id)
+
+        alias_groups: List[Tuple[str, ...]] = [
+            ("geotech_bearing", "soil_bearing_capacity"),
+            ("civil_defense_area", "air_defense_area"),
+            ("duration_months", "construction_period_months", "construction_period"),
+            ("eng_cost", "construction_cost"),
+            ("total_investment", "total_inv"),
+            ("contingency_cost", "reserve_cost"),
+        ]
+
+        if scope["mode"] != "scoped":
+            allowed_all: Set[str] = {s["slot_key"] for s in all_slots}
+            for ks in pack_map.values():
+                allowed_all.update(ks)
+            for grp in alias_groups:
+                if any(k in allowed_all for k in grp):
+                    allowed_all.update(grp)
+            return allowed_all
+
+        blocks = self.get_all_blocks(project_id)
+        by_ch: Dict[str, List[Dict[str, Any]]] = {}
+        for b in blocks:
+            by_ch.setdefault(b["chapter_id"], []).append(b)
+
+        allowed: Set[str] = set()
+        for raw_cid in scope.get("chapters") or []:
+            cid = self._norm_chapter_id(raw_cid)
+            allowed.update(pack_map.get(cid, []))
+            for b in by_ch.get(cid, []):
+                for k in b.get("slot_keys") or []:
+                    if k:
+                        allowed.add(str(k))
+                bm = b.get("blank_meta")
+                if isinstance(bm, dict) and bm.get("missing_slot"):
+                    allowed.add(str(bm["missing_slot"]).strip())
+
+        for raw_sub in scope.get("subsections") or []:
+            sub_ref = str(raw_sub).strip()
+            if not sub_ref:
+                continue
+            matched_blks = [
+                b
+                for b in blocks
+                if b["id"] == sub_ref or str(b.get("title") or "").strip().startswith(sub_ref)
+            ]
+            if matched_blks:
+                for b in matched_blks:
+                    b_keys = [str(k) for k in (b.get("slot_keys") or []) if k]
+                    bm = b.get("blank_meta")
+                    if isinstance(bm, dict) and bm.get("missing_slot"):
+                        b_keys.append(str(bm["missing_slot"]).strip())
+                    if b_keys:
+                        allowed.update(b_keys)
+                    else:
+                        allowed.update(pack_map.get(b["chapter_id"], []))
+            else:
+                m_sec = re.match(r"^(10|[1-9])\.\d+", sub_ref)
+                if m_sec:
+                    cid = f"ch{int(m_sec.group(1)):02d}"
+                    allowed.update(pack_map.get(cid, []))
+
+        for grp in alias_groups:
+            if any(k in allowed for k in grp):
+                allowed.update(grp)
+        return allowed
+
+    def log_block_lock(
+        self,
+        project_id: str,
+        block_id: str,
+        chapter_id: str,
+        block_title: str,
+        action: str,
+        actor: str = "human",
+        reason: str = "",
+    ) -> Dict[str, Any]:
+        """Append an audit record to block_lock_logs and return it."""
+        lid = make_id("lck")
+        now = utc_now()
+        act = "lock" if str(action).lower() in {"lock", "locked", "true", "1"} else "unlock"
+        entry = {
+            "id": lid,
+            "block_id": str(block_id),
+            "chapter_id": str(chapter_id),
+            "block_title": str(block_title or ""),
+            "action": act,
+            "actor": str(actor or "human"),
+            "reason": str(reason or ""),
+            "created_at": now,
+        }
+        with self._connect(self.project_db_path(project_id)) as conn:
+            conn.execute(
+                """
+                INSERT INTO block_lock_logs (
+                    id, block_id, chapter_id, block_title, action, actor, reason, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    entry["id"],
+                    entry["block_id"],
+                    entry["chapter_id"],
+                    entry["block_title"],
+                    entry["action"],
+                    entry["actor"],
+                    entry["reason"],
+                    entry["created_at"],
+                ),
+            )
+        return entry
+
+    def list_lock_audit(self, project_id: str, limit: int = 50) -> List[Dict[str, Any]]:
+        """List newest-first lock/unlock audit trail from block_lock_logs."""
+        lim = max(1, min(200, int(limit or 50)))
+        with self._connect(self.project_db_path(project_id)) as conn:
+            rows = conn.execute(
+                "SELECT * FROM block_lock_logs ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                (lim,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def batch_lock_chapter(
+        self,
+        project_id: str,
+        chapter_id: str,
+        action: str,
+        reason: str = "",
+        actor: str = "human",
+    ) -> Dict[str, Any]:
+        """Batch lock/unlock all blocks (or only ready blocks) in a chapter with full lock audit logs."""
+        act = str(action or "lock_ready").strip().lower()
+        if act not in {"lock_ready", "lock_all", "unlock_all"}:
+            raise ValueError(f"Unsupported batch lock action: {action}")
+
+        blocks = self.get_chapter_blocks(project_id, chapter_id)
+        now = utc_now()
+        updated_count = 0
+        audit_entries: List[Dict[str, Any]] = []
+
+        default_reasons = {
+            "lock_ready": "章节已就绪段落批量定稿锁定",
+            "lock_all": "整章批量锁定防改写",
+            "unlock_all": "整章批量解锁以允许AI协作更新",
+        }
+        eff_reason = str(reason or "").strip() or default_reasons[act]
+
+        for b in blocks:
+            should_change = False
+            new_locked = bool(b["locked"])
+            if act == "lock_ready":
+                if b.get("stage") == "ready" and not b["locked"]:
+                    should_change = True
+                    new_locked = True
+            elif act == "lock_all":
+                if not b["locked"]:
+                    should_change = True
+                    new_locked = True
+            elif act == "unlock_all":
+                if b["locked"]:
+                    should_change = True
+                    new_locked = False
+
+            if not should_change:
+                continue
+
+            upd: Dict[str, Any] = {
+                "id": b["id"],
+                "locked": new_locked,
+                "owner": "human" if new_locked else b.get("owner", "ai"),
+                "locked_at": now if new_locked else "",
+                "locked_by": str(actor or "human") if new_locked else "",
+                "lock_reason": eff_reason if new_locked else "",
+                "_touch": False,
+            }
+            self.upsert_block(project_id, upd)
+            entry = self.log_block_lock(
+                project_id,
+                b["id"],
+                chapter_id,
+                b.get("title") or b["id"],
+                "lock" if new_locked else "unlock",
+                actor=str(actor or "human"),
+                reason=eff_reason,
+            )
+            audit_entries.append(entry)
+            updated_count += 1
+
+        if updated_count > 0:
+            self.touch_project(project_id)
+        self.log_decision(
+            project_id,
+            f"batch_{act}",
+            "chapter",
+            chapter_id,
+            {"action": act, "updated_count": updated_count, "reason": eff_reason},
+            actor=str(actor or "human"),
+        )
+        refreshed = self.get_chapter_blocks(project_id, chapter_id)
+        return {
+            "chapter_id": chapter_id,
+            "action": act,
+            "updated_count": updated_count,
+            "locked_block_ids": [b["id"] for b in refreshed if b["locked"]],
+            "locked_count": sum(1 for b in refreshed if b["locked"]),
+            "total_blocks": len(refreshed),
+            "blocks": refreshed,
+            "audit_entries": audit_entries,
         }

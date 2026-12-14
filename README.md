@@ -1,12 +1,12 @@
 # 1212zz 可研智写工作台（`wdsh-report`）
 
-对标《国家发展改革委关于印发投资项目可行性研究报告编写大纲及说明的通知》（**发改投资规〔2023〕304号**）的工程可行性研究报告智能编审一体化工作台，面向 **WorkDSH** 插件生态（`workdsh-plugin-1212zz-writing`，当前版本 **v0.6.0**）。
+对标《国家发展改革委关于印发投资项目可行性研究报告编写大纲及说明的通知》（**发改投资规〔2023〕304号**）的工程可行性研究报告智能编审一体化工作台，面向 **WorkDSH** 插件生态（`workdsh-plugin-1212zz-writing`，当前版本 **v0.7.0**）。
 
 > **核心理念（「外重内轻 · 确定性内核 + 大模型编审」）**：所有工程指标计算、强制条文核查、专业附表闭合、财务模型（FIRR / FNPV / 专项债 DSCR）、高清统计图及版式排版均由确定性 Python 引擎 0 误差完成；大模型专注结构化提资抽取、深度工程论证、双核独立盲审与流式专业问答。
 
 ---
 
-## 核心能力（v0.6.0）
+## 核心能力（v0.7.0）
 
 - **三行业知识包零泄漏驱动（`packs/`）**：
   - `edu-school`（中小学及高校教育建筑可研）：GB 50099-2011、建标 109-2008、京教建〔2018〕11号、京人防发〔2020〕106号（9% 人防底线）、京发改〔2023〕1309号新能源 30% 补助，内置 **103 条**规范知识库及 **5 套** `STANDARD_JSONL_RUNTIME_V1` 条款图谱包。
@@ -18,6 +18,10 @@
   - 严格 `MISSING` 传播（绝不静默填 0）；人工锁定段落（🔒 V7）绝不被覆写，上游变更或盲审修订自动生成红绿 `PatchSuggestion` 建议卡。
   - **V1–V10 硬伤门禁**（引用溯源、缺料防编造 V3、行业串词 V8、裸占位符 V9、废止旧标自动升级 V10）+ 一键修复 + 纯内存确定性蜕变测试（`MT-01..04` / `MT-H01..H04` / `MT-P01..P04`）+ 专家改动率北极星指标。
   - **5 张 CIECC 报批级专业附表（`T1–T5`）** + **3 幅高清工程/财务统计图（`C1–C3`，SVG + 180-DPI PNG）**。
+- **四类全链路溯源引擎（`backend/provenance.py`, `GET /api/projects/:id/provenance`）**：
+  - 统一聚合 **数字溯源（`fact`）**（多轮 v1→v2 提资演进与页码原文）、**公式溯源（`formula`）**（实时数值代入、多跳上游递归依赖与合规对标）、**约束溯源（`constraint`）**（国标 JSONL 强条/上传红头文件/Web 政策优先规则与受影响正文段落）与 **其他溯源（`other`）**（跨专业提资单、人工定稿锁台账与锁审计日志），全面覆盖三行业知识包。
+- **定向章节范围提资与增强段落锁定保护**：
+  - 支持上传时选定目标章节/小节（`GET /scope-options` + `target_scope` 硬过滤），防止专项提资误抽跨章参数；支持单段带理由锁定/解锁（`POST /blocks/:bid/lock`）、整章一键批量锁定（`POST /chapters/:cid/lock-batch`）及全链路 `block_lock_logs` 审计追踪，AI 写稿严格保护所有锁定段落。
 - **多文件批量提资与双核盲审闭环**：
   - 支持一次拖拽上传多份 PDF/DOCX/XLSX 提资并按文件名自动归档至 4 大目录（`POST /files/upload-batch`），支持历史版本 `CONFLICT` 差异裁决。
   - 支持 `deepseek-v4-pro` 强条独立盲审，并一键转为非破坏性红绿修订建议卡（`POST /audit/blind-review/apply-patch`）。
@@ -42,12 +46,13 @@ wdsh-report/
 │   ├── doc_parser.py        # PDF/DOCX/XLSX 解析与 OOXML Word 批注提取
 │   ├── excel_exporter.py    # 7 页活公式 Excel 财务底稿（三行业全覆盖）
 │   ├── exporter.py          # CIECC 报批级 .docx（自定义封面+图表）、.zip 归档包与提资单
+│   ├── provenance.py        # v0.7.0 四类全链路溯源引擎（fact / formula / constraint / other）
 │   ├── ref_engine.py        # SQLite FTS5 三源规范政策检索引擎
 │   ├── standards_graph.py   # <2ms STANDARD_JSONL_RUNTIME_V1 条款图谱与两阶段剪枝引擎
 │   ├── verify.py            # V1–V10 门禁、专家改动率与内存蜕变测试
 │   ├── ai_engine.py         # DeepSeek 多波次写稿、SSE 流式副驾驶、盲审与 Tavily 政策检索
 │   ├── server.py            # REST + Chunked SSE API 服务
-│   └── tests/test_core.py   # 20 项全覆盖确定性与 HTTP 单元测试
+│   └── tests/test_core.py   # 22 项全覆盖确定性与 HTTP 单元测试
 ├── frontend/                # 无框架单页工作台（Apple Liquid Frosted Glass）
 ├── packs/                   # 三行业知识包（edu-school [含5套JSONL图谱] / hospital / industrial-park）
 ├── plugin/                  # WorkDSH 插件壳、反向代理（SSE 零缓冲）与前端入口

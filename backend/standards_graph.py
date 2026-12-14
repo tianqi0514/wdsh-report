@@ -157,6 +157,7 @@ class _PackGraphCache:
         self.pack_id = pack_id
         self.pack_dir = pack_dir
         self.mtime_sig = mtime_sig
+        self.checked_at = time.monotonic()
         self.standards: Dict[str, Dict[str, Any]] = {}          # std_key -> standard metadata
         self.code_aliases: Dict[str, str] = {}                 # normalized_code -> std_key
         self.clauses: List[Dict[str, Any]] = []                # pre-expanded clause cards
@@ -211,11 +212,17 @@ class StandardsGraphEngine:
         return sig
 
     def _load_pack_cache(self, pack_id: str) -> _PackGraphCache:
+        now = time.monotonic()
+        with self._lock:
+            cached = self._cache.get(pack_id)
+            if cached is not None and (now - cached.checked_at) < 2.0:
+                return cached
         pack_dir = self._resolve_pack_dir(pack_id)
         sig = self._compute_mtime_sig(pack_dir)
         with self._lock:
             cached = self._cache.get(pack_id)
             if cached is not None and cached.pack_dir == pack_dir and abs(cached.mtime_sig - sig) < 1e-6:
+                cached.checked_at = now
                 return cached
             built = self._build_pack_cache(pack_id, pack_dir, sig)
             self._cache[pack_id] = built

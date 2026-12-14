@@ -1302,13 +1302,71 @@ class AIEngine:
     # Method 2: Slot-Directed File Extraction
     # ------------------------------------------------------------------
 
+    def _resolve_target_scope_slots(
+        self,
+        project_id: str,
+        file_rec: Optional[Dict[str, Any]] = None,
+        target_scope: Optional[Any] = None,
+    ) -> Tuple[Dict[str, Any], Optional[set]]:
+        """Normalize upload target_scope and resolve allowed_slot_keys when mode == 'scoped'."""
+        raw_scope = target_scope
+        if raw_scope is None and isinstance(file_rec, dict):
+            raw_scope = file_rec.get("target_scope") or file_rec.get("target_scope_json")
+        if isinstance(raw_scope, str) and raw_scope.strip():
+            try:
+                raw_scope = json.loads(raw_scope)
+            except Exception:
+                raw_scope = None
+        if not isinstance(raw_scope, dict):
+            return {"mode": "all", "chapters": [], "subsections": []}, None
+
+        mode = str(raw_scope.get("mode") or "all").strip().lower()
+        chapters = [str(c).strip() for c in (raw_scope.get("chapters") or []) if str(c).strip()]
+        subsections = [str(s).strip() for s in (raw_scope.get("subsections") or []) if str(s).strip()]
+        norm_scope = {"mode": mode, "chapters": chapters, "subsections": subsections}
+
+        if mode != "scoped" or (not chapters and not subsections):
+            return {"mode": "all", "chapters": [], "subsections": []}, None
+
+        allowed: Optional[set] = None
+        if hasattr(self.db, "resolve_scope_slot_keys"):
+            try:
+                resolved = self.db.resolve_scope_slot_keys(project_id, norm_scope)
+                if isinstance(resolved, (list, set, tuple)):
+                    allowed = {str(k).strip() for k in resolved if str(k).strip()}
+            except Exception:
+                allowed = None
+        if allowed is None:
+            # Defensive fallback when called against a lightweight mock DB without resolve_scope_slot_keys
+            fallback_chapter_slots = {
+                "ch01": {"project_name", "class_count", "total_students", "site_area", "total_area", "total_investment"},
+                "ch02": {"project_name", "project_location", "land_nature", "school_type"},
+                "ch03": {"class_count", "students_per_class", "total_students", "staff_count", "above_ground_area", "underground_area", "total_area"},
+                "ch04": {"site_area", "land_nature", "green_ratio", "green_rate", "building_density", "far", "seismic_intensity", "seismic_category", "geotech_bearing", "soil_bearing_capacity", "groundwater_depth"},
+                "ch05": {"above_ground_area", "underground_area", "total_area", "building_floors", "building_height", "civil_defense_area", "air_defense_area", "parking_spaces", "green_star", "green_building_star", "hvac_load_kw", "transformer_capacity", "pv_capacity_kw", "duration_months", "construction_period"},
+                "ch06": {"staff_count", "duration_months", "construction_period", "annual_operating_cost"},
+                "ch07": {"eng_cost", "other_cost", "contingency_cost", "total_investment", "renewable_energy_cost", "renewable_subsidy", "medical_equip_cost", "infra_cost", "special_bond_amount", "bond_interest_rate_pct", "bond_term_years", "annual_rent_revenue", "annual_service_revenue", "annual_medical_revenue", "annual_operating_cost", "occupancy_rate_pct"},
+                "ch08": {"green_star", "green_building_star", "green_ratio", "green_rate", "renewable_energy_cost", "pv_capacity_kw"},
+                "ch09": {"seismic_intensity", "geotech_bearing", "total_investment"},
+                "ch10": {"class_count", "total_students", "total_area", "total_investment"},
+            }
+            allowed = set()
+            for cid in chapters:
+                allowed.update(fallback_chapter_slots.get(cid, set()))
+            for sub_id in subsections:
+                m_cid = re.match(r"^(ch\d{2})", sub_id)
+                if m_cid:
+                    allowed.update(fallback_chapter_slots.get(m_cid.group(1), set()))
+        return norm_scope, allowed
+
     def _regex_extract_pages(
         self,
         parsed_pages: List[Dict[str, Any]],
         existing_map: Dict[str, Dict[str, Any]],
         pack_id: str = "edu-school",
+        allowed_slot_keys: Optional[set] = None,
     ) -> Dict[str, Dict[str, Any]]:
-        """Deterministic regex fallback/supplement extractor preserving exact page & verbatim quote."""
+        """Deterministic regex fallback/supplement extractor preserving exact page & verbatim quote (scope-aware)."""
         if "industrial" in pack_id or "park" in pack_id:
             rules = INDUSTRIAL_PARK_REGEX_SLOT_RULES
         elif "hospital" in pack_id or "med" in pack_id:
@@ -1328,6 +1386,8 @@ class AIEngine:
                 continue
 
             for slot_key, label, unit, pattern, is_numeric in rules:
+                if allowed_slot_keys is not None and slot_key not in allowed_slot_keys:
+                    continue
                 if slot_key in hits:
                     continue
                 m = re.search(pattern, text)
@@ -1358,10 +1418,14 @@ class AIEngine:
         file_rec: Dict[str, Any],
         parsed_pages: List[Dict[str, Any]],
         existing_slots: List[Dict[str, Any]],
+        target_scope: Optional[Any] = None,
     ) -> List[Dict[str, Any]]:
-        """Strictly slot-directed extraction with DeepSeek Flash + deterministic regex fallback (pack-aware)."""
+        """Strictly slot-directed extraction with DeepSeek Flash + deterministic regex fallback (pack & target_scope aware)."""
         pack_id = self._get_pack_id(project_id)
         pack = self._safe_load_pack(project_id)
+        eff_scope, allowed_slot_keys = self._resolve_target_scope_slots(
+            project_id, file_rec=file_rec, target_scope=target_scope
+        )
         existing_map: Dict[str, Dict[str, Any]] = {
             str(s.get("slot_key")): s for s in (existing_slots or []) if s.get("slot_key")
         }
@@ -1393,8 +1457,16 @@ class AIEngine:
                 "unit": _clean_unit(s.get("unit")),
             }
 
-        # Always compute deterministic regex hits first (fast, 0 cost, exact page & verbatim quote)
-        regex_hits = self._regex_extract_pages(parsed_pages, existing_map, pack_id=pack_id)
+        # v0.7.0 Scoped Extraction Filtering: restrict catalog strictly to allowed_slot_keys!
+        if allowed_slot_keys is not None:
+            catalog_by_key = {k: v for k, v in catalog_by_key.items() if k in allowed_slot_keys}
+            if not catalog_by_key:
+                return []
+
+        # Always compute deterministic regex hits first (fast, 0 cost, exact page & verbatim quote, scope-filtered)
+        regex_hits = self._regex_extract_pages(
+            parsed_pages, existing_map, pack_id=pack_id, allowed_slot_keys=allowed_slot_keys
+        )
 
         # Assemble bounded page text preserving exact page tags
         page_chunks: List[str] = []
@@ -1425,8 +1497,14 @@ class AIEngine:
                 for c in catalog_by_key.values()
             ]
             filename = (file_rec or {}).get("filename") or "上传原件"
+            scope_note = (
+                f"\n【定向输入作用域约束】本文件已限定作用域为章节 {', '.join(eff_scope['chapters'] + eff_scope['subsections'])}，"
+                f"仅允许抽取上方目录中列出的 {len(catalog_by_key)} 个作用域内槽位，严禁抽取任何作用域外章节参数！\n"
+                if allowed_slot_keys is not None
+                else ""
+            )
             user_prompt = (
-                f"文件名：{filename}\n\n"
+                f"文件名：{filename}{scope_note}\n\n"
                 f"【目标槽位目录（只可映射到以下 slot_key）】\n"
                 + "\n".join(catalog_lines)
                 + "\n\n【原件分页文本】\n"
@@ -1481,10 +1559,14 @@ class AIEngine:
                 # Graceful fallback to deterministic regex extraction
                 pass
 
-        # Merge: prefer LLM hits when valid, fill remaining high-confidence hits from regex
+        # Merge: prefer LLM hits when valid, fill remaining high-confidence hits from regex; hard-filter by allowed_slot_keys!
         merged: Dict[str, Dict[str, Any]] = dict(regex_hits)
         for sk, item in llm_hits.items():
+            if allowed_slot_keys is not None and sk not in allowed_slot_keys:
+                continue
             merged[sk] = item
+        if allowed_slot_keys is not None:
+            merged = {sk: item for sk, item in merged.items() if sk in allowed_slot_keys}
 
         # Annotate diff_kind against existing_slots
         results: List[Dict[str, Any]] = []
@@ -1517,6 +1599,60 @@ class AIEngine:
                 }
             )
         return results
+
+    def extract_file_to_diffs(
+        self,
+        project_id: str,
+        file_id: str,
+        target_scope: Optional[Any] = None,
+        parsed_pages: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """Scope-aware file extraction helper loading file_rec + target_scope, filtering strictly to allowed_slot_keys, and returning diffs."""
+        file_rec = self.db.get_file(project_id, file_id) if hasattr(self.db, "get_file") else {"id": file_id}
+        if not file_rec:
+            raise ValueError(f"未找到文件 {file_id}")
+        eff_scope, allowed_slot_keys = self._resolve_target_scope_slots(
+            project_id, file_rec=file_rec, target_scope=target_scope
+        )
+        existing_slots = self.db.list_slots(project_id) if hasattr(self.db, "list_slots") else []
+        pages = parsed_pages
+        if pages is None:
+            doc_parser_mod = _safe_import_sibling("doc_parser")
+            stored_path = file_rec.get("stored_path") or file_rec.get("path")
+            if doc_parser_mod is not None and stored_path and Path(str(stored_path)).is_file():
+                pages = doc_parser_mod.parse_file(Path(str(stored_path)), file_rec.get("filename") or "")
+            else:
+                pages = []
+
+        cands = self.extract_file_slots(
+            project_id,
+            file_rec,
+            pages or [],
+            existing_slots,
+            target_scope=eff_scope,
+        )
+        if allowed_slot_keys is not None:
+            cands = [c for c in cands if c.get("slot_key") in allowed_slot_keys]
+
+        doc_parser_mod = _safe_import_sibling("doc_parser")
+        if doc_parser_mod is not None and hasattr(doc_parser_mod, "build_intake_diffs"):
+            diffs = doc_parser_mod.build_intake_diffs(file_rec, cands, existing_slots)
+        else:
+            diffs = cands
+
+        saved_diffs: List[Dict[str, Any]] = []
+        if hasattr(self.db, "insert_file_diff"):
+            for d in diffs:
+                saved_diffs.append(self.db.insert_file_diff(project_id, d))
+        else:
+            saved_diffs = list(diffs)
+
+        return {
+            "file_id": file_id,
+            "target_scope": eff_scope,
+            "scoped_slot_count": len(allowed_slot_keys) if allowed_slot_keys is not None else len(existing_slots),
+            "diffs": saved_diffs,
+        }
 
     # ------------------------------------------------------------------
     # Method 3: Context-Aware AI Copilot Chat
@@ -3276,16 +3412,37 @@ class AIEngine:
             + "；".join(f"{k}→{v[0]}" for k, v in list(superseded_map.items())[:8])
         )
 
-        if existing_blocks:
+        locked_blocks = [b for b in existing_blocks if b.get("locked")]
+        unlocked_blocks = [b for b in existing_blocks if not b.get("locked")]
+
+        if locked_blocks:
+            locked_lines = []
+            for b in locked_blocks[:12]:
+                l_meta = " / ".join(
+                    p for p in (
+                        f"锁定人:{b.get('locked_by')}" if b.get("locked_by") else "",
+                        f"原因:{b.get('lock_reason')}" if b.get("lock_reason") else "",
+                    )
+                    if p
+                )
+                locked_lines.append(
+                    f"- 🔒LOCKED id={b.get('id')} | seq={b.get('seq')} | title={b.get('title')}"
+                    + (f" ({l_meta})" if l_meta else "")
+                    + f"\n  定稿内容摘要: {_trim_on_sentence(_strip_html(b.get('html_content') or ''), 240)}"
+                )
+            sections.append(
+                f"【本章已人工锁定定稿段（共 {len(locked_blocks)} 段，严禁覆写！新建或重写未锁定段落须与锁定段口径保持严格一致）】\n"
+                + "\n".join(locked_lines)
+            )
+        if unlocked_blocks:
             blk_lines = []
-            for b in existing_blocks[:12]:
-                lock_tag = "🔒LOCKED(严禁覆盖,仅可提修改建议)" if b.get("locked") else "UNLOCKED"
+            for b in unlocked_blocks[:12]:
                 blk_lines.append(
                     f"- id={b.get('id')} | seq={b.get('seq')} | title={b.get('title')} | "
-                    f"stage={b.get('stage')} | {lock_tag}\n"
+                    f"stage={b.get('stage')} | UNLOCKED\n"
                     f"  摘要: {_trim_on_sentence(_strip_html(b.get('html_content') or ''), 180)}"
                 )
-            sections.append("【本章现有内容块】\n" + "\n".join(blk_lines))
+            sections.append("【本章现有未锁定内容块（可更新重写）】\n" + "\n".join(blk_lines))
 
         # Cross-chapter upstream wave handoff (Wave 1 -> Wave 2; Wave 1+2 -> Wave 3)
         effective_upstream = upstream_digest
@@ -3318,6 +3475,8 @@ class AIEngine:
             "confirmed_slots": confirmed_slots,
             "missing_slots": missing_slots,
             "existing_blocks": existing_blocks,
+            "locked_blocks": locked_blocks,
+            "unlocked_blocks": unlocked_blocks,
             "current_refs": current_refs,
             "ref_lookup": ref_lookup,
             "subsection_groups": subsection_groups,
@@ -3799,15 +3958,23 @@ class AIEngine:
                 f"- [{f.get('rule_id')}] block={f.get('block_id')} | {f.get('title')}: {f.get('detail')} (命中文本: {f.get('matched_text') or ''})"
                 for f in open_findings[:15]
             )
-            # Targeted block selection so heavyweight detailed chapters (>12K chars) NEVER truncate healthy blocks
+            # Targeted block selection: NEVER select locked=1 blocks into heal rewrites (V7 hard protection!)
             flagged_ids = {str(f.get("block_id") or "") for f in open_findings if f.get("block_id")}
-            blocks_for_heal = [b for b in latest_blocks if str(b.get("id") or "") in flagged_ids]
+            unlocked_latest = [b for b in latest_blocks if not b.get("locked")]
+            if not unlocked_latest:
+                # All blocks in this chapter are human-locked: never rewrite locked blocks during self-heal
+                break
+            blocks_for_heal = [b for b in unlocked_latest if str(b.get("id") or "") in flagged_ids]
             if not blocks_for_heal:
-                # Chapter-level finding (e.g., V6 missing mandatory clause): pick first unlocked ready block
-                unlocked_ready = [b for b in latest_blocks if not b.get("locked") and b.get("stage") == "ready"]
-                blocks_for_heal = (unlocked_ready[:2] or latest_blocks[:2])
-            elif len(blocks_for_heal) < len(latest_blocks) and len(json.dumps(latest_blocks, ensure_ascii=False)) <= 12000:
-                blocks_for_heal = latest_blocks
+                # Chapter-level finding (e.g., V6 missing mandatory clause) or only locked blocks flagged
+                has_chapter_level = any(not f.get("block_id") for f in open_findings)
+                if not has_chapter_level and flagged_ids:
+                    # Only locked blocks had findings — honor V7 hard lock and stop self-heal
+                    break
+                unlocked_ready = [b for b in unlocked_latest if b.get("stage") == "ready"]
+                blocks_for_heal = (unlocked_ready[:2] or unlocked_latest[:2])
+            elif len(blocks_for_heal) < len(unlocked_latest) and len(json.dumps(unlocked_latest, ensure_ascii=False)) <= 12000:
+                blocks_for_heal = unlocked_latest
 
             current_blocks_json = json.dumps(
                 [
@@ -3881,12 +4048,19 @@ class AIEngine:
             "open": len(open_findings),
             "pass": lint_pass,
         }
+        preserved_locked_blocks = [str(b["id"]) for b in (ctx.get("locked_blocks") or []) if b.get("id")]
         self._safe_log_decision(
             project_id,
             "ai_write_chapter",
             "chapter",
             chapter_id,
-            {"mode": mode, "model": used_model, "heal_rounds": heal_rounds, "lint_pass": lint_pass},
+            {
+                "mode": mode,
+                "model": used_model,
+                "heal_rounds": heal_rounds,
+                "lint_pass": lint_pass,
+                "locked_preserved_count": len(preserved_locked_blocks),
+            },
             actor="ai",
         )
         return {
@@ -3897,6 +4071,8 @@ class AIEngine:
             "lint_summary": lint_summary,
             "blocks": latest_blocks,
             "suggestions_created": total_suggestions,
+            "preserved_locked_blocks": preserved_locked_blocks,
+            "locked_preserved_count": len(preserved_locked_blocks),
             "llm_error": llm_error,
         }
 
@@ -4069,6 +4245,7 @@ class AIEngine:
                                 ch_item["model"] = res_model
                                 ch_item["heal_rounds"] = int(res.get("heal_rounds", 0))
                                 ch_item["lint_pass"] = bool((res.get("lint_summary") or {}).get("pass", True))
+                                ch_item["locked_preserved_count"] = int(res.get("locked_preserved_count", 0))
                                 if fell_back_unexpectedly:
                                     ch_item["status"] = "failed"
                                     ch_item["error"] = str(res_err or "LLM 调用降级为确定性兜底占位，未生成完整正文")[:200]
@@ -4077,10 +4254,11 @@ class AIEngine:
                                     )
                                 else:
                                     ch_item["status"] = "done"
+                                    lock_note = f", 🔒保护={ch_item['locked_preserved_count']}" if ch_item["locked_preserved_count"] else ""
                                     job_state["logs"].append(
                                         f"[{_now_iso()}] Wave {wave_num} 完成 {cid} "
                                         f"(model={ch_item['model']}, heal={ch_item['heal_rounds']}, "
-                                        f"lint={'PASS' if ch_item['lint_pass'] else 'WARN'}, {elapsed_c}s)"
+                                        f"lint={'PASS' if ch_item['lint_pass'] else 'WARN'}{lock_note}, {elapsed_c}s)"
                                     )
                                 _persist_locked()
                             return not fell_back_unexpectedly

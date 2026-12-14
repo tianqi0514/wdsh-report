@@ -148,17 +148,17 @@
 
       <!-- TAB 2: PROJECT FILES TREE + REAL UPLOAD DROPZONE -->
       <div class="left-pane" id="lpane-files">
-        <div class="upload-dropzone" id="file-dropzone" onclick="triggerProjectFileUpload()">
+        <div class="upload-dropzone" id="file-dropzone" onclick="openUploadScopeModal()">
           <div class="dropzone-icon">📎</div>
-          <div class="dropzone-title">拖拽或点击上传提资文件（支持多选批量）</div>
-          <div class="dropzone-sub">支持一次上传多份 PDF / DOCX / XLSX / MD / TXT，自动归类至 4 大目录并合并差异裁决</div>
+          <div class="dropzone-title">拖拽或点击上传提资文件（支持作用域）</div>
+          <div class="dropzone-sub">支持单/多文件批量上传，可指定「🌐 全文」或「🎯 定向章节/子节」防串数</div>
         </div>
         <input type="file" id="project-file-input" multiple accept=".pdf,.docx,.xlsx,.md,.txt" style="display:none;" onchange="handleProjectFilesSelected(this)" />
         <div id="file-tree-root"></div>
       </div>
 
       <div class="rail-footer">
-        <button class="btn btn-sm btn-terra" style="flex:1;justify-content:center;" onclick="triggerProjectFileUpload()">＋ 上传提资</button>
+        <button class="btn btn-sm btn-terra" style="flex:1;justify-content:center;" onclick="openUploadScopeModal()">＋ 上传提资</button>
         <button class="btn btn-sm" id="btn-rail-diffs" onclick="openNextPendingDiff()">裁决差异</button>
       </div>
     </aside>
@@ -340,7 +340,7 @@
       <div class="rtabs">
         <div class="rtab-group">
           <button class="rtab active" id="rtab-btn-assistant" onclick="switchRightTab('assistant')">AI 副驾</button>
-          <button class="rtab" id="rtab-btn-inspector" onclick="switchRightTab('inspector')">依据原文</button>
+          <button class="rtab" id="rtab-btn-inspector" onclick="switchRightTab('inspector')">全链路溯源</button>
           <button class="rtab" id="rtab-btn-audit" onclick="switchRightTab('audit')">统一审校台 <span class="badge-dot sm" id="audit-badge" style="display:none;">0</span></button>
           <button class="rtab" id="rtab-btn-blind" onclick="switchRightTab('blind')">双核复核</button>
         </div>
@@ -370,23 +370,44 @@
         </div>
       </div>
 
-      <!-- RIGHT TAB 2: REFERENCE / SLOT INSPECTOR -->
+      <!-- RIGHT TAB 2: 4-TYPE FULL-CHAIN PROVENANCE INSPECTOR -->
       <div id="rpane-inspector" class="rpane">
         <div class="pad-pane">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
             <button class="btn btn-sm" onclick="switchRightTab('assistant')">← 返回 AI 副驾</button>
-            <span class="pill neutral" id="insp-source-type">依据查验</span>
+            <span class="pill neutral" id="insp-source-type">全链路溯源</span>
           </div>
+
+          <!-- 4-TYPE PROVENANCE SEGMENTED SWITCHER -->
+          <div class="prov-type-strip" id="prov-type-strip" role="tablist">
+            <button class="prov-type-btn" id="ptype-fact" onclick="switchProvenanceTab('fact')" title="数字溯源：客户原件、页码摘录、多轮历史变更">
+              <span>📄 数字</span><span class="prov-cnt" id="pcnt-fact">0</span>
+            </button>
+            <button class="prov-type-btn" id="ptype-formula" onclick="switchProvenanceTab('formula')" title="公式溯源：中文公式、实时代入值、上游可点击溯源链">
+              <span>🧮 公式</span><span class="prov-cnt" id="pcnt-formula">0</span>
+            </button>
+            <button class="prov-type-btn" id="ptype-constraint" onclick="switchProvenanceTab('constraint')" title="约束溯源：标准条款图谱、附表公式与受影响段落透镜">
+              <span>📏 约束</span><span class="prov-cnt" id="pcnt-constraint">0</span>
+            </button>
+            <button class="prov-type-btn" id="ptype-other" onclick="switchProvenanceTab('other')" title="其他溯源：跨专业签认台账、逐段锁定清单与审计日志">
+              <span>📝 其他</span><span class="prov-cnt" id="pcnt-other">0</span>
+            </button>
+          </div>
+
+          <div id="prov-breadcrumb" class="prov-breadcrumb" style="display:none;"></div>
+          <div id="prov-selector-bar" class="prov-selector-bar" style="display:none;"></div>
+
           <div class="info-card" id="insp-card">
             <h4>
-              <span id="insp-title">点击参数芯片或规范/政策徽章</span>
+              <span id="insp-title">全链路溯源依据（4 类覆盖）</span>
               <span class="pill neutral" id="insp-badge">就绪</span>
             </h4>
             <div id="insp-superseded-warn" class="superseded-banner" style="display:none;"></div>
             <div id="insp-precedence-alerts"></div>
-            <div class="quote-box" id="insp-quote">• 点击正文蓝色参数芯片 → 就地微编辑并 0.1s 联动全篇&#10;• 点击规范或政策徽章 → 在此查看标准条款图谱（目录路径、强制等级、原文、条文说明、附表、公式与优先口径）</div>
+            <div id="insp-prov-body"></div>
+            <div class="quote-box" id="insp-quote">点击正文任意芯片或上方 4 类快捷入口，可逐级向上追溯完整证据链：&#10;• 📄 数字溯源：客户原件来源、页码摘录、多轮变更记录与原地修改&#10;• 🧮 公式溯源：计算公式、实时代入值、上游可点击输入项与编制规范&#10;• 📏 约束溯源：标准条款图谱（附表/公式/说明）与依据透镜高亮&#10;• 📝 其他溯源：跨专业接口签认台账与逐段锁定审计日志</div>
             <div id="insp-clauses-list"></div>
-            <div class="insp-meta" id="insp-meta">来源：项目单一真相源 / 三源依据库</div>
+            <div class="insp-meta" id="insp-meta">底座：单一真相源 + calc.py + STANDARD_JSONL_RUNTIME_V1 + 锁定审计台账</div>
             <div id="insp-actions" class="insp-actions"></div>
           </div>
         </div>

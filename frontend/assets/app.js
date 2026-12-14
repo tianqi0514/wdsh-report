@@ -49,6 +49,13 @@
     refGraphSelectedCode: null,
     inspectReqToken: 0,
     exportSettings: null,
+    provenance: null,
+    provActiveCat: null,     // fact | formula | constraint | other
+    provHistoryStack: [],
+    stdLensBlocks: null,     // Set<block_id> when highlighting affected_blocks from 📏 约束
+    scopeOptions: null,
+    uploadDraft: null,
+    isBatchLocking: false,
 
     lint: { findings: [], summary: { total: 0, open: 0, fixed: 0, pass: true }, elapsed_ms: 0 },
     rubrics: [],
@@ -329,6 +336,12 @@
     STATE.refGraphChapterId = null;
     STATE.refGraphSelectedCode = null;
     STATE.exportSettings = null;
+    STATE.provenance = null;
+    STATE.provActiveCat = null;
+    STATE.provHistoryStack = [];
+    STATE.stdLensBlocks = null;
+    STATE.scopeOptions = null;
+    STATE.uploadDraft = null;
     STATE.importedComments = loadCachedComments(projectId);
 
     const pname = STATE.project ? STATE.project.name : projectId;
@@ -360,6 +373,8 @@
       apiFetch(projApi('charts')),
       apiFetch(projApi('refs/precedence')),
       apiFetch(projApi('settings/export')),
+      apiFetch(projApi('provenance')),
+      apiFetch(projApi('scope-options')),
     ]);
 
     const val = (i) => (tasks[i].status === 'fulfilled' ? tasks[i].value : null);
@@ -415,6 +430,12 @@
 
     const expSetData = val(14);
     STATE.exportSettings = (expSetData && (expSetData.settings || expSetData)) || null;
+
+    const provData = val(15);
+    STATE.provenance = provData || null;
+
+    const scopeData = val(16);
+    STATE.scopeOptions = scopeData || null;
 
     // Choose initial chapter (prefer ch05 for Liangma-J demo, else first chapter)
     const defaultCh = STATE.chapters.find((c) => c.id === 'ch05' && STATE.project && STATE.project.is_demo)
@@ -555,6 +576,7 @@
     renderMetamorphicResult();
     renderQualityMetrics();
     renderBlindReview();
+    updateProvenanceCounts();
     syncDraftModeUi();
     updateContextPill();
   }
@@ -988,6 +1010,7 @@
                     ? `🟠 ${fl.pending_diffs_count} 处待裁决`
                     : (isSup ? '已替代' : (fl.status === 'missing' ? '缺失' : '最新'));
                   const statusColor = hasDiff ? 'var(--tone-terra-deep);font-weight:700;' : 'var(--ink-3);';
+                  const scopeInfo = formatFileScopeBadge(fl);
                   return `
                     <div class="file-node ${hasDiff ? 'has-diff' : ''} ${isSup ? 'superseded' : ''}" onclick="openFileDiffModal('${escAttr(fl.id)}')">
                       <div class="file-node-top">
@@ -998,6 +1021,7 @@
                         <span style="color:${statusColor}">${statusLabel}${fl.page_count ? ` · ${fl.page_count}页` : ''}</span>
                         <span>${fl.diffs_count ? `核对(${fl.diffs_count}) →` : '查看 →'}</span>
                       </div>
+                      ${scopeInfo ? `<div style="margin-top:4px;"><span class="scope-pill-tag ${scopeInfo.targeted ? 'targeted' : ''}" title="${escAttr(scopeInfo.title)}">${escHtml(scopeInfo.text)}</span></div>` : ''}
                     </div>`;
                 }).join('') : `<div style="font-size:11px;color:var(--ink-3);padding:4px 8px;">暂无文件</div>`}
               </div>
@@ -1012,14 +1036,36 @@
     renderLeftRail();
   }
 
-  /* ==================== REAL FILE UPLOAD & DIFF RESOLUTION MODAL ==================== */
+  /* ==================== REAL FILE UPLOAD (TARGET SCOPE) & DIFF RESOLUTION MODAL ==================== */
+
+  function parseTargetScopeObj(raw) {
+    if (!raw) return null;
+    if (typeof raw === 'string') {
+      try { return JSON.parse(raw); } catch (_) { return null; }
+    }
+    return typeof raw === 'object' ? raw : null;
+  }
+
+  function formatFileScopeBadge(fileObj) {
+    if (!fileObj) return null;
+    const sc = parseTargetScopeObj(fileObj.target_scope || fileObj.target_scope_json);
+    if (!sc || sc.mode !== 'scoped') {
+      return { text: '🌐 全文', targeted: false, title: '全文通用输入（扫描项目全部槽位）' };
+    }
+    const chs = Array.isArray(sc.chapters) ? sc.chapters : [];
+    const subs = Array.isArray(sc.subsections) ? sc.subsections : [];
+    if (!chs.length && !subs.length) {
+      return { text: '🌐 全文', targeted: false, title: '全文通用输入' };
+    }
+    const label = chs.length
+      ? `🎯 ${chs.slice(0, 3).join(', ')}${chs.length > 3 ? ` 等${chs.length}章` : ''}`
+      : `🎯 ${subs.slice(0, 2).join(', ')}${subs.length > 2 ? ` 等${subs.length}处` : ''}`;
+    const title = `定向作用域：${chs.join('、')}${subs.length ? `（子节：${subs.join('、')}）` : ''}`;
+    return { text: label, targeted: true, title };
+  }
 
   function triggerProjectFileUpload() {
-    const inp = $('project-file-input');
-    if (inp) {
-      inp.value = '';
-      inp.click();
-    }
+    openUploadScopeModal();
   }
 
   function bindDropzone() {
@@ -1041,16 +1087,290 @@
     });
     dz.addEventListener('drop', (e) => {
       const files = e.dataTransfer && e.dataTransfer.files;
-      if (files && files.length) uploadProjectFiles(Array.from(files));
+      if (files && files.length) openUploadScopeModal(Array.from(files));
     });
   }
 
   function handleProjectFilesSelected(input) {
     const files = input && input.files ? Array.from(input.files) : [];
-    if (files.length) uploadProjectFiles(files);
+    if (files.length) openUploadScopeModal(files);
   }
 
-  async function uploadProjectFiles(fileList) {
+  async function fetchScopeOptions() {
+    if (!STATE.projectId) return null;
+    try {
+      const res = await apiFetch(projApi('scope-options'));
+      if (res && Array.isArray(res.chapters)) {
+        STATE.scopeOptions = res;
+      }
+      return STATE.scopeOptions;
+    } catch (_) {
+      return STATE.scopeOptions;
+    }
+  }
+
+  function getNormalizedScopeOptions() {
+    if (STATE.scopeOptions && Array.isArray(STATE.scopeOptions.chapters) && STATE.scopeOptions.chapters.length) {
+      return STATE.scopeOptions;
+    }
+    // Fallback synthesized from loaded chapters if endpoint unavailable
+    return {
+      pack_id: (STATE.project && STATE.project.pack_id) || 'edu-school',
+      total_slots: STATE.slots.length,
+      chapters: STATE.chapters.map((c) => ({
+        chapter_id: c.id,
+        seq: c.num,
+        title: c.title,
+        subsections: [],
+        slot_keys: [],
+        slot_count: 0,
+      })),
+    };
+  }
+
+  async function openUploadScopeModal(initialFiles = []) {
+    if (!STATE.projectId) {
+      toast('请先选择或创建项目');
+      return;
+    }
+    const staged = Array.from(initialFiles || []).filter(Boolean);
+    STATE.uploadDraft = {
+      files: staged,
+      folderCat: 'auto',
+      mode: 'all', // 'all' | 'scoped'
+      chapters: new Set(),
+      subsections: new Set(),
+    };
+    $('modal-title').textContent = '📎 上传提资文件与输入作用域';
+    $('modal-body').innerHTML = `<div class="loading-card"><span class="spinner"></span> 正在加载章节作用域与槽位绑定...</div>`;
+    $('modal-foot').innerHTML = `<button class="btn" onclick="closeModal()">取消</button>`;
+    openModal();
+
+    if (!STATE.scopeOptions || !Array.isArray(STATE.scopeOptions.chapters) || !STATE.scopeOptions.chapters.length) {
+      await fetchScopeOptions();
+    }
+    renderUploadScopeModal();
+  }
+
+  function computeSelectedScopeStats() {
+    const draft = STATE.uploadDraft;
+    const opts = getNormalizedScopeOptions();
+    if (!draft) return { chCount: 0, subCount: 0, slotCount: opts.total_slots || 0, totalSlots: opts.total_slots || 0 };
+    const slotSet = new Set();
+    (opts.chapters || []).forEach((ch) => {
+      if (draft.chapters.has(ch.chapter_id)) {
+        (ch.slot_keys || []).forEach((k) => slotSet.add(k));
+      }
+    });
+    return {
+      chCount: draft.chapters.size,
+      subCount: draft.subsections.size,
+      slotCount: slotSet.size,
+      totalSlots: opts.total_slots || STATE.slots.length || 0,
+    };
+  }
+
+  function renderUploadScopeModal() {
+    const draft = STATE.uploadDraft;
+    if (!draft) return;
+    const opts = getNormalizedScopeOptions();
+    const chapters = opts.chapters || [];
+    const stats = computeSelectedScopeStats();
+
+    const filesHtml = draft.files.length ? `
+      <div class="upload-file-list">
+        ${draft.files.map((f, idx) => `
+          <span class="upload-file-chip">
+            <span>📄 ${escHtml(f.name)}</span>
+            <span style="font-size:10px;color:var(--ink-3);font-weight:500;">${f.size ? `${Math.max(1, Math.round(f.size / 1024))}KB` : ''}</span>
+            <button type="button" title="移除" onclick="removeUploadDraftFile(${idx})">✕</button>
+          </span>`).join('')}
+      </div>` : '';
+
+    const treeHtml = chapters.map((ch) => {
+      const cid = ch.chapter_id;
+      const checked = draft.chapters.has(cid);
+      const subs = Array.isArray(ch.subsections) ? ch.subsections : [];
+      const seqLabel = ch.seq ? `第${ch.seq}章 ` : '';
+      return `
+        <div class="scope-ch">
+          <label class="scope-ch-head">
+            <span class="scope-ch-head-left">
+              <input type="checkbox" ${checked ? 'checked' : ''} onchange="toggleScopeChapter('${escAttr(cid)}')" />
+              <span>${escHtml(seqLabel + (ch.title || cid))}</span>
+            </span>
+            <span class="pill ${checked ? 'warn' : 'neutral'}" style="font-size:10px;">${escHtml(ch.slot_count ?? (ch.slot_keys ? ch.slot_keys.length : 0))} 个槽位</span>
+          </label>
+          ${subs.length ? `
+            <div class="scope-subs">
+              ${subs.map((sub) => {
+                const sid = typeof sub === 'string' ? sub : (sub.id || sub.title);
+                const stitle = typeof sub === 'string' ? sub : (sub.title || sub.id);
+                const sChecked = draft.subsections.has(sid);
+                return `<span class="scope-sub-chip ${sChecked ? 'checked' : ''}" onclick="toggleScopeSubsection('${escJsArg(cid)}','${escJsArg(sid)}')">${sChecked ? '✓ ' : ''}${escHtml(stitle)}</span>`;
+              }).join('')}
+            </div>` : ''}
+        </div>`;
+    }).join('');
+
+    const isScopedEmpty = draft.mode === 'scoped' && stats.chCount === 0;
+    const summaryBanner = draft.mode === 'all'
+      ? `✓ 全文通用输入：将扫描项目全部 ${stats.totalSlots} 个槽位（适合立项批复、总方案与投资估算）`
+      : (stats.chCount > 0
+        ? `🎯 已选 ${stats.chCount} 章${stats.subCount ? `（${stats.subCount} 处子章节）` : ''} · 定向抽取 ${stats.slotCount} 个相关槽位（杜绝跨章串数）`
+        : '⚠ 请至少勾选 1 个章节或子章节，或切换为「🌐 全文（ALL）」');
+
+    $('modal-title').textContent = '📎 上传提资文件与输入作用域';
+    $('modal-body').innerHTML = `
+      <div class="prov-section" style="margin-bottom:11px;">
+        <div class="prov-label">
+          <span>1. 选择提资文件（支持单文件 / 多文件批量）与归档目录</span>
+          <span class="pill neutral">已选 ${draft.files.length} 份</span>
+        </div>
+        <div class="upload-modal-drop" id="upload-modal-drop" onclick="triggerUploadModalFilePicker()">
+          <div><strong>📎 点击选择或拖拽提资文件至此</strong></div>
+          <div style="font-size:11px;color:var(--ink-3);margin-top:2px;">支持 PDF / DOCX / XLSX / MD / TXT，多选时将一次批量提交并自动归类</div>
+        </div>
+        <input type="file" id="upload-scope-file-input" multiple accept=".pdf,.docx,.xlsx,.md,.txt" style="display:none;" onchange="handleUploadModalFilesAdded(this)" />
+        ${filesHtml}
+        <div style="display:flex;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap;">
+          <label for="upload-scope-folder" style="font-size:11.5px;font-weight:600;color:var(--ink-2);">归档目录：</label>
+          <select id="upload-scope-folder" class="wselect" style="flex:1;min-width:190px;" onchange="setUploadDraftFolder(this.value)">
+            <option value="auto" ${draft.folderCat === 'auto' ? 'selected' : ''}>✨ 智能自动归类（4 大目录）</option>
+            <option value="立项与规划批复" ${draft.folderCat === '立项与规划批复' ? 'selected' : ''}>立项与规划批复</option>
+            <option value="方案设计提资" ${draft.folderCat === '方案设计提资' ? 'selected' : ''}>方案设计提资</option>
+            <option value="地勘与专项评估" ${draft.folderCat === '地勘与专项评估' ? 'selected' : ''}>地勘与专项评估</option>
+            <option value="专家评审纪要" ${draft.folderCat === '专家评审纪要' ? 'selected' : ''}>专家评审纪要</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="prov-label" style="margin-bottom:6px;">2. 输入作用域（target_scope · 决定抽取扫描范围，防跨章串数）</div>
+      <div class="scope-mode-bar">
+        <button type="button" class="scope-mode-btn ${draft.mode === 'all' ? 'active' : ''}" id="scope-mode-all" onclick="setUploadScopeMode('all')">
+          <div style="font-size:12.5px;font-weight:700;">🌐 全文（ALL · 默认）</div>
+          <div class="sm-sub">扫描项目全部槽位，适合立项批复、总方案与投资估算</div>
+        </button>
+        <button type="button" class="scope-mode-btn ${draft.mode === 'scoped' ? 'active' : ''}" id="scope-mode-scoped" onclick="setUploadScopeMode('scoped')">
+          <div style="font-size:12.5px;font-weight:700;">🎯 定向章节 / 子章节</div>
+          <div class="sm-sub">精准勾选目标章节与子节，仅抽取相关槽位防误串</div>
+        </button>
+      </div>
+
+      ${draft.mode === 'scoped' ? `<div class="scope-tree" id="upload-scope-tree">${treeHtml}</div>` : ''}
+
+      <div class="prov-check ${isScopedEmpty ? 'warn' : 'ok'}" id="upload-scope-summary" style="margin-top:10px;margin-bottom:0;">
+        ${escHtml(summaryBanner)}
+      </div>`;
+
+    $('modal-foot').innerHTML = `
+      <button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn btn-terra" id="btn-confirm-scoped-upload" onclick="confirmUploadWithScope()" ${isScopedEmpty ? 'disabled' : ''}>
+        ✓ 上传并按作用域解析抽取${draft.files.length > 1 ? ` (${draft.files.length} 份)` : ''}
+      </button>`;
+
+    // Bind drag-drop inside modal dropbox
+    const md = $('upload-modal-drop');
+    if (md) {
+      ['dragenter', 'dragover'].forEach((ev) => md.addEventListener(ev, (e) => { e.preventDefault(); e.stopPropagation(); md.classList.add('dragover'); }));
+      ['dragleave', 'drop'].forEach((ev) => md.addEventListener(ev, (e) => { e.preventDefault(); e.stopPropagation(); md.classList.remove('dragover'); }));
+      md.addEventListener('drop', (e) => {
+        const fs = e.dataTransfer && e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
+        if (fs.length && STATE.uploadDraft) {
+          STATE.uploadDraft.files.push(...fs);
+          renderUploadScopeModal();
+        }
+      });
+    }
+  }
+
+  function triggerUploadModalFilePicker() {
+    const inp = $('upload-scope-file-input');
+    if (inp) { inp.value = ''; inp.click(); }
+  }
+
+  function handleUploadModalFilesAdded(input) {
+    const fs = input && input.files ? Array.from(input.files) : [];
+    if (fs.length && STATE.uploadDraft) {
+      STATE.uploadDraft.files.push(...fs);
+      renderUploadScopeModal();
+    }
+  }
+
+  function removeUploadDraftFile(idx) {
+    if (!STATE.uploadDraft) return;
+    STATE.uploadDraft.files.splice(idx, 1);
+    renderUploadScopeModal();
+  }
+
+  function setUploadDraftFolder(cat) {
+    if (!STATE.uploadDraft) return;
+    STATE.uploadDraft.folderCat = cat || 'auto';
+  }
+
+  function setUploadScopeMode(mode) {
+    if (!STATE.uploadDraft) return;
+    STATE.uploadDraft.mode = mode === 'scoped' ? 'scoped' : 'all';
+    renderUploadScopeModal();
+  }
+
+  function toggleScopeChapter(chapterId) {
+    const draft = STATE.uploadDraft;
+    if (!draft) return;
+    const opts = getNormalizedScopeOptions();
+    const ch = (opts.chapters || []).find((c) => c.chapter_id === chapterId);
+    const subs = (ch && Array.isArray(ch.subsections)) ? ch.subsections.map((s) => (typeof s === 'string' ? s : (s.id || s.title))) : [];
+    if (draft.chapters.has(chapterId)) {
+      draft.chapters.delete(chapterId);
+      subs.forEach((sid) => draft.subsections.delete(sid));
+    } else {
+      draft.chapters.add(chapterId);
+      subs.forEach((sid) => draft.subsections.add(sid));
+    }
+    renderUploadScopeModal();
+  }
+
+  function toggleScopeSubsection(chapterId, subId) {
+    const draft = STATE.uploadDraft;
+    if (!draft) return;
+    if (draft.subsections.has(subId)) {
+      draft.subsections.delete(subId);
+      const opts = getNormalizedScopeOptions();
+      const ch = (opts.chapters || []).find((c) => c.chapter_id === chapterId);
+      const subs = (ch && Array.isArray(ch.subsections)) ? ch.subsections.map((s) => (typeof s === 'string' ? s : (s.id || s.title))) : [];
+      if (!subs.some((sid) => draft.subsections.has(sid))) {
+        draft.chapters.delete(chapterId);
+      }
+    } else {
+      draft.subsections.add(subId);
+      draft.chapters.add(chapterId);
+    }
+    renderUploadScopeModal();
+  }
+
+  async function confirmUploadWithScope() {
+    const draft = STATE.uploadDraft;
+    if (!draft) return;
+    if (!draft.files.length) {
+      toast('请先选择至少 1 份提资文件');
+      $('upload-scope-file-input')?.click();
+      return;
+    }
+    if (draft.mode === 'scoped' && draft.chapters.size === 0) {
+      toast('请至少勾选 1 个章节或子章节，或切换为「🌐 全文」');
+      return;
+    }
+    const targetScope = draft.mode === 'scoped'
+      ? { mode: 'scoped', chapters: Array.from(draft.chapters), subsections: Array.from(draft.subsections) }
+      : { mode: 'all', chapters: [], subsections: [] };
+
+    const filesToUpload = [...draft.files];
+    const folderCat = draft.folderCat || 'auto';
+    closeModal();
+    await uploadProjectFiles(filesToUpload, { targetScope, folderCat });
+  }
+
+  async function uploadProjectFiles(fileList, opts = {}) {
     if (!STATE.projectId) {
       toast('请先选择或创建项目');
       return;
@@ -1059,6 +1379,12 @@
     if (!files.length) return;
     switchLeftTab('files');
 
+    const targetScope = opts.targetScope || { mode: 'all', chapters: [], subsections: [] };
+    const scopeJson = JSON.stringify(targetScope);
+    const folderCat = opts.folderCat || 'auto';
+    const scopeTag = targetScope.mode === 'scoped' && targetScope.chapters && targetScope.chapters.length
+      ? `（定向：${targetScope.chapters.join(', ')}）` : '';
+
     // Multi-file batch upload via POST api/projects/:id/files/upload-batch
     if (files.length > 1) {
       if (STATE.isUploadingBatch) {
@@ -1066,14 +1392,14 @@
         return;
       }
       STATE.isUploadingBatch = true;
-      toast(`正在批量解析 ${files.length} 份提资文件（自动归类至 4 大目录）…`, 8000);
+      toast(`正在批量解析 ${files.length} 份提资文件${scopeTag}…`, 8000);
       const fd = new FormData();
       files.forEach((file) => fd.append('files', file));
-      fd.append('folder_cat', 'auto');
+      fd.append('folder_cat', folderCat);
+      fd.append('target_scope', scopeJson);
       try {
         const res = await apiFetch(projApi('files/upload-batch'), { method: 'POST', body: fd });
-        await refreshFilesAndDiffs();
-        // Expand all folders that received files
+        await Promise.all([refreshFilesAndDiffs(), fetchProvenance()]);
         STATE.fileGroups.forEach((g) => { STATE.folderOpen[g.folder] = true; });
         renderLeftRail();
 
@@ -1081,7 +1407,7 @@
         const totDiffs = (res && res.total_diffs !== undefined) ? res.total_diffs : ((res && Array.isArray(res.combined_diffs)) ? res.combined_diffs.length : 0);
         const confCnt = (res && res.conflict_count) || 0;
         const fillCnt = (res && res.fill_count) || 0;
-        toast(`✓ 批量解析完成：${upCnt} 份文件，抽取 ${totDiffs} 项指标（冲突 ${confCnt} · 补白 ${fillCnt}）`, 4500);
+        toast(`✓ 批量解析完成：${upCnt} 份文件${scopeTag}，抽取 ${totDiffs} 项指标（冲突 ${confCnt} · 补白 ${fillCnt}）`, 4500);
         openBatchFileDiffModal(res);
       } catch (err) {
         toast(`批量上传失败：${err.message}`, 4500);
@@ -1091,22 +1417,25 @@
       return;
     }
 
-    // Single-file upload (preserved seamless path)
+    // Single-file upload (supports target_scope seamlessly)
     const file = files[0];
     let lastUploaded = null;
-    toast(`正在上传并解析抽取：${file.name}...`, 4000);
+    toast(`正在上传并解析抽取：${file.name}${scopeTag}...`, 4000);
     const fd = new FormData();
     fd.append('file', file);
-    fd.append('folder_cat', inferFolderCat(file.name));
+    fd.append('folder_cat', folderCat === 'auto' ? inferFolderCat(file.name) : folderCat);
+    fd.append('target_scope', scopeJson);
     try {
       const res = await apiFetch(projApi('files/upload'), { method: 'POST', body: fd });
       lastUploaded = res;
       const diffCnt = (res && res.diffs) ? res.diffs.length : 0;
-      toast(`已解析《${file.name}》（${res.pages_count || 1}页），抽取 ${diffCnt} 项指标`);
+      const scopedSlotsNote = (res && res.scoped_slot_count && targetScope.mode === 'scoped')
+        ? `（定向扫描 ${res.scoped_slot_count} 个槽位）` : '';
+      toast(`已解析《${file.name}》（${res.pages_count || 1}页）${scopedSlotsNote}，抽取 ${diffCnt} 项指标`);
     } catch (err) {
       toast(`上传《${file.name}》失败：${err.message}`, 4000);
     }
-    await refreshFilesAndDiffs();
+    await Promise.all([refreshFilesAndDiffs(), fetchProvenance()]);
     if (lastUploaded && lastUploaded.file && lastUploaded.file.id) {
       openFileDiffModal(lastUploaded.file.id, lastUploaded);
     }
@@ -1286,8 +1615,10 @@
     }
 
     if (!diffs.length) {
+      const scopeInfo = formatFileScopeBadge(file);
       $('modal-body').innerHTML = `
         ${batchHeaderHtml}
+        ${scopeInfo ? `<div style="margin-bottom:10px;"><span class="scope-pill-tag ${scopeInfo.targeted ? 'targeted' : ''}" title="${escAttr(scopeInfo.title)}">生效作用域：${escHtml(scopeInfo.text)}</span></div>` : ''}
         <div class="info-card">
           <p><strong>文件信息：</strong>${escHtml(file.filename)} ${file.folder_cat ? `<span class="pill neutral" style="margin-left:5px;">${escHtml(file.folder_cat)}</span>` : ''} ${file.page_count ? `（${file.page_count} 页）` : ''}</p>
           <p style="margin-top:6px;color:var(--ink-2);">${escHtml(file.note || '本文件未产生待裁决的参数槽位差异，或已处于数值隔离状态。')}</p>
@@ -1345,8 +1676,10 @@
         </div>`;
     }).join('');
 
+    const scopeInfo = formatFileScopeBadge(file);
     $('modal-body').innerHTML = `
       ${batchHeaderHtml}
+      ${scopeInfo ? `<div style="margin-bottom:10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;"><span class="scope-pill-tag ${scopeInfo.targeted ? 'targeted' : ''}" title="${escAttr(scopeInfo.title)}">生效作用域：${escHtml(scopeInfo.text)}</span><span style="font-size:11px;color:var(--ink-3);">${scopeInfo.targeted ? '已按定向作用域过滤非关联章节槽位' : '全文扫描第 1–10 章全部槽位'}</span></div>` : ''}
       <p style="font-size:12px;color:var(--ink-2);margin-bottom:12px;">
         新上传文件抽取结果进入暂存表，<strong>绝不静默覆盖正文</strong>。请逐项选择裁决后提交，系统将 0.1s 确定性重算全篇指标，并在人工锁定段生成红绿修订建议卡：
       </p>
@@ -1401,6 +1734,7 @@
         refreshChaptersSummary(),
         refreshInterfaces(),
         fetchStandardTables(),
+        fetchProvenance(),
         loadChapter(STATE.activeChapterId, { skipViewSwitch: true }),
       ]);
       renderParamsTable();
@@ -1514,8 +1848,8 @@
                 : `⚡ 跨专业接口条件单：${escHtml(ifc.from_discipline)}(${escHtml(ifc.from_chapter)}) → 待 ${escHtml(ifc.to_discipline)}(${escHtml(ifc.to_chapter)}) 复核`}
             </div>
             ${signed
-              ? `<span class="pill ok">已签认${ifc.signed_by ? ` · ${escHtml(ifc.signed_by)}` : ''}</span>`
-              : `<button class="btn btn-sm btn-terra" onclick="signInterfaceContract('${escAttr(ifc.id)}')">✓ ${escHtml(ifc.to_discipline)}专业复核签认</button>`}
+              ? `<div style="display:flex;gap:6px;align-items:center;"><span class="pill ok">已签认${ifc.signed_by ? ` · ${escHtml(ifc.signed_by)}` : ''}</span><button class="btn btn-xs" onclick="switchProvenanceTab('other')">📝 溯源</button></div>`
+              : `<div style="display:flex;gap:6px;align-items:center;"><button class="btn btn-xs" onclick="switchProvenanceTab('other')">📝 溯源</button><button class="btn btn-sm btn-terra" onclick="signInterfaceContract('${escAttr(ifc.id)}')">✓ ${escHtml(ifc.to_discipline)}专业复核签认</button></div>`}
           </div>
           <div class="blank-desc">
             <strong>${escHtml(ifc.param_key)}</strong>：${escHtml(ifc.old_val)} → <strong>${escHtml(ifc.new_val)}</strong> · ${escHtml(ifc.impact_note || '')}
@@ -1598,13 +1932,15 @@
     }
 
     const lensRef = STATE.stdLens !== 'all' ? STATE.allRefsMap[STATE.stdLens] : null;
+    const lockedCount = STATE.blocks.filter((b) => b.locked).length;
     const blocksHtml = STATE.blocks.map((b) => {
       const stage = b.stage === 'pending' ? 'pending' : 'ready';
       const dimStage = STATE.stageFilter !== 'all' && STATE.stageFilter !== stage;
       const refIds = Array.isArray(b.ref_ids) ? b.ref_ids : [];
       const htmlStr = b.html_content || '';
       const matchLens = STATE.stdLens !== 'all' && (
-        refIds.includes(STATE.stdLens)
+        (STATE.stdLensBlocks && STATE.stdLensBlocks.has(b.id))
+        || refIds.includes(STATE.stdLens)
         || (lensRef && lensRef.code && refIds.includes(lensRef.code))
         || htmlStr.includes(STATE.stdLens)
         || (lensRef && lensRef.code && htmlStr.includes(lensRef.code))
@@ -1620,6 +1956,14 @@
 
       const rawHtml = (b.is_collapsed && b.raw_summary_html) ? b.raw_summary_html : (b.html_content || '');
       const hydrated = hydrateBlockHtml(rawHtml);
+      const lockMetaParts = [
+        b.locked_by ? `锁定人：${b.locked_by}` : '',
+        b.locked_at ? `时间：${b.locked_at}` : '',
+        b.lock_reason ? `原因：${b.lock_reason}` : '',
+      ].filter(Boolean);
+      const lockTooltip = b.locked
+        ? `🔒 人工已锁定${lockMetaParts.length ? '（' + lockMetaParts.join(' · ') + '）' : ''} — AI 重写本章将严格跳过此段，联动变更仅生成红绿建议卡`
+        : '点击锁定此段内容（防 AI 覆盖，联动变更仅出红绿建议卡）';
 
       return `
         <div class="${cls}" id="block-${escAttr(b.id)}" data-block-id="${escAttr(b.id)}" onclick="setActiveBlock('${escAttr(b.id)}')">
@@ -1630,7 +1974,7 @@
               ${b.verdict ? `<span class="pill ok">${escHtml(typeof b.verdict === 'string' ? b.verdict : (b.verdict.label || '已核验'))}</span>` : ''}
             </div>
             <div class="blk-head-right">
-              <button class="lock-badge ${b.locked ? 'locked' : ''}" onclick="event.stopPropagation();toggleBlockLock('${escAttr(b.id)}')" title="锁定后 AI 不会覆盖正文，仅生成红绿建议卡">
+              <button class="lock-badge ${b.locked ? 'locked is-locked' : ''}" onclick="event.stopPropagation();toggleBlockLock('${escAttr(b.id)}')" title="${escAttr(lockTooltip)}">
                 ${b.locked ? '🔒 人工已锁定' : '🔓 可自动更新'}
               </button>
               <button class="btn btn-xs" onclick="event.stopPropagation();toggleBlockCollapse('${escAttr(b.id)}')" title="切换精炼摘要 / 完整详表">
@@ -1660,11 +2004,13 @@
         <span>·</span>
         <span>${escHtml(ch.stage_label || `波次 ${ch.wave || 1}`)}</span>
         <span>·</span>
-        <span>极简二态：🟠待处理 / 🔵已成稿（编辑失焦自动保存并上锁 🔒）</span>
+        <span>极简二态：🟠待处理 / 🔵已成稿${lockedCount ? ` · 🔒 本章已锁定 ${lockedCount}/${STATE.blocks.length} 段` : '（每段可独立 🔒 锁定防 AI 覆盖）'}</span>
       </div>
       <div class="doc-title-row">
         <h1 class="doc-h1">第${escHtml(ch.num)}章 ${escHtml(ch.title)}</h1>
-        <div style="display:flex;gap:6px;">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="btn btn-sm" id="btn-chapter-lock-ready" onclick="batchLockChapter('lock_ready')" title="一键锁定本章所有「🔵 已成稿」段落，AI 重写本章时将严格跳过保护">🔒 锁定本章已成稿</button>
+          ${lockedCount > 0 ? `<button class="btn btn-sm" id="btn-chapter-unlock-all" onclick="batchLockChapter('unlock_all')" title="解锁本章全部段落">🔓 解锁本章 (${lockedCount})</button>` : ''}
           <button class="btn btn-sm" onclick="openAddBlockModal()">＋ 新增段落</button>
           <button class="btn btn-sm btn-slate" id="btn-editor-write-ch" onclick="triggerWriteCurrentChapter()">${STATE.draftMode === 'detailed' ? '✨ AI 深写本章' : '✨ AI 写本章'}</button>
         </div>
@@ -1730,10 +2076,11 @@
       if (blkEl && res && res.block && res.block.locked) {
         blkEl.classList.add('human-locked');
         const badge = blkEl.querySelector('.lock-badge');
-        if (badge) { badge.classList.add('locked'); badge.textContent = '🔒 人工已锁定'; }
+        if (badge) { badge.classList.add('locked', 'is-locked'); badge.textContent = '🔒 人工已锁定'; }
       }
       renderVitals();
       fetchQualityMetrics(false);
+      fetchProvenance();
       toast('已保存人工编辑并自动加 🔒 保护锁');
     } catch (err) {
       toast(`保存段落失败：${err.message}`, 3500);
@@ -1749,16 +2096,66 @@
   async function toggleBlockLock(blockId) {
     const block = STATE.blocks.find((b) => b.id === blockId);
     if (!block) return;
+    const nextLocked = !block.locked;
     try {
       const res = await apiFetch(projApi(`blocks/${encodeURIComponent(blockId)}/lock`), {
         method: 'POST',
-        body: { locked: !block.locked },
+        body: {
+          locked: nextLocked,
+          reason: nextLocked ? '正文逐段人工锁定（防 AI 覆盖）' : '手动解锁允许协同更新',
+        },
       });
       if (res && res.block) replaceLocalBlock(res.block);
       renderEditor();
-      toast(res.block.locked ? '已锁定段落 🔒（AI 联动仅生成红绿建议卡）' : '已解锁段落 🔓');
+      fetchProvenance().then(() => {
+        if (STATE.rightTab === 'inspector' && STATE.provActiveCat === 'other') {
+          renderOtherProvenance();
+        }
+      });
+      toast(res && res.block && res.block.locked
+        ? '🔒 已锁定段落（AI 重写将跳过本段，联动仅生成红绿建议卡）'
+        : '🔓 已解锁段落，允许 AI 协同更新');
     } catch (err) {
       toast(`切换锁状态失败：${err.message}`, 3500);
+    }
+  }
+
+  async function batchLockChapter(action) {
+    if (!STATE.projectId || !STATE.activeChapterId || STATE.isBatchLocking) return;
+    STATE.isBatchLocking = true;
+    const btn = action === 'unlock_all' ? $('btn-chapter-unlock-all') : $('btn-chapter-lock-ready');
+    if (btn) btn.disabled = true;
+    const reasonMap = {
+      lock_ready: '一键锁定本章已成稿段落',
+      lock_all: '一键锁定本章全部段落',
+      unlock_all: '一键解锁本章全部段落',
+    };
+    try {
+      const res = await apiFetch(projApi(`chapters/${encodeURIComponent(STATE.activeChapterId)}/lock-batch`), {
+        method: 'POST',
+        body: { action, reason: reasonMap[action] || '章节批量锁定操作' },
+      });
+      if (res && Array.isArray(res.blocks)) {
+        STATE.blocks = res.blocks;
+      } else {
+        await loadChapter(STATE.activeChapterId, { skipViewSwitch: true });
+      }
+      renderEditor();
+      await fetchProvenance();
+      if (STATE.rightTab === 'inspector' && STATE.provActiveCat === 'other') {
+        renderOtherProvenance();
+      }
+      const cnt = (res && res.updated_count !== undefined) ? res.updated_count : 0;
+      if (action === 'unlock_all') {
+        toast(`🔓 已解锁本章 ${cnt} 个段落`);
+      } else {
+        toast(`🔒 已锁定保护本章 ${cnt} 个已成稿段落（AI 重写将严格跳过）`);
+      }
+    } catch (err) {
+      toast(`批量锁定失败：${err.message}`, 3500);
+    } finally {
+      STATE.isBatchLocking = false;
+      if (btn) btn.disabled = false;
     }
   }
 
@@ -1940,9 +2337,16 @@
         loadChapter(STATE.activeChapterId, { skipViewSwitch: true }),
         runLintScan({ silent: true }),
         fetchQualityMetrics(false),
+        fetchProvenance(),
       ]);
       const sugCnt = res.suggestions_created || 0;
-      toast(`AI 写章完成（${modeLabel} · 模型：${res.model || getFastModelName()}，自愈 ${res.heal_rounds || 0} 轮${sugCnt ? `，为锁定段生成 ${sugCnt} 条建议卡` : ''}）`, 3800);
+      const preservedCnt = res.locked_preserved_count
+        ?? (Array.isArray(res.preserved_locked_blocks) ? res.preserved_locked_blocks.length : 0);
+      if (preservedCnt > 0) {
+        toast(`已保护 ${preservedCnt} 个人工锁定段（仅重写未锁定段）· ${modeLabel}${sugCnt ? `，生成 ${sugCnt} 条建议卡` : ''}`, 4600);
+      } else {
+        toast(`AI 写章完成（${modeLabel} · 模型：${res.model || getFastModelName()}，自愈 ${res.heal_rounds || 0} 轮${sugCnt ? `，为锁定段生成 ${sugCnt} 条建议卡` : ''}）`, 3800);
+      }
     } catch (err) {
       toast(`AI 写章失败：${err.message}`, 4000);
     } finally {
@@ -1972,14 +2376,14 @@
     if (isDerived) {
       $('pop-controls').innerHTML = `
         <strong style="font-size:14px;">${escHtml(formatValWithUnit(slot.value, dispUnit))}</strong>
-        <button class="btn btn-sm btn-slate" onclick="closePopover();toggleFactStrip(true)">调整源头参数</button>
-        <button class="btn btn-sm" onclick="closePopover();inspectSlot('${escAttr(slotKey)}')">详情</button>`;
+        <button class="btn btn-sm btn-dark" onclick="closePopover();inspectDerived('${escAttr(slotKey)}')">🧮 公式溯源链</button>
+        <button class="btn btn-sm btn-slate" onclick="closePopover();toggleFactStrip(true)">调源头参数</button>`;
     } else {
       $('pop-controls').innerHTML = `
         <input type="text" id="pop-input" class="blank-input" style="width:110px;" value="${escAttr(slot.value ?? '')}" onkeydown="if(event.key==='Enter'){applyPopoverEdit('${escAttr(slotKey)}');}" />
         ${dispUnit ? `<span style="font-size:11.5px;color:var(--ink-3);">${escHtml(dispUnit)}</span>` : ''}
         <button class="btn btn-sm btn-dark" onclick="applyPopoverEdit('${escAttr(slotKey)}')">更新联动</button>
-        <button class="btn btn-sm" onclick="closePopover();inspectSlot('${escAttr(slotKey)}')">详情</button>`;
+        <button class="btn btn-sm" onclick="closePopover();inspectFactProvenance('${escAttr(slotKey)}')">📄 溯源</button>`;
     }
 
     const rect = ev.target.getBoundingClientRect();
@@ -2030,6 +2434,7 @@
       renderFactStrip();
       renderParamsTable();
       fetchStandardTables();
+      fetchProvenance();
 
       const slot = STATE.slotMap[slotKey];
       const triggered = (res.triggered_interfaces && res.triggered_interfaces.length)
@@ -2052,8 +2457,10 @@
       if (res && res.slot) STATE.slotMap[slotKey] = res.slot;
       renderFactStrip();
       renderParamsTable();
-      if (STATE.inspectedItem && STATE.inspectedItem.type === 'slot' && STATE.inspectedItem.key === slotKey) {
-        inspectSlot(slotKey);
+      if (STATE.inspectedItem && (STATE.inspectedItem.type === 'slot' || STATE.inspectedItem.type === 'fact' || STATE.inspectedItem.type === 'formula') && STATE.inspectedItem.key === slotKey) {
+        fetchProvenance().then(() => inspectSlot(slotKey, { preserveHistory: true }));
+      } else {
+        fetchProvenance();
       }
       toast(`参数「${slot.label || slotKey}」已${!slot.locked ? '上锁 🔒' : '解锁 🔓'}`);
     } catch (err) {
@@ -2233,10 +2640,14 @@
         loadChapter(STATE.activeChapterId, { skipViewSwitch: true }),
         refreshInterfaces(),
         fetchStandardTables(),
+        fetchProvenance(),
       ]);
       renderParamsTable();
       renderFactStrip();
       renderVitals();
+      if (STATE.rightTab === 'inspector' && STATE.provActiveCat === 'formula' && STATE.inspectedItem && STATE.inspectedItem.key) {
+        renderFormulaProvenance(STATE.inspectedItem.key);
+      }
       toast(`calc.py 确定性重算完成（${res.elapsed_ms ?? 12}ms · 总投资 ${formatNum(STATE.vitals.total_investment)} 万元）`);
     } catch (err) {
       toast(`重算失败：${err.message}`, 3500);
@@ -3430,6 +3841,16 @@
     if (tab === 'audit') {
       fetchQualityMetrics(false);
     }
+    if (tab === 'inspector') {
+      if (!STATE.provenance) {
+        fetchProvenance().then(() => {
+          if (!STATE.provActiveCat) switchProvenanceTab('fact', { skipTabSwitch: true });
+        });
+      } else {
+        updateProvenanceCounts();
+        if (!STATE.provActiveCat) switchProvenanceTab('fact', { skipTabSwitch: true });
+      }
+    }
   }
 
   function updateContextPill() {
@@ -3807,7 +4228,704 @@
     }
   }
 
-  /* ----- RIGHT TAB 2: REFERENCE / CLAUSE GRAPH / SLOT INSPECTOR ----- */
+  /* ----- RIGHT TAB 2: 4-TYPE FULL-CHAIN PROVENANCE INSPECTOR ----- */
+
+  async function fetchProvenance(query = {}) {
+    if (!STATE.projectId) return null;
+    const params = new URLSearchParams();
+    if (query.category) params.set('category', query.category);
+    if (query.slot_key) params.set('slot_key', query.slot_key);
+    if (query.code) params.set('code', query.code);
+    if (query.clause) params.set('clause', query.clause);
+    if (query.block_id) params.set('block_id', query.block_id);
+    const qs = params.toString();
+    try {
+      const res = await apiFetch(projApi(`provenance${qs ? '?' + qs : ''}`));
+      if (!qs || query.category === 'all') {
+        STATE.provenance = res || null;
+      } else if (res) {
+        // Merge targeted fetch into cached provenance safely
+        STATE.provenance = { ...(STATE.provenance || {}), ...res };
+      }
+      updateProvenanceCounts();
+      return res;
+    } catch (_) {
+      return STATE.provenance;
+    }
+  }
+
+  function updateProvenanceCounts() {
+    const p = STATE.provenance;
+    const counts = (p && p.counts) || {};
+    const factCnt = counts.fact ?? (p && Array.isArray(p.facts) ? p.facts.length : STATE.slots.filter((s) => s.status !== 'derived' && !s.formula).length);
+    const formCnt = counts.formula ?? (p && Array.isArray(p.formulas) ? p.formulas.length : STATE.slots.filter((s) => s.status === 'derived' || Boolean(s.formula)).length);
+    const consCnt = counts.constraint ?? (p && Array.isArray(p.constraints) ? p.constraints.length : STATE.refs.length);
+    const otherCnt = counts.other ?? (
+      (p && p.others
+        ? ((p.others.handoffs || []).length + (p.others.locked_blocks || []).length)
+        : (STATE.interfaces.length + STATE.blocks.filter((b) => b.locked).length))
+    );
+    if ($('pcnt-fact')) $('pcnt-fact').textContent = String(factCnt);
+    if ($('pcnt-formula')) $('pcnt-formula').textContent = String(formCnt);
+    if ($('pcnt-constraint')) $('pcnt-constraint').textContent = String(consCnt);
+    if ($('pcnt-other')) $('pcnt-other').textContent = String(otherCnt);
+  }
+
+  function setProvTypeActive(cat) {
+    STATE.provActiveCat = cat;
+    ['fact', 'formula', 'constraint', 'other'].forEach((k) => {
+      $(`ptype-${k}`)?.classList.toggle('active', k === cat);
+    });
+  }
+
+  function renderProvBreadcrumb() {
+    const el = $('prov-breadcrumb');
+    if (!el) return;
+    if (!STATE.provHistoryStack.length) {
+      el.style.display = 'none';
+      el.innerHTML = '';
+      return;
+    }
+    const prev = STATE.provHistoryStack[STATE.provHistoryStack.length - 1];
+    el.style.display = 'flex';
+    el.innerHTML = `
+      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+        ${STATE.provHistoryStack.length > 1 ? `深度 ${STATE.provHistoryStack.length} · ` : ''}来自：${escHtml(prev.label || '上层溯源')}
+      </span>
+      <button class="btn btn-xs btn-slate" onclick="popProvHistory()">← 返回${escHtml(prev.shortBack || '上层')}</button>`;
+  }
+
+  function pushProvHistory(entry) {
+    if (!entry) return;
+    const top = STATE.provHistoryStack[STATE.provHistoryStack.length - 1];
+    if (top && top.kind === entry.kind && top.key === entry.key) return;
+    STATE.provHistoryStack.push(entry);
+    if (STATE.provHistoryStack.length > 8) STATE.provHistoryStack.shift();
+    renderProvBreadcrumb();
+  }
+
+  function popProvHistory() {
+    const prev = STATE.provHistoryStack.pop();
+    renderProvBreadcrumb();
+    if (!prev) return;
+    if (prev.kind === 'formula') {
+      inspectDerived(prev.key, { fromHistory: true });
+    } else if (prev.kind === 'fact') {
+      inspectFactProvenance(prev.key, { fromHistory: true });
+    } else if (prev.kind === 'constraint') {
+      inspectClauseGraph(prev.code || prev.key, prev.clause || '', { fromHistory: true });
+    } else if (prev.kind === 'other') {
+      renderOtherProvenance({ fromHistory: true });
+    }
+  }
+
+  async function switchProvenanceTab(cat, opts = {}) {
+    if (!opts.preserveHistory) {
+      STATE.provHistoryStack = [];
+      renderProvBreadcrumb();
+    }
+    setProvTypeActive(cat);
+    if (!opts.skipTabSwitch) switchRightTab('inspector');
+
+    if (!STATE.provenance || opts.forceRefresh) {
+      await fetchProvenance();
+    }
+    const prov = STATE.provenance || {};
+
+    if (cat === 'fact') {
+      const facts = Array.isArray(prov.facts) ? prov.facts : [];
+      const curKey = (STATE.inspectedItem && STATE.inspectedItem.type === 'fact' && STATE.inspectedItem.key)
+        || (facts.find((x) => Array.isArray(x.history) && x.history.length > 0)?.slot_key)
+        || (facts[0] && facts[0].slot_key)
+        || (STATE.slots.find((s) => s.status !== 'derived' && !s.formula)?.slot_key);
+      if (curKey) renderFactProvenance(curKey);
+      else renderEmptyProvenance('fact', '暂无数字溯源项');
+      return;
+    }
+
+    if (cat === 'formula') {
+      const formulas = Array.isArray(prov.formulas) ? prov.formulas : [];
+      const preferred = formulas.find((f) => ['total_investment', 'far', 'land_per_student', 'air_defense_area'].includes(f.slot_key)) || formulas[0];
+      const curKey = (STATE.inspectedItem && STATE.inspectedItem.type === 'formula' && STATE.inspectedItem.key)
+        || (preferred && preferred.slot_key)
+        || (STATE.slots.find((s) => s.status === 'derived' || Boolean(s.formula))?.slot_key);
+      if (curKey) renderFormulaProvenance(curKey);
+      else renderEmptyProvenance('formula', '暂无公式推导项');
+      return;
+    }
+
+    if (cat === 'constraint') {
+      const constraints = Array.isArray(prov.constraints) ? prov.constraints : [];
+      renderConstraintSelectorBar(null);
+      if (STATE.inspectedItem && (STATE.inspectedItem.type === 'ref' || STATE.inspectedItem.type === 'graph') && STATE.inspectedItem.code) {
+        inspectClauseGraph(STATE.inspectedItem.code, STATE.inspectedItem.clause || '', { preserveHistory: opts.preserveHistory });
+      } else if (constraints.length) {
+        const c0 = constraints[0];
+        inspectClauseGraph(c0.code, c0.clause_no || '', { preserveHistory: opts.preserveHistory });
+      } else if (STATE.refs.length) {
+        inspectRef(STATE.refs[0].id, { preserveHistory: opts.preserveHistory });
+      } else {
+        renderEmptyProvenance('constraint', '暂无标准/政策约束');
+      }
+      return;
+    }
+
+    if (cat === 'other') {
+      renderOtherProvenance({ forceRefresh: opts.forceRefresh });
+    }
+  }
+
+  function renderEmptyProvenance(cat, msg) {
+    const selBar = $('prov-selector-bar');
+    if (selBar) { selBar.style.display = 'none'; selBar.innerHTML = ''; }
+    $('insp-source-type').textContent = ({ fact: '📄 数字溯源', formula: '🧮 公式溯源', constraint: '📏 约束溯源', other: '📝 其他溯源' })[cat] || '全链路溯源';
+    $('insp-title').textContent = msg;
+    $('insp-badge').className = 'pill neutral';
+    $('insp-badge').textContent = '空';
+    $('insp-superseded-warn').style.display = 'none';
+    if ($('insp-precedence-alerts')) $('insp-precedence-alerts').innerHTML = '';
+    if ($('insp-prov-body')) $('insp-prov-body').innerHTML = `<div class="empty-hint">${escHtml(msg)}</div>`;
+    $('insp-quote').style.display = 'none';
+    $('insp-clauses-list').innerHTML = '';
+    $('insp-actions').innerHTML = '';
+  }
+
+  function renderProvSelectorBar(items, activeKey, onClickFn) {
+    const bar = $('prov-selector-bar');
+    if (!bar) return;
+    if (!items || items.length <= 1) {
+      bar.style.display = 'none';
+      bar.innerHTML = '';
+      return;
+    }
+    bar.style.display = 'flex';
+    bar.innerHTML = items.map((it) => {
+      const active = it.key === activeKey;
+      return `<button class="prov-sel-chip ${active ? 'active' : ''} ${it.warn ? 'warn' : ''}" onclick="${onClickFn}('${escJsArg(it.key)}')" title="${escAttr(it.title || it.label)}">${escHtml(it.label)}</button>`;
+    }).join('');
+  }
+
+  function renderConstraintSelectorBar(activeCode) {
+    const constraints = (STATE.provenance && Array.isArray(STATE.provenance.constraints)) ? STATE.provenance.constraints : [];
+    const bar = $('prov-selector-bar');
+    if (!bar) return;
+    if (!constraints.length) {
+      bar.style.display = 'none';
+      bar.innerHTML = '';
+      return;
+    }
+    // Deduplicate by code+clause
+    const seen = new Set();
+    const list = [];
+    constraints.forEach((c) => {
+      const k = `${c.code || ''}|${c.clause_no || ''}`;
+      if (!seen.has(k) && c.code) {
+        seen.add(k);
+        list.push(c);
+      }
+    });
+    const normActive = activeCode ? normalizeStdCode(activeCode) : '';
+    bar.style.display = 'flex';
+    bar.innerHTML = list.slice(0, 14).map((c) => {
+      const isAct = normActive && normalizeStdCode(c.code) === normActive;
+      const lbl = `${c.code}${c.clause_no ? ` §${c.clause_no}` : ''}`;
+      const affCnt = Array.isArray(c.affected_blocks) ? c.affected_blocks.length : 0;
+      return `<button class="prov-sel-chip ${isAct ? 'active' : ''}" onclick="inspectClauseGraph('${escJsArg(c.code)}','${escJsArg(c.clause_no || '')}')" title="${escAttr(c.title || lbl)}">${escHtml(lbl)}${affCnt ? ` (${affCnt})` : ''}</button>`;
+    }).join('');
+  }
+
+  function renderFactProvenance(slotKey) {
+    const prov = STATE.provenance || {};
+    const facts = Array.isArray(prov.facts) ? prov.facts : [];
+    const factItem = facts.find((f) => f.slot_key === slotKey) || null;
+    const slot = STATE.slotMap[slotKey] || factItem;
+    if (!slot) {
+      renderEmptyProvenance('fact', `未找到参数：${slotKey}`);
+      return;
+    }
+
+    setProvTypeActive('fact');
+    STATE.inspectedItem = { type: 'fact', key: slotKey, data: factItem || slot };
+
+    const selItems = (facts.length ? facts : STATE.slots.filter((s) => s.status !== 'derived' && !s.formula)).map((f) => ({
+      key: f.slot_key,
+      label: `${f.label || f.slot_key}${Array.isArray(f.history) && f.history.length ? ' · 多轮' : ''}`,
+      warn: f.value === null || f.value === undefined || f.status === 'missing',
+    }));
+    renderProvSelectorBar(selItems, slotKey, 'inspectFactProvenance');
+
+    const val = factItem ? factItem.value : slot.value;
+    const unit = factItem ? factItem.unit : slot.unit;
+    const locked = factItem ? factItem.locked : slot.locked;
+    const label = (factItem && factItem.label) || slot.label || slotKey;
+    const srcFile = (factItem && factItem.source_file) || slot.source_file || '待客户提资';
+    const srcPage = (factItem && factItem.source_page) || slot.source_page || '';
+    const srcQuote = (factItem && factItem.source_quote) || slot.source_quote || '';
+    const history = (factItem && Array.isArray(factItem.history)) ? factItem.history : [];
+    const usedChs = (factItem && Array.isArray(factItem.used_in_chapters)) ? factItem.used_in_chapters : [];
+    const isMissing = val === null || val === undefined || val === '' || (factItem && factItem.status === 'missing');
+
+    $('insp-source-type').textContent = '📄 数字溯源';
+    $('insp-title').textContent = `📄 数字溯源 · ${label}`;
+    $('insp-badge').className = `pill ${locked ? 'ok' : (isMissing ? 'warn' : 'neutral')}`;
+    $('insp-badge').textContent = locked ? '🔒 已锁定' : (isMissing ? '⚠ 待补齐' : '🔓 可编辑');
+    $('insp-superseded-warn').style.display = 'none';
+    if ($('insp-precedence-alerts')) $('insp-precedence-alerts').innerHTML = '';
+    $('insp-quote').style.display = 'none';
+    $('insp-clauses-list').innerHTML = '';
+
+    const decLabels = { adopt: '✓ 已采纳', keep: '保留原值', ask_client: '转甲方确认', pending: '⏳ 待裁决' };
+    const historyHtml = history.length ? `
+      <div class="prov-section">
+        <div class="prov-label"><span>多轮提资变更时间线</span><span class="pill ok">${history.length} 轮记录</span></div>
+        <div class="prov-timeline">
+          ${history.map((h) => {
+            const oldTxt = (h.old_val === null || h.old_val === undefined || h.old_val === '') ? '缺失（留白）' : formatValWithUnit(h.old_val, unit);
+            const newTxt = formatValWithUnit(h.new_val, unit);
+            const isConf = String(h.diff_kind || '').toUpperCase() === 'CONFLICT';
+            const decTxt = decLabels[h.decision] || h.decision || '已记录';
+            return `
+              <div class="prov-tl-item ${isConf ? 'conflict' : ''}">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:5px;flex-wrap:wrap;margin-bottom:2px;">
+                  <strong>${escHtml(h.filename || h.file_name || h.source_file || '提资文件')}${h.page ? ` · ${escHtml(h.page)}` : ''}</strong>
+                  <span class="pill ${isConf ? 'warn' : 'ok'}" style="font-size:10px;">${escHtml(decTxt)}</span>
+                </div>
+                <div><code>${escHtml(oldTxt)}</code> → <strong style="color:var(--tone-obsidian);">${escHtml(newTxt)}</strong></div>
+                ${h.quote ? `<div style="font-size:11px;color:var(--ink-3);margin-top:2px;">「${escHtml(h.quote)}」</div>` : ''}
+                ${h.decided_at ? `<div style="font-size:10px;color:var(--ink-3);margin-top:2px;">裁决时间：${escHtml(h.decided_at)}</div>` : ''}
+              </div>`;
+          }).join('')}
+        </div>
+      </div>` : '';
+
+    const chaptersHtml = usedChs.length ? `
+      <div class="prov-section">
+        <div class="prov-label">引用章节（点击跳转核对）</div>
+        <div class="prov-chain">
+          ${usedChs.map((c) => {
+            const cid = typeof c === 'string' ? c : (c.chapter_id || c.id || '');
+            const chObj = STATE.chapters.find((x) => x.id === cid);
+            const lbl = typeof c === 'object' && c.title ? `${cid.toUpperCase()} ${c.title}` : (chObj ? `第${chObj.num}章 ${chObj.title}` : cid.toUpperCase());
+            return `<button class="prov-node" onclick="loadChapter('${escAttr(cid)}')">📑 ${escHtml(lbl)}</button>`;
+          }).join('')}
+        </div>
+      </div>` : '';
+
+    if ($('insp-prov-body')) {
+      $('insp-prov-body').innerHTML = `
+        <div class="prov-check ${isMissing ? 'warn' : 'ok'}">
+          ${isMissing
+            ? '⚠ 客户资料缺失 · 已诚实留白（绝不编造数值，待补传或手工补录）'
+            : `✓ 当前唯一口径：${escHtml(formatValWithUnit(val, unit))}（客户原件输入 · 键名 ${escHtml(slotKey)}）`}
+        </div>
+        <div class="prov-section">
+          <div class="prov-label"><span>客户原始文件与页码摘录</span>${srcPage ? `<span class="pill neutral">${escHtml(srcPage)}</span>` : ''}</div>
+          <div style="margin-bottom:4px;"><strong>原件出处：</strong>${escHtml(srcFile)}${srcPage ? ` · ${escHtml(srcPage)}` : ''}</div>
+          ${srcQuote ? `<div style="color:var(--ink-2);background:rgba(246,248,250,0.9);padding:6px 8px;border-radius:7px;border-left:2.5px solid var(--tone-slate);">「${escHtml(srcQuote)}」</div>` : '<div style="font-size:11.5px;color:var(--ink-3);">暂无原文摘录，上传正式提资原件后自动回填页码与摘录。</div>'}
+        </div>
+        ${historyHtml}
+        ${chaptersHtml}`;
+    }
+
+    $('insp-meta').textContent = `单源事实库 project_slots · 修改后 0.1s 触发 calc.py 全篇联动`;
+    $('insp-actions').innerHTML = `
+      <input type="text" id="insp-edit-val" class="blank-input" style="width:118px;" value="${escAttr(val ?? '')}" placeholder="输入新值" onkeydown="if(event.key==='Enter'){applyInspectorSlotEdit('${escAttr(slotKey)}');}" />
+      <button class="btn btn-sm btn-dark" onclick="applyInspectorSlotEdit('${escAttr(slotKey)}')">更新联动</button>
+      <button class="btn btn-sm" onclick="toggleSlotLock('${escAttr(slotKey)}')">${locked ? '🔓 解锁' : '🔒 上锁'}</button>`;
+  }
+
+  function renderFormulaProvenance(slotKey) {
+    const prov = STATE.provenance || {};
+    const formulas = Array.isArray(prov.formulas) ? prov.formulas : [];
+    const fItem = formulas.find((f) => f.slot_key === slotKey) || null;
+    const slot = STATE.slotMap[slotKey] || fItem;
+    if (!slot) {
+      renderEmptyProvenance('formula', `未找到公式槽位：${slotKey}`);
+      return;
+    }
+
+    setProvTypeActive('formula');
+    STATE.inspectedItem = { type: 'formula', key: slotKey, data: fItem || slot };
+
+    const selItems = (formulas.length ? formulas : STATE.slots.filter((s) => s.status === 'derived' || Boolean(s.formula))).map((f) => ({
+      key: f.slot_key,
+      label: f.label || f.slot_key,
+      warn: Boolean(f.compliance && f.compliance.status === 'warn'),
+    }));
+    renderProvSelectorBar(selItems, slotKey, 'inspectDerived');
+
+    const label = (fItem && fItem.label) || slot.label || slotKey;
+    const val = fItem ? fItem.value : slot.value;
+    const unit = fItem ? fItem.unit : slot.unit;
+    const valStr = (val === null || val === undefined || val === '') ? '待补上游参数' : formatValWithUnit(val, unit);
+    const formulaDisp = (fItem && (fItem.formula_display || fItem.formula_expr)) || slot.formula || 'calc.py 确定性计算公式';
+    const subExpr = (fItem && fItem.substituted_expr) || '';
+    const upstream = (fItem && Array.isArray(fItem.upstream_inputs)) ? fItem.upstream_inputs : [];
+    const comp = (fItem && fItem.compliance) || null;
+    const compCls = comp ? (comp.status === 'warn' ? 'warn' : (comp.status === 'info' ? 'info' : 'ok')) : 'ok';
+    const compText = comp
+      ? `${comp.status === 'warn' ? '⚠' : '✓'} ${comp.benchmark ? `【${comp.benchmark}】` : ''}${comp.note || '符合确定性测算口径'}`
+      : `✓ calc.py 确定性引擎推导（0 误差 · 当前结果：${valStr}）`;
+
+    const stdRefs = [];
+    if (fItem && fItem.standard_ref) {
+      if (Array.isArray(fItem.standard_ref)) stdRefs.push(...fItem.standard_ref);
+      else stdRefs.push(fItem.standard_ref);
+    }
+    if (fItem && Array.isArray(fItem.standard_refs)) stdRefs.push(...fItem.standard_refs);
+    const usedChs = (fItem && Array.isArray(fItem.used_in_chapters)) ? fItem.used_in_chapters : [];
+
+    $('insp-source-type').textContent = '🧮 公式溯源';
+    $('insp-title').textContent = `🧮 公式溯源 · ${label}`;
+    $('insp-badge').className = `pill ${compCls === 'warn' ? 'warn' : 'ok'}`;
+    $('insp-badge').textContent = 'calc.py 派生';
+    $('insp-superseded-warn').style.display = 'none';
+    if ($('insp-precedence-alerts')) $('insp-precedence-alerts').innerHTML = '';
+    $('insp-quote').style.display = 'none';
+    $('insp-clauses-list').innerHTML = '';
+
+    const upstreamHtml = upstream.length ? `
+      <div class="prov-section">
+        <div class="prov-label"><span>上游输入项（点击逐级向上溯源）</span><span class="pill neutral">${upstream.length} 项输入</span></div>
+        <div class="prov-chain">
+          ${upstream.map((u) => {
+            const uk = u.slot_key || u.key || '';
+            const uKind = u.kind === 'formula' ? 'formula' : 'fact';
+            const uVal = (u.value === null || u.value === undefined || u.value === '') ? '待补充' : formatValWithUnit(u.value, u.unit);
+            const icon = uKind === 'formula' ? '🧮' : '📄';
+            const srcTip = u.source_file ? `${u.source_file}${u.source_page ? ' ' + u.source_page : ''}` : '点击向上追溯';
+            return `<button class="prov-node" title="${escAttr(srcTip)}" onclick="drillToUpstreamSlot('${escJsArg(uk)}','${escJsArg(uKind)}','${escJsArg(slotKey)}','${escJsArg(label)}')">${icon} ${escHtml(u.label || uk)}：<strong>${escHtml(uVal)}</strong></button>`;
+          }).join('')}
+        </div>
+      </div>` : '';
+
+    const stdRefsHtml = stdRefs.length ? `
+      <div class="prov-section">
+        <div class="prov-label">公式依据的标准 / 政策（点击直达 📏 约束图谱）</div>
+        <div class="prov-chain">
+          ${stdRefs.map((sr) => {
+            const sCode = typeof sr === 'string' ? sr : (sr.code || sr.standard_code || '');
+            const sClause = typeof sr === 'object' ? (sr.clause || sr.clause_no || '') : '';
+            const sTitle = typeof sr === 'object' ? (sr.title || '') : '';
+            const lbl = `${sCode}${sClause ? ` §${sClause}` : ''}${sTitle ? ` · ${sTitle}` : ''}`;
+            return `<button class="prov-node std" onclick="drillToStandardRef('${escJsArg(sCode)}','${escJsArg(sClause)}','${escJsArg(slotKey)}','${escJsArg(label)}')">📏 ${escHtml(lbl)}</button>`;
+          }).join('')}
+        </div>
+      </div>` : '';
+
+    const chaptersHtml = usedChs.length ? `
+      <div class="prov-section">
+        <div class="prov-label">关联正文章节</div>
+        <div class="prov-chain">
+          ${usedChs.map((c) => {
+            const cid = typeof c === 'string' ? c : (c.chapter_id || c.id || '');
+            const chObj = STATE.chapters.find((x) => x.id === cid);
+            const lbl = chObj ? `第${chObj.num}章 ${chObj.title}` : cid.toUpperCase();
+            return `<button class="prov-node" onclick="loadChapter('${escAttr(cid)}')">📑 ${escHtml(lbl)}</button>`;
+          }).join('')}
+        </div>
+      </div>` : '';
+
+    if ($('insp-prov-body')) {
+      $('insp-prov-body').innerHTML = `
+        <div class="prov-check ${compCls}">${escHtml(compText)}</div>
+        <div class="prov-section">
+          <div class="prov-label"><span>计算公式与实时代入</span><span class="pill ok">${escHtml(valStr)}</span></div>
+          <div class="prov-formula">${escHtml(formulaDisp)}</div>
+          ${subExpr ? `<div class="prov-formula substituted">= ${escHtml(subExpr)}</div>` : ''}
+        </div>
+        ${upstreamHtml}
+        ${stdRefsHtml}
+        ${chaptersHtml}`;
+    }
+
+    $('insp-meta').textContent = `确定性引擎：calc.py（禁止 LLM 心算，任意上游数字改动 0.1s 全篇重算）`;
+    $('insp-actions').innerHTML = `
+      <button class="btn btn-sm btn-slate" onclick="triggerRecalc()">⚡ 一键重算</button>
+      <button class="btn btn-sm" onclick="toggleFactStrip(true)">⊞ 调源头参数</button>`;
+  }
+
+  function drillToUpstreamSlot(targetSlotKey, targetKind, fromFormulaKey, fromFormulaLabel) {
+    pushProvHistory({
+      kind: 'formula',
+      key: fromFormulaKey,
+      label: `🧮 公式：${fromFormulaLabel}`,
+      shortBack: '上层公式',
+    });
+    if (targetKind === 'formula') {
+      inspectDerived(targetSlotKey, { fromHistory: true });
+    } else {
+      inspectFactProvenance(targetSlotKey, { fromHistory: true });
+    }
+  }
+
+  function drillToStandardRef(code, clause, fromFormulaKey, fromFormulaLabel) {
+    pushProvHistory({
+      kind: 'formula',
+      key: fromFormulaKey,
+      label: `🧮 公式：${fromFormulaLabel}`,
+      shortBack: '上层公式',
+    });
+    inspectClauseGraph(code, clause || '', { preserveHistory: true });
+  }
+
+  function inspectFactProvenance(slotKey, opts = {}) {
+    if (!opts.fromHistory && !opts.preserveHistory) {
+      STATE.provHistoryStack = [];
+      renderProvBreadcrumb();
+    }
+    renderFactProvenance(slotKey);
+    switchRightTab('inspector');
+  }
+
+  function inspectDerived(slotKey, opts = {}) {
+    if (!opts.fromHistory && !opts.preserveHistory) {
+      STATE.provHistoryStack = [];
+      renderProvBreadcrumb();
+    }
+    renderFormulaProvenance(slotKey);
+    switchRightTab('inspector');
+  }
+
+  function findConstraintProvenance(code, clauseNo = '') {
+    const constraints = (STATE.provenance && Array.isArray(STATE.provenance.constraints)) ? STATE.provenance.constraints : [];
+    if (!constraints.length || !code) return null;
+    const normCode = normalizeStdCode(code);
+    const normClause = String(clauseNo || '').replace(/^§/, '').trim();
+    const matches = constraints.filter((c) => c.code && (normalizeStdCode(c.code) === normCode || normalizeStdCode(c.code).includes(normCode) || normCode.includes(normalizeStdCode(c.code))));
+    if (!matches.length) return null;
+    if (normClause) {
+      const exact = matches.find((c) => String(c.clause_no || '').replace(/^§/, '').trim() === normClause);
+      if (exact) return exact;
+    }
+    // Merge affected_blocks across matching clauses of the same standard
+    const mergedBlocks = [];
+    const seenIds = new Set();
+    matches.forEach((m) => {
+      (Array.isArray(m.affected_blocks) ? m.affected_blocks : []).forEach((b) => {
+        if (b && b.block_id && !seenIds.has(b.block_id)) {
+          seenIds.add(b.block_id);
+          mergedBlocks.push(b);
+        }
+      });
+    });
+    return { ...matches[0], affected_blocks: mergedBlocks };
+  }
+
+  function renderConstraintAffectedPanel(code, clauseNo = '') {
+    const provMatch = findConstraintProvenance(code, clauseNo);
+    const affected = (provMatch && Array.isArray(provMatch.affected_blocks)) ? provMatch.affected_blocks : [];
+    const channel = (provMatch && provMatch.channel) || '';
+    const blockIds = affected.map((b) => b.block_id).filter(Boolean);
+    const firstBlk = affected[0] || null;
+    const encodedIds = escJsArg(JSON.stringify(blockIds));
+    const firstCh = escJsArg((firstBlk && firstBlk.chapter_id) || '');
+    const firstBid = escJsArg((firstBlk && firstBlk.block_id) || '');
+
+    return `
+      <div class="prov-section" style="margin-bottom:9px;">
+        <div class="prov-label">
+          <span>受该规范约束的正文段落</span>
+          <span style="display:inline-flex;gap:4px;align-items:center;">
+            ${channel ? `<span class="pill neutral">${escHtml(channel)}</span>` : ''}
+            <span class="pill ${affected.length ? 'ok' : 'neutral'}">${affected.length} 处命中</span>
+          </span>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:${affected.length ? '7px' : '0'};">
+          <button class="btn btn-sm btn-slate" onclick="highlightAffectedBlocks('${escJsArg(code)}', '${encodedIds}', '${firstCh}', '${firstBid}')">
+            🔍 依据透镜高亮受影响段落 (${affected.length})
+          </button>
+          ${STATE.stdLens !== 'all' ? `<button class="btn btn-xs" onclick="clearStdLens()">清除透镜高亮</button>` : ''}
+        </div>
+        ${affected.length ? `
+          <div class="prov-chain">
+            ${affected.slice(0, 8).map((ab) => `
+              <button class="prov-node" onclick="jumpToBlock('${escAttr(ab.chapter_id || '')}','${escAttr(ab.block_id || '')}')">
+                📑 ${escHtml((ab.chapter_id || '').toUpperCase())} · ${escHtml(ab.title || ab.block_id)}
+              </button>`).join('')}
+          </div>` : ''}
+      </div>`;
+  }
+
+  async function highlightAffectedBlocks(code, blockIdsJson, firstChapterId = '', firstBlockId = '') {
+    let ids = [];
+    try { ids = JSON.parse(blockIdsJson || '[]'); } catch (_) {}
+    STATE.stdLens = code || 'all';
+    STATE.stdLensBlocks = ids.length ? new Set(ids) : null;
+    STATE.lensOpen = true;
+    $('lens-bar')?.classList.add('open');
+    $('btn-lens-toggle')?.classList.add('active-toggle');
+    renderLensBar();
+
+    const curHasMatch = ids.length
+      ? STATE.blocks.some((b) => ids.includes(b.id))
+      : STATE.blocks.some((b) => (b.html_content || '').includes(code));
+
+    if (!curHasMatch && firstChapterId && firstChapterId !== STATE.activeChapterId) {
+      await loadChapter(firstChapterId);
+    } else if (STATE.view !== 'editor') {
+      switchView('editor', { skipReload: true });
+    }
+    setStageFilter('all');
+    renderEditor();
+
+    const focusId = (curHasMatch && STATE.blocks.find((b) => ids.includes(b.id))?.id) || firstBlockId || '';
+    if (focusId) {
+      setTimeout(() => {
+        const el = $(`block-${focusId}`);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          el.classList.add('flash-ring');
+          setTimeout(() => el.classList.remove('flash-ring'), 1500);
+        }
+      }, 70);
+    }
+    toast(`🔍 依据透镜已高亮「${code}」受影响段落（共 ${ids.length || '匹配'} 处）`);
+  }
+
+  function clearStdLens() {
+    STATE.stdLens = 'all';
+    STATE.stdLensBlocks = null;
+    renderLensBar();
+    renderEditor();
+    toast('已清除依据透镜高亮');
+  }
+
+  async function renderOtherProvenance(opts = {}) {
+    if (!opts.fromHistory && !opts.preserveHistory) {
+      STATE.provHistoryStack = [];
+      renderProvBreadcrumb();
+    }
+    setProvTypeActive('other');
+    const selBar = $('prov-selector-bar');
+    if (selBar) { selBar.style.display = 'none'; selBar.innerHTML = ''; }
+
+    if (opts.forceRefresh || !STATE.provenance) {
+      await fetchProvenance();
+    }
+
+    const others = (STATE.provenance && STATE.provenance.others) || {};
+    const handoffs = Array.isArray(others.handoffs) ? others.handoffs : STATE.interfaces;
+    const lockedBlocks = Array.isArray(others.locked_blocks)
+      ? others.locked_blocks
+      : STATE.blocks.filter((b) => b.locked).map((b) => ({
+          block_id: b.id, chapter_id: b.chapter_id || STATE.activeChapterId,
+          chapter_title: STATE.activeChapter ? `第${STATE.activeChapter.num}章 ${STATE.activeChapter.title}` : '',
+          title: b.title, locked_by: b.locked_by, locked_at: b.locked_at, lock_reason: b.lock_reason,
+        }));
+    const auditLogs = Array.isArray(others.lock_audit_log) ? others.lock_audit_log : [];
+
+    const pendingHandoffs = handoffs.filter((h) => h.status !== 'signed').length;
+    STATE.inspectedItem = { type: 'other' };
+    $('insp-source-type').textContent = '📝 其他溯源';
+    $('insp-title').textContent = '📝 其他溯源 · 跨专业签认与人工定稿锁定';
+    $('insp-badge').className = `pill ${pendingHandoffs > 0 ? 'warn' : 'ok'}`;
+    $('insp-badge').textContent = pendingHandoffs > 0 ? `⏳ ${pendingHandoffs} 项待签认` : `🔒 ${lockedBlocks.length} 段已锁`;
+    $('insp-superseded-warn').style.display = 'none';
+    if ($('insp-precedence-alerts')) $('insp-precedence-alerts').innerHTML = '';
+    $('insp-quote').style.display = 'none';
+    $('insp-clauses-list').innerHTML = '';
+
+    const handoffsHtml = `
+      <div class="prov-section">
+        <div class="prov-label">
+          <span>一、跨专业接口签认台账</span>
+          <span class="pill ${pendingHandoffs > 0 ? 'warn' : 'green'}">${handoffs.length - pendingHandoffs}/${handoffs.length} 已签认</span>
+        </div>
+        ${handoffs.length ? handoffs.map((h) => {
+          const signed = h.status === 'signed';
+          return `
+            <div class="lock-audit-row">
+              <div style="min-width:0;flex:1;">
+                <div style="font-weight:700;color:var(--ink);">
+                  ${signed ? '✓' : '⚡'} ${escHtml(h.from_discipline || '')}(${escHtml(h.from_chapter || '')}) → ${escHtml(h.to_discipline || '')}(${escHtml(h.to_chapter || '')})
+                </div>
+                <div style="color:var(--ink-2);font-size:11px;margin-top:2px;">
+                  <strong>${escHtml(h.param_key || '')}</strong>：${escHtml(h.old_val ?? '')} → <strong>${escHtml(h.new_val ?? '')}</strong>
+                  ${h.impact_note ? ` · ${escHtml(h.impact_note)}` : ''}
+                </div>
+                ${signed && (h.signed_by || h.signed_at) ? `<div style="font-size:10.5px;color:var(--ink-3);margin-top:2px;">签认人：${escHtml(h.signed_by || '专业负责人')}${h.signed_at ? ` · ${escHtml(h.signed_at)}` : ''}</div>` : ''}
+              </div>
+              <div style="display:flex;flex-direction:column;gap:4px;flex-shrink:0;align-items:flex-end;">
+                ${signed
+                  ? '<span class="pill ok">已签认</span>'
+                  : `<button class="btn btn-xs btn-terra" onclick="signInterfaceFromProvenance('${escAttr(h.id)}')">✓ 签认</button>`}
+                ${h.to_chapter ? `<button class="btn btn-xs" onclick="loadChapter('${escAttr(h.to_chapter)}')">定位章节</button>` : ''}
+              </div>
+            </div>`;
+        }).join('') : '<div style="font-size:11.5px;color:var(--ink-3);">当前暂无跨专业接口条件单。修改负荷/规模等敏感参数时将自动生成。</div>'}
+      </div>`;
+
+    const lockedHtml = `
+      <div class="prov-section">
+        <div class="prov-label">
+          <span>二、逐段人工定稿锁定清单（防 AI 覆盖）</span>
+          <span class="pill ok">🔒 ${lockedBlocks.length} 段</span>
+        </div>
+        ${lockedBlocks.length ? lockedBlocks.map((lb) => {
+          const bid = lb.block_id || lb.id || '';
+          const cid = lb.chapter_id || '';
+          return `
+            <div class="lock-audit-row">
+              <div style="min-width:0;flex:1;">
+                <div style="font-weight:700;color:var(--ink);">🔒 ${escHtml(lb.title || lb.block_title || bid)}</div>
+                <div style="font-size:11px;color:var(--ink-2);margin-top:2px;">
+                  ${escHtml(lb.chapter_title || cid.toUpperCase())}
+                  ${lb.lock_reason ? ` · 原因：${escHtml(lb.lock_reason)}` : ''}
+                </div>
+                ${(lb.locked_by || lb.locked_at) ? `<div style="font-size:10.5px;color:var(--ink-3);margin-top:1px;">${escHtml(lb.locked_by || '人工定稿')}${lb.locked_at ? ` · ${escHtml(lb.locked_at)}` : ''}</div>` : ''}
+              </div>
+              <div style="display:flex;gap:4px;flex-shrink:0;">
+                <button class="btn btn-xs btn-slate" onclick="jumpToBlock('${escAttr(cid)}','${escAttr(bid)}')">定位段落</button>
+              </div>
+            </div>`;
+        }).join('') : '<div style="font-size:11.5px;color:var(--ink-3);">尚未锁定任何段落。可在正文各段标题栏点击「🔓 可自动更新」或「🔒 锁定本章已成稿」保护人工定稿内容。</div>'}
+      </div>`;
+
+    const auditHtml = `
+      <div class="prov-section">
+        <div class="prov-label">
+          <span>三、锁定审计日志</span>
+          <span class="pill neutral">${auditLogs.length} 条记录</span>
+        </div>
+        ${auditLogs.length ? auditLogs.slice(0, 12).map((lg) => {
+          const isLock = String(lg.action || '').includes('lock') && !String(lg.action || '').includes('unlock');
+          return `
+            <div class="lock-audit-row">
+              <div style="min-width:0;flex:1;">
+                <span class="pill ${isLock ? 'ok' : 'neutral'}" style="font-size:10px;margin-right:4px;">${isLock ? '🔒 锁定' : '🔓 解锁'}</span>
+                <strong>${escHtml(lg.block_title || lg.block_id || '')}</strong>
+                <div style="font-size:10.5px;color:var(--ink-3);margin-top:2px;">
+                  ${escHtml(lg.actor || 'human')}${lg.reason ? ` · ${escHtml(lg.reason)}` : ''}${lg.created_at ? ` · ${escHtml(lg.created_at)}` : ''}
+                </div>
+              </div>
+              ${lg.block_id ? `<button class="btn btn-xs" onclick="jumpToBlock('${escAttr(lg.chapter_id || '')}','${escAttr(lg.block_id)}')">定位</button>` : ''}
+            </div>`;
+        }).join('') : '<div style="font-size:11.5px;color:var(--ink-3);">暂无锁定/解锁审计记录。</div>'}
+      </div>`;
+
+    if ($('insp-prov-body')) {
+      $('insp-prov-body').innerHTML = `
+        <div class="prov-check ${pendingHandoffs > 0 ? 'warn' : 'ok'}">
+          ${pendingHandoffs > 0
+            ? `⚠ 尚有 ${pendingHandoffs} 项跨专业接口条件单待复核签认 · 当前已锁定保护 ${lockedBlocks.length} 个人工定稿段落`
+            : `✓ 全部跨专业接口已闭环签认 · 当前已锁定保护 ${lockedBlocks.length} 个人工定稿段落（V7 防 AI 覆盖）`}
+        </div>
+        ${handoffsHtml}
+        ${lockedHtml}
+        ${auditHtml}`;
+    }
+
+    $('insp-meta').textContent = '协同台账：跨专业接口条件单 + 逐段锁定审计日志（block_lock_logs）';
+    $('insp-actions').innerHTML = `
+      <button class="btn btn-sm btn-slate" onclick="renderOtherProvenance({ forceRefresh: true })">↻ 刷新台账</button>
+      ${STATE.activeChapterId ? `<button class="btn btn-sm btn-dark" onclick="batchLockChapter('lock_ready')">🔒 锁定当前章已成稿</button>` : ''}`;
+  }
+
+  async function signInterfaceFromProvenance(interfaceId) {
+    await signInterfaceContract(interfaceId);
+    await renderOtherProvenance({ forceRefresh: true });
+  }
 
   function inspectClauseGraph(code, clauseNo = '', opts = {}) {
     const key = [code, clauseNo ? (String(clauseNo).startsWith('§') ? clauseNo : `§${clauseNo}`) : ''].filter(Boolean).join(' ');
@@ -3836,14 +4954,23 @@
     const { key, ref, code, clause } = parsed;
     const reqToken = ++STATE.inspectReqToken;
 
+    if (!opts.preserveHistory && !opts.fromHistory) {
+      STATE.provHistoryStack = [];
+      renderProvBreadcrumb();
+    }
+    setProvTypeActive('constraint');
+    renderConstraintSelectorBar(code || (ref && ref.code) || key);
+
     const precEl = $('insp-precedence-alerts');
     if (precEl) precEl.innerHTML = '';
+    const provBodyEl = $('insp-prov-body');
+    if (provBodyEl) provBodyEl.innerHTML = renderConstraintAffectedPanel(code || (ref && ref.code) || key, clause);
 
     if (ref) {
-      STATE.inspectedItem = { type: 'ref', id: ref.id, data: ref, code, clause };
+      STATE.inspectedItem = { type: 'ref', id: ref.id, data: ref, code: code || ref.code, clause };
       $('insp-source-type').textContent = ({
-        standard: '技术标准', policy: '政策文件', local: '地方导则', uploaded: '用户红头文件', web: 'Web 检索',
-      })[ref.ref_type] || '规范依据';
+        standard: '📏 技术标准', policy: '📏 政策文件', local: '📏 地方导则', uploaded: '📏 用户红头文件', web: '📏 Web 检索',
+      })[ref.ref_type] || '📏 约束溯源';
       $('insp-title').textContent = `${ref.code || ''}${clause ? ` §${clause}` : ''}${ref.code && ref.title ? ' · ' : ''}${ref.title || ''}`;
 
       const isSup = ref.status === 'superseded';
@@ -3876,7 +5003,7 @@
       switchRightTab('inspector');
     } else if (code || key) {
       STATE.inspectedItem = { type: 'graph', code: code || key, clause };
-      $('insp-source-type').textContent = '标准条款图谱';
+      $('insp-source-type').textContent = '📏 约束溯源';
       $('insp-title').textContent = `${code || key}${clause ? ` §${clause}` : ''}`;
       $('insp-badge').className = 'pill ok';
       $('insp-badge').textContent = '图谱查询中';
@@ -3929,7 +5056,11 @@
       const resolvedCode = code || first.standard_code || first.code || (ref && ref.code) || key;
       const resolvedTitle = first.standard_title || (ref && ref.title) || '';
 
-      $('insp-source-type').textContent = '标准条款图谱';
+      STATE.inspectedItem = { ...(STATE.inspectedItem || {}), code: resolvedCode, clause };
+      renderConstraintSelectorBar(resolvedCode);
+      if (provBodyEl) provBodyEl.innerHTML = renderConstraintAffectedPanel(resolvedCode, clause || first.clause_no || '');
+
+      $('insp-source-type').textContent = '📏 标准条款图谱';
       $('insp-title').textContent = `${resolvedCode}${clause ? ` §${clause}` : ''}${resolvedTitle && !String(resolvedCode).includes(resolvedTitle) ? ` · ${resolvedTitle}` : ''}`;
 
       if (!ref) {
@@ -3962,7 +5093,6 @@
           </div>`).join('');
       }
 
-      // Hide redundant generic summary when rich verbatim graph cards are shown
       if (!ref || sortedClauses.length > 0) {
         const qEl = $('insp-quote');
         if (qEl) qEl.style.display = ref && ref.summary ? 'block' : 'none';
@@ -3993,35 +5123,24 @@
     }
   }
 
-  function inspectSlot(slotKey) {
+  async function inspectSlot(slotKey, opts = {}) {
+    if (!opts.fromHistory && !opts.preserveHistory) {
+      STATE.provHistoryStack = [];
+      renderProvBreadcrumb();
+    }
+    if (!STATE.provenance) {
+      await fetchProvenance();
+    }
+    const prov = STATE.provenance || {};
+    const inFormulas = Array.isArray(prov.formulas) && prov.formulas.some((f) => f.slot_key === slotKey);
     const s = STATE.slotMap[slotKey];
-    if (!s) return;
-    STATE.inspectedItem = { type: 'slot', key: slotKey, data: s };
-    $('insp-source-type').textContent = '单一真相源参数';
-    $('insp-title').textContent = `参数：${s.label || s.slot_key}`;
-    $('insp-badge').className = `pill ${s.locked ? 'ok' : 'neutral'}`;
-    $('insp-badge').textContent = s.locked ? '🔒 已锁定' : '🔓 可编辑';
-    $('insp-superseded-warn').style.display = 'none';
-    if ($('insp-precedence-alerts')) $('insp-precedence-alerts').innerHTML = '';
-    $('insp-quote').style.display = 'block';
-    $('insp-clauses-list').innerHTML = '';
+    const isDerived = inFormulas || (s && (s.status === 'derived' || Boolean(s.formula)));
 
-    const isDerived = s.status === 'derived' || Boolean(s.formula);
-    $('insp-quote').textContent = [
-      `当前生效值：${s.value === null || s.value === undefined ? '待补充' : formatValWithUnit(s.value, s.unit)}`,
-      `参数键：${s.slot_key}（分组：${s.group_name || '核心指标'}）`,
-      s.formula ? `计算公式：${s.formula}` : '',
-      `原件出处：${s.source_file || '未标注'}${s.source_page ? ` ${s.source_page}` : ''}`,
-      s.source_quote ? `原文摘录：「${s.source_quote}」` : '',
-    ].filter(Boolean).join('\n');
-
-    $('insp-meta').textContent = `最近更新：${s.updated_at || '-'}`;
-    $('insp-actions').innerHTML = isDerived
-      ? `<button class="btn btn-sm btn-slate" onclick="triggerRecalc()">⚡ 重新计算</button>`
-      : `<input type="text" id="insp-edit-val" class="blank-input" style="width:120px;" value="${escAttr(s.value ?? '')}" />
-         <button class="btn btn-sm btn-dark" onclick="applyInspectorSlotEdit('${escAttr(slotKey)}')">更新联动</button>
-         <button class="btn btn-sm" onclick="toggleSlotLock('${escAttr(slotKey)}')">${s.locked ? '解锁' : '上锁'}</button>`;
-
+    if (isDerived) {
+      renderFormulaProvenance(slotKey);
+    } else {
+      renderFactProvenance(slotKey);
+    }
     switchRightTab('inspector');
   }
 
@@ -4030,7 +5149,8 @@
     if (raw === '') return;
     const val = !Number.isNaN(Number(raw)) ? Number(raw) : raw;
     await updateSlotValue(slotKey, val, { source_file: '侧栏微编辑' });
-    inspectSlot(slotKey);
+    await fetchProvenance();
+    renderFactProvenance(slotKey);
   }
 
   /* ----- RIGHT TAB 3: UNIFIED AUDIT DESK (COMMENTS + V1-V10 + RUBRICS + INTERFACES) ----- */
@@ -4527,6 +5647,7 @@
       renderAuditPanel();
       renderEditor();
       renderVitals();
+      fetchProvenance();
       toast('✓ 跨专业接口条件单已复核签认');
     } catch (err) {
       toast(`签认失败：${err.message}`, 3500);
@@ -5419,11 +6540,12 @@
 
   function setStdLens(refId) {
     STATE.stdLens = refId;
+    STATE.stdLensBlocks = null;
     renderLensBar();
     renderEditor();
     if (refId !== 'all') {
       inspectRef(refId);
-      toast(`已按「${refId}」聚焦匹配段落并展开依据原文`);
+      toast(`已按「${refId}」聚焦匹配段落并展开约束溯源`);
     }
   }
 
@@ -5508,12 +6630,12 @@
       }
     });
 
-    // Delegated click handler for SlotChip & CitationPill inside rich-media editor
+    // Delegated click handler for SlotChip (opens 4-type Provenance Drawer) & CitationPill (opens 📏 约束)
     document.addEventListener('click', (e) => {
       const chip = e.target.closest ? e.target.closest('.slot-chip') : null;
       if (chip && $('editor-root')?.contains(chip)) {
         const key = chip.getAttribute('data-slot-key');
-        if (key) openSlotPopover({ target: chip, stopPropagation: () => e.stopPropagation() }, key);
+        if (key) inspectSlot(key);
         return;
       }
       const cite = e.target.closest ? e.target.closest('.cite-pill') : null;
@@ -5535,6 +6657,15 @@
       if (pm && pm.classList.contains('open') && !pm.contains(e.target) && !$('proj-switcher')?.contains(e.target)) closeProjectMenu();
       const em = $('export-menu');
       if (em && em.classList.contains('open') && !em.contains(e.target) && !$('export-switcher')?.contains(e.target)) closeExportMenu();
+    });
+
+    // Double-click on SlotChip opens quick inline micro-edit popover
+    document.addEventListener('dblclick', (e) => {
+      const chip = e.target.closest ? e.target.closest('.slot-chip') : null;
+      if (chip && $('editor-root')?.contains(chip)) {
+        const key = chip.getAttribute('data-slot-key');
+        if (key) openSlotPopover({ target: chip, stopPropagation: () => e.stopPropagation() }, key);
+      }
     });
 
     // Floating text-selection formatting bubble in editor
@@ -5614,6 +6745,15 @@
     toggleRevisionMode,
     execFormat,
     triggerProjectFileUpload,
+    openUploadScopeModal,
+    triggerUploadModalFilePicker,
+    handleUploadModalFilesAdded,
+    removeUploadDraftFile,
+    setUploadDraftFolder,
+    setUploadScopeMode,
+    toggleScopeChapter,
+    toggleScopeSubsection,
+    confirmUploadWithScope,
     handleProjectFilesSelected,
     openNextPendingDiff,
     openFileDiffModal,
@@ -5626,6 +6766,7 @@
     handleBlockBlur,
     toggleBlockLock,
     toggleActiveBlockLock,
+    batchLockChapter,
     toggleBlockCollapse,
     acceptSuggestion,
     dismissSuggestion,
@@ -5667,6 +6808,17 @@
     stopChatStream,
     askCopilotAboutSelection,
     showContextSummary,
+    fetchProvenance,
+    switchProvenanceTab,
+    popProvHistory,
+    inspectFactProvenance,
+    inspectDerived,
+    drillToUpstreamSlot,
+    drillToStandardRef,
+    highlightAffectedBlocks,
+    clearStdLens,
+    renderOtherProvenance,
+    signInterfaceFromProvenance,
     inspectRef,
     inspectClauseGraph,
     inspectSlot,
