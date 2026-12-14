@@ -1,0 +1,2200 @@
+"""Thorough unit & HTTP integration test suite for 1212zz-可研智写工作台 deterministic backend."""
+from __future__ import annotations
+
+import base64
+import concurrent.futures
+import io
+import json
+import shutil
+import sqlite3
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+import zipfile
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import docx
+import fitz  # PyMuPDF
+import openpyxl
+
+import sys
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from backend import calc as calc_mod
+from backend import doc_parser
+from backend import excel_exporter
+from backend import exporter
+from backend import ref_engine
+from backend import verify as verify_mod
+from backend.config import load_config
+from backend.db import WorkbenchDB
+from backend.server import create_server
+from backend.standards_graph import StandardsGraphEngine
+
+
+class MockAIEngine:
+    """Deterministic mock AIEngine matching the exact 9-method AIEngine contract."""
+
+    def __init__(self, db: WorkbenchDB, config: Any):
+        self.db = db
+        self.config = config
+        self.calls: List[str] = []
+
+    def is_configured(self) -> Dict[str, Any]:
+        return {
+            "configured": True,
+            "fast_model": "deepseek-chat",
+            "strong_model": "deepseek-reasoner",
+            "tavily_configured": True,
+        }
+
+    def extract_file_slots(
+        self,
+        project_id: str,
+        file_rec: Dict[str, Any],
+        parsed_pages: List[Dict[str, str]],
+        existing_slots: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        self.calls.append("extract_file_slots")
+        # Return empty to let deterministic regex extractor prove end-to-end extraction,
+        # OR inject a mock extraction if filename contains 'ai_mock'
+        if "ai_mock" in file_rec.get("filename", ""):
+            return [
+                {
+                    "slot_key": "geotech_bearing",
+                    "slot_label": "地基承载力特征值",
+                    "value": 185,
+                    "unit": "kPa",
+                    "page": "P2",
+                    "quote": "第四纪粉质黏土层地基承载力特征值 fak=185 kPa。",
+                }
+            ]
+        return []
+
+    def chat(
+        self,
+        project_id: str,
+        message: str,
+        chapter_id: Optional[str] = None,
+        selected_block_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        self.calls.append("chat")
+        if message.startswith("/"):
+            parts = message.split(" ", 1)
+            sr = self.run_slash_command(project_id, parts[0], parts[1] if len(parts) > 1 else "", chapter_id, selected_block_id)
+            return {"reply": sr["message"], "model": "deepseek-chat", "actions": [sr["action"]], "slash_result": sr}
+        return {"reply": f"已收到关于 {chapter_id or '全篇'} 的提问：{message}", "model": "deepseek-chat", "actions": []}
+
+    def stream_copilot_chat(
+        self,
+        project_id: str,
+        message: str,
+        chapter_id: Optional[str] = None,
+        block_id: Optional[str] = None,
+    ):
+        self.calls.append("stream_copilot_chat")
+        yield {"type": "meta", "model": "deepseek-flash", "chapter_id": chapter_id, "block_id": block_id}
+        yield {"type": "thinking", "text": "正在核对项目单一真相源指标与专项债 DSCR..."}
+        parts = [f"经核查（{chapter_id or '全篇'}）：", f"针对「{message[:16]}」", "，本项目各项强条与 DSCR=1.29× 均合规。"]
+        for p in parts:
+            yield {"type": "delta", "text": p}
+        full_reply = "".join(parts)
+        yield {
+            "type": "done",
+            "reply": full_reply,
+            "model": "deepseek-flash",
+            "elapsed_ms": 42.5,
+            "citations": [{"code": "财预〔2020〕94号"}],
+        }
+
+    def run_slash_command(
+        self,
+        project_id: str,
+        cmd: str,
+        arg: str = "",
+        chapter_id: Optional[str] = None,
+        block_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        self.calls.append(f"slash:{cmd}")
+        return {"cmd": cmd, "ok": True, "message": f"模拟执行 {cmd} {arg}".strip(), "action": "noop", "data": {"arg": arg}}
+
+    def write_chapter(
+        self,
+        project_id: str,
+        chapter_id: str,
+        mode: str = "full",
+        verify_fn: Any = None,
+    ) -> Dict[str, Any]:
+        self.calls.append(f"write_chapter:{chapter_id}")
+        blk = self.db.upsert_block(
+            project_id,
+            {
+                "id": f"blk_{chapter_id}_ai",
+                "chapter_id": chapter_id,
+                "seq": 99,
+                "title": f"{chapter_id} AI 生成段落",
+                "stage": "ready",
+                "owner": "ai",
+                "locked": False,
+                "html_content": '<p>新建 <span class="slot-chip" data-slot-key="class_count">24 班</span> 学校。<span class="cite-pill" data-ref-id="304-2023">发改投资规〔2023〕304号</span></p>',
+                "slot_keys": ["class_count"],
+                "ref_ids": ["304-2023"],
+            },
+        )
+        lint_res = verify_fn(project_id, chapter_id) if verify_fn else {"pass": True, "summary": {"pass": True}}
+        return {
+            "chapter_id": chapter_id,
+            "mode": mode,
+            "model": "deepseek-chat",
+            "heal_rounds": 0,
+            "lint_summary": lint_res.get("summary", {"pass": True}),
+            "blocks": self.db.get_chapter_blocks(project_id, chapter_id),
+            "suggestions_created": 0,
+        }
+
+    def start_wave_job(self, project_id: str, chapters: Optional[List[str]] = None, mode: str = "full") -> Dict[str, Any]:
+        self.calls.append(f"start_wave_job:{mode}")
+        chs = [
+            {
+                "chapter_id": c["id"],
+                "wave": c["wave"],
+                "status": "done",
+                "model": "deepseek-chat",
+                "elapsed_s": 0.2,
+                "heal_rounds": 0,
+                "lint_pass": True,
+                "error": "",
+            }
+            for c in self.db.list_chapters(project_id)
+        ]
+        job = self.db.create_wave_job(project_id, chs)
+        return self.db.update_wave_job(project_id, job["id"], status="done", current_wave=3, chapters=chs) or job
+
+    def process_docx_comments(self, project_id: str, matched_comments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        self.calls.append("process_docx_comments")
+        out: List[Dict[str, Any]] = []
+        for c in matched_comments:
+            bid = c.get("block_id")
+            blk = self.db.get_block(project_id, bid) if bid else None
+            if not blk:
+                continue
+            sug = {
+                "id": f"sug_ai_{c['comment_id']}",
+                "reason": f"AI 回应 {c['author']} 批注：{c['comment_text']}",
+                "comment_id": c["comment_id"],
+                "old_excerpt": blk["html_content"][:100],
+                "new_excerpt": f"已按批注完善：{c['comment_text']}",
+                "proposed_html": blk["html_content"] + f"<p>【AI补强】{c['comment_text']}</p>",
+                "changed_slots": [],
+                "verdict": "待人工确认",
+            }
+            self.db.set_block_suggestion(project_id, bid, sug)
+            out.append({**c, "suggestion_created": True, "suggestion": sug})
+        return out
+
+    def run_blind_review(self, project_id: str, chapter_id: Optional[str] = None) -> Dict[str, Any]:
+        self.calls.append("run_blind_review")
+        return {
+            "chapter_id": chapter_id or "",
+            "model": "deepseek-reasoner",
+            "summary": "独立盲审完成：核心指标口径一致，发现 1 项待补强建议。",
+            "items": [
+                {
+                    "id": "br_item_1",
+                    "chapter_id": chapter_id or "ch05",
+                    "block_id": "blk_ch05_2",
+                    "severity": "warn",
+                    "clause_code": "GB 50099-2011 §4.3.2",
+                    "verdict": "建议补强",
+                    "detail": "建议补充屋面运动场隔声减振定量指标（≤55dB）。",
+                    "suggested_patch_html": "<p>屋面运动场采用浮筑隔声楼板（≤55dB）及2.4m防攀爬护栏。</p>",
+                }
+            ],
+        }
+
+    def run_custom_rubric(self, project_id: str, rubric_item: Dict[str, Any]) -> Dict[str, Any]:
+        self.calls.append("run_custom_rubric")
+        return {
+            "status": "warn",
+            "finding_detail": f"AI 已针对「{rubric_item['question']}」完成全篇核查：建议在施工组织章节补充古树保护围挡要求。",
+            "suggested_patch_block_id": "blk_ch05_2",
+            "suggested_patch_html": "<p><strong>5.2.10 古树专项保护补强：</strong>严格划定两棵260年清代古树树冠外5m保护围挡。</p>",
+        }
+
+    def tavily_policy_search(self, project_id: str, query: Optional[str] = None) -> List[Dict[str, Any]]:
+        self.calls.append("tavily_policy_search")
+        return [
+            {
+                "id": "web_bj_2025_edu",
+                "code": "京发改〔2025〕88号",
+                "title": "北京市2025年公办中小学绿色低碳校园建设资金补助办法",
+                "status": "current",
+                "publisher": "北京市发改委官网",
+                "pub_date": "2025-02-15",
+                "url": "https://fgw.beijing.gov.cn/zwgk/2025_edu_green.html",
+                "summary": "鼓励新建学校实施绿建三星与100%可再生能源供热系统，符合条件给予30%市级资金补助。",
+                "clauses": [
+                    {
+                        "clause_no": "第5条",
+                        "title": "补助标准",
+                        "text": "可再生能源供热占比达到60%及以上项目给予30%市级资金支持。",
+                        "pdf_pages": "Web",
+                    }
+                ],
+            }
+        ]
+
+
+def _make_sample_docx_bytes(text: str) -> bytes:
+    d = docx.Document()
+    d.add_heading("模拟工程设计提资说明", level=1)
+    d.add_paragraph(text)
+    t = d.add_table(rows=2, cols=2)
+    t.rows[0].cells[0].text = "指标"
+    t.rows[0].cells[1].text = "数值"
+    t.rows[1].cells[0].text = "建设工期"
+    t.rows[1].cells[1].text = "建设工期 30 个月"
+    buf = io.BytesIO()
+    d.save(buf)
+    return buf.getvalue()
+
+
+def _make_sample_xlsx_bytes() -> bytes:
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "投资估算表"
+    ws.append(["项目", "金额", "说明"])
+    ws.append(["工程费用", "工程费用 21000.50 万元", "含绿建三星与减震阻尼器"])
+    ws.append(["工程建设其他费", "工程建设其他费 1950.25 万元", "按最新取费标准"])
+    ws.append(["人防停车位", "人防停车位 48 个", "地下一层柱网优化"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def _make_sample_pdf_bytes(lines: List[str]) -> bytes:
+    pdf = fitz.open()
+    page = pdf.new_page()
+    y = 72
+    for ln in lines:
+        page.insert_text((72, y), ln, fontsize=11)
+        y += 20
+    data = pdf.tobytes()
+    pdf.close()
+    return data
+
+
+def _build_multipart(fields: Dict[str, str], files: List[Tuple[str, str, bytes, str]]) -> Tuple[str, bytes]:
+    boundary = "----W1212TestBoundary7MA4YWxkTrZu0gW"
+    parts: List[bytes] = []
+    for k, v in fields.items():
+        parts.append(
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="{k}"\r\n\r\n'
+            f"{v}\r\n".encode("utf-8")
+        )
+    for field_name, filename, content, ctype in files:
+        parts.append(
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="{field_name}"; filename="{filename}"\r\n'
+            f"Content-Type: {ctype}\r\n\r\n".encode("utf-8")
+            + content
+            + b"\r\n"
+        )
+    parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+    return f"multipart/form-data; boundary={boundary}", b"".join(parts)
+
+
+class CoreBackendTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmpdir = Path(tempfile.mkdtemp(prefix="w1212_test_"))
+        self.packs_dir = self.tmpdir / "packs"
+        src_packs = _REPO_ROOT / "packs"
+        if src_packs.exists():
+            shutil.copytree(src_packs, self.packs_dir)
+        self.cfg = load_config(
+            {
+                "host": "127.0.0.1",
+                "port": 0,
+                "data_dir": self.tmpdir / "workbench",
+                "projects_dir": self.tmpdir / "projects",
+                "packs_dir": self.packs_dir,
+                "mock_dir": self.tmpdir / "mock_materials",
+                "static_dir": _REPO_ROOT / "frontend",
+            }
+        )
+        self.db = WorkbenchDB(self.cfg)
+        self.ai = MockAIEngine(self.db, self.cfg)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    # ---- 1. DB & Pack Seeding ----
+    def test_demo_seeding_and_blank_project_inheritance(self) -> None:
+        demo = self.db.ensure_demo_seeded()
+        self.assertEqual(demo["id"], "liangma-demo")
+        self.assertTrue(demo["is_demo"])
+
+        chapters = self.db.list_chapters("liangma-demo")
+        self.assertEqual(len(chapters), 10)
+
+        slots = {s["slot_key"]: s for s in self.db.list_slots("liangma-demo")}
+        self.assertEqual(slots["class_count"]["value"], 24)
+        self.assertEqual(slots["total_students"]["value"], 1080)
+        self.assertEqual(slots["total_area"]["value"], 27428)
+        self.assertEqual(slots["far"]["value"], 0.8)
+        self.assertEqual(slots["civil_defense_area"]["value"], 1728)
+        self.assertAlmostEqual(slots["total_investment"]["value"], 22652.79, places=2)
+        self.assertIsNone(slots["geotech_bearing"]["value"])
+        self.assertEqual(slots["geotech_bearing"]["status"], "missing")
+
+        refs = self.db.list_refs("liangma-demo")
+        self.assertGreaterEqual(len(refs), 10)
+
+        # Create blank project -> 10 chapters, all pending, inherits team-pinned rubrics
+        blank = self.db.create_project("海淀区新建九年一贯制学校项目", location="北京市海淀区")
+        b_chapters = self.db.list_chapters(blank["id"])
+        self.assertEqual(len(b_chapters), 10)
+        self.assertTrue(all(c["status"] == "pending" for c in b_chapters))
+        b_rubrics = self.db.list_rubrics(blank["id"])
+        self.assertGreaterEqual(len(b_rubrics), 5)
+        self.assertTrue(all(r["is_team_pinned"] for r in b_rubrics))
+
+    # ---- 2. Multi-format doc_parser + deterministic extraction ----
+    def test_doc_parser_pdf_docx_xlsx_and_regex_extractor(self) -> None:
+        docx_bytes = _make_sample_docx_bytes(
+            "本项目新建36班九年一贯制学校，每班40人。总用地面积3.2公顷，地上建筑面积24000m²，地下建筑面积9500m²，建筑控制高度20m。地基承载力特征值190kPa。"
+        )
+        docx_pages = doc_parser.parse_document_bytes("方案提资.docx", docx_bytes)
+        self.assertGreaterEqual(len(docx_pages), 1)
+        cands = {c["slot_key"]: c for c in doc_parser.extract_slots_deterministic(docx_pages)}
+        self.assertEqual(cands["class_count"]["value"], 36)
+        self.assertEqual(cands["students_per_class"]["value"], 40)
+        self.assertEqual(cands["site_area"]["value"], 32000)  # 3.2 公顷 -> 32000 m²
+        self.assertEqual(cands["above_ground_area"]["value"], 24000)
+        self.assertEqual(cands["underground_area"]["value"], 9500)
+        self.assertEqual(cands["duration_months"]["value"], 30)
+        self.assertEqual(cands["geotech_bearing"]["value"], 190)
+
+        xlsx_bytes = _make_sample_xlsx_bytes()
+        xlsx_pages = doc_parser.parse_document_bytes("投资估算.xlsx", xlsx_bytes)
+        self.assertEqual(xlsx_pages[0]["page"], "Sheet:投资估算表")
+        xcands = {c["slot_key"]: c for c in doc_parser.extract_slots_deterministic(xlsx_pages)}
+        self.assertAlmostEqual(xcands["eng_cost"]["value"], 21000.5, places=2)
+        self.assertAlmostEqual(xcands["other_cost"]["value"], 1950.25, places=2)
+        self.assertEqual(xcands["air_defense_parking"]["value"], 48)
+
+        pdf_bytes = _make_sample_pdf_bytes(["Site area 24000 m2", "fak=185 kPa", "hvac 520 kW"])
+        pdf_pages = doc_parser.parse_document_bytes("geo.pdf", pdf_bytes)
+        self.assertEqual(pdf_pages[0]["page"], "P1")
+        self.assertIn("fak=185 kPa", pdf_pages[0]["text"])
+
+    # ---- 3. Calc Engine: Strict MISSING Propagation + Locked Block Protection + Sensitivity ----
+    def test_calc_strict_missing_and_locked_suggestion(self) -> None:
+        # Strict MISSING propagation on blank project (NEVER fill 0!)
+        blank = self.db.create_project("空白测算校验项目")
+        res_blank = calc_mod.recalc_project(self.db, blank["id"])
+        self.assertIsNone(res_blank["derived"]["total_students"])
+        self.assertIsNone(res_blank["derived"]["total_investment"])
+        self.assertIsNone(res_blank["derived"]["far"])
+        self.assertIsNone(res_blank["derived"]["civil_defense_area"])
+        # Partial input: set eng_cost ONLY, leave other_cost MISSING -> total_investment MUST remain None!
+        self.db.upsert_slot(blank["id"], "eng_cost", value=10000, status="confirmed")
+        res_partial = calc_mod.recalc_project(self.db, blank["id"])
+        self.assertIsNone(res_partial["derived"]["contingency_cost"])
+        self.assertIsNone(res_partial["derived"]["total_investment"])
+
+        # Now test Liangma-J demo: locked block protection + unlocked chip sync + interface trigger + sensitivity
+        self.db.ensure_demo_seeded()
+        locked_before = self.db.get_block("liangma-demo", "blk_ch05_2")
+        self.assertIsNotNone(locked_before)
+        self.assertTrue(locked_before["locked"])
+        orig_locked_html = locked_before["html_content"]
+
+        # Update class_count 24 -> 30 and hvac_load_kw 502 -> 560
+        self.db.upsert_slot("liangma-demo", "class_count", value=30, status="confirmed", owner="human")
+        self.db.upsert_slot("liangma-demo", "hvac_load_kw", value=560, status="confirmed", owner="human")
+        recalc = calc_mod.recalc_project(
+            self.db,
+            "liangma-demo",
+            explicit_changed={"class_count": (24, 30), "hvac_load_kw": (502, 560)},
+            create_suggestions_for_locked=True,
+        )
+        self.assertLess(recalc["elapsed_ms"], 500.0)
+        self.assertEqual(recalc["derived"]["total_students"], 1350)
+        self.assertEqual(recalc["derived"]["staff_count"], 105)
+        self.assertGreaterEqual(len(recalc["sensitivity"]), 4)
+
+        # Locked block html_content MUST NOT be overwritten, and MUST receive red-green suggestion_json
+        locked_after = self.db.get_block("liangma-demo", "blk_ch05_2")
+        self.assertEqual(locked_after["html_content"], orig_locked_html)
+        self.assertIsNotNone(locked_after["suggestion"])
+        self.assertIn("30 班", locked_after["suggestion"]["proposed_html"])
+
+        # Unlocked block blk_ch05_1 MUST have refreshed chip text
+        unlocked_after = self.db.get_block("liangma-demo", "blk_ch05_1")
+        self.assertIn("30 班", unlocked_after["html_content"])
+        self.assertIn("1,350 人", unlocked_after["html_content"])
+
+        # HVAC load change MUST trigger pending interface contract
+        self.assertTrue(any(i["param_key"] == "hvac_load_kw" and i["status"] == "pending" for i in recalc["triggered_interfaces"]))
+
+    # ---- 4. Verify V1-V10 + Auto-Fix ----
+    def test_verify_v1_v10_and_auto_fix(self) -> None:
+        self.db.ensure_demo_seeded()
+        # Inject V8 (病房), V9 (XXXX + Error!), V10 (GBJ50015-2003 & GB 50016-2014), V1 (ungrounded ref), V4 (13928)
+        self.db.upsert_block(
+            "liangma-demo",
+            {
+                "id": "blk_ch05_test_defects",
+                "chapter_id": "ch05",
+                "seq": 99,
+                "title": "测试缺陷段",
+                "stage": "ready",
+                "owner": "human",
+                "locked": True,  # Simulate human-edited locked block (AT-4!)
+                "html_content": (
+                    "<p>拟建病房及住院部区域，投资约 XXXX 万元，给排水按 GBJ50015-2003 与 GB 50016-2014 执行，"
+                    "旧校 13928 平方米数据，详见表 X，Error! Reference source not found "
+                    '<span class="cite-pill" data-ref-id="FAKE-REF-999">不存在规范</span></p>'
+                ),
+            },
+        )
+        lint = verify_mod.run_lint(self.db, "liangma-demo", persist=True)
+        rules_hit = {f["rule_id"] for f in lint["findings"]}
+        self.assertIn("V1", rules_hit)
+        self.assertIn("V4", rules_hit)
+        self.assertIn("V8", rules_hit)
+        self.assertIn("V9", rules_hit)
+        self.assertIn("V10", rules_hit)
+        self.assertFalse(lint["summary"]["pass"])
+
+        # Auto-fix V8 / V9 / V10 cleanly even when user edited the block
+        fixed = verify_mod.fix_lint_issues(self.db, "liangma-demo", respect_lock=False)
+        self.assertGreaterEqual(fixed["fixed_count"], 5)
+        blk_after = self.db.get_block("liangma-demo", "blk_ch05_test_defects")
+        self.assertNotIn("病房", blk_after["html_content"])
+        self.assertNotIn("住院部", blk_after["html_content"])
+        self.assertNotIn("XXXX", blk_after["html_content"])
+        self.assertNotIn("GBJ50015-2003", blk_after["html_content"])
+        self.assertNotIn("GB 50016-2014", blk_after["html_content"])
+        self.assertIn("GB 55020-2021", blk_after["html_content"])
+        self.assertIn("GB 55037-2022", blk_after["html_content"])
+
+        remaining_rules = {f["rule_id"] for f in fixed["findings"] if f["block_id"] == "blk_ch05_test_defects"}
+        self.assertNotIn("V8", remaining_rules)
+        self.assertNotIn("V9", remaining_rules)
+        self.assertNotIn("V10", remaining_rules)
+
+    # ---- 5. Three-Source Ref Engine (FTS5 + Upload + Web + Adopt) ----
+    def test_ref_engine_fts5_upload_and_precedence(self) -> None:
+        self.db.ensure_demo_seeded()
+        # Local FTS5 search for Chinese terms & GB 55xxx precedence
+        res_fire = ref_engine.search_refs(self.db, "liangma-demo", query="建筑防火")
+        self.assertGreater(len(res_fire), 0)
+        # Current GB 55037-2022 MUST rank above superseded GB 50016-2014
+        codes = [r["code"] for r in res_fire]
+        if "GB 55037-2022" in codes and "GB 50016-2014" in codes:
+            self.assertLess(codes.index("GB 55037-2022"), codes.index("GB 50016-2014"))
+
+        # Upload red-header policy -> highest priority ref_type='uploaded'
+        pol_bytes = "朝发改〔2025〕99号\n朝阳区高密度校园屋面运动场声学隔振专项造价指导意见。".encode("utf-8")
+        up_ref = ref_engine.upload_policy_file(self.db, "liangma-demo", "朝阳2025专项通知.txt", pol_bytes)
+        self.assertEqual(up_ref["ref_type"], "uploaded")
+        self.assertEqual(up_ref["code"], "朝发改〔2025〕99号")
+        res_up = ref_engine.search_refs(self.db, "liangma-demo", query="屋面运动场")
+        self.assertGreater(len(res_up), 0)
+        self.assertEqual(res_up[0]["id"], up_ref["id"])
+
+        # Web search via mock Tavily + adopt
+        web_res = ref_engine.run_web_policy_search(self.db, self.ai, "liangma-demo", query="北京 新能源 30% 补助")
+        self.assertEqual(len(web_res["results"]), 1)
+        self.assertIn("https://fgw.beijing.gov.cn", web_res["results"][0]["url"])
+        adopted = ref_engine.adopt_ref(self.db, "liangma-demo", web_res["results"][0]["id"], adopted=True)
+        self.assertTrue(adopted["ref"]["adopted"])
+
+    # ---- 6. Exporter DOCX & Data Request Round-Trip ----
+    def test_exporter_docx_and_data_request_round_trip(self) -> None:
+        self.db.ensure_demo_seeded()
+        # Update eng_cost to verify updated number appears in exported DOCX
+        self.db.upsert_slot("liangma-demo", "eng_cost", value=20491.64, status="confirmed", owner="human")
+        calc_mod.recalc_project(self.db, "liangma-demo", create_suggestions_for_locked=False)
+
+        fname, docx_bytes = exporter.build_report_docx(self.db, "liangma-demo")
+        self.assertTrue(fname.endswith(".docx"))
+        self.assertGreater(len(docx_bytes), 5000)
+
+        # Round-trip parse with python-docx
+        parsed_doc = docx.Document(io.BytesIO(docx_bytes))
+        full_text = "\n".join(p.text for p in parsed_doc.paragraphs)
+        for t in parsed_doc.tables:
+            for row in t.rows:
+                full_text += "\n" + " ".join(c.text for c in row.cells)
+        self.assertIn("20,491.64", full_text)
+        self.assertIn("23,515.56", full_text)  # (20491.64 + 1904.13) * 1.05
+        self.assertNotIn("XXXX", full_text)
+
+        # Data Request DOCX + MD
+        dr = exporter.build_data_request(self.db, "liangma-demo")
+        self.assertGreater(len(dr["items"]), 0)
+        # Verify priority descending sort
+        scores = [it["priority_score"] for it in dr["items"]]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+        dr_doc = docx.Document(io.BytesIO(dr["docx_bytes"]))
+        self.assertGreaterEqual(len(dr_doc.tables), 1)
+
+        # Review brief MD
+        rb = exporter.build_review_brief(self.db, "liangma-demo")
+        self.assertIn("风险分级审校简报", rb["markdown"])
+        self.assertIn("V1–V10", rb["markdown"])
+
+    # ---- 6b. Exporter Rich HTML -> Native Word Tables, Subheadings, Lists & Live SlotChips ----
+    def test_exporter_rich_html_native_tables_lists_and_chips(self) -> None:
+        self.db.ensure_demo_seeded()
+        # Update live slot values so chip rendering inside BOTH paragraphs & tables is verified
+        self.db.upsert_slot("liangma-demo", "class_count", value=36, status="confirmed", owner="human")
+        self.db.upsert_slot("liangma-demo", "eng_cost", value=20491.64, status="confirmed", owner="human")
+        calc_mod.recalc_project(self.db, "liangma-demo", create_suggestions_for_locked=False)
+
+        rich_html = (
+            "<h3>5.3.1 单体方案比选与投资汇总</h3>"
+            "<h4>关键设计要点</h4>"
+            "<p>本项目按 <strong><span class=\"slot-chip\" data-slot-key=\"class_count\">24 班</span></strong> "
+            "（<em>在校生 <span class=\"slot-chip\" data-slot-key=\"total_students\">1,080 人</span></em>）统筹布局，"
+            "预留专项参数 XXXX 待详勘核实。</p>"
+            "<ul>"
+            "<li>教学楼：地上4层，满足 <span class=\"cite-pill\" data-ref-id=\"GB50099\">GB 50099-2011 §4.3.2</span>。</li>"
+            "<li>新能源系统：可再生能源占比 100%，满足京发改〔2023〕1309号。</li>"
+            "</ul>"
+            "<ol>"
+            "<li>完成前期立项审批</li>"
+            "<li>开展施工图设计与财评审核</li>"
+            "</ol>"
+            "<table>"
+            "<caption>表 5-99 方案经济指标实时对照表</caption>"
+            "<thead><tr><th>指标项</th><th>实时口径</th><th>备注</th></tr></thead>"
+            "<tbody>"
+            "<tr><td>办学规模</td><td><span class=\"slot-chip\" data-slot-key=\"class_count\">24 班</span></td><td>完中</td></tr>"
+            "<tr><td>估算总投资</td><td><span class=\"slot-chip\" data-slot-key=\"total_investment\">22,652.79 万元</span></td><td>含5%预备费</td></tr>"
+            "<tr><td>待补地勘</td><td colspan=\"2\">参数 XXXX 转提资单</td></tr>"
+            "</tbody>"
+            "</table>"
+            "<div><table>"
+            "<tr><td>无表头第一列</td><td>无表头第二列</td><td>无表头第三列</td></tr>"
+            "<tr><td>不规则行仅一列</td></tr>"
+            "</table></div>"
+        )
+        self.db.upsert_block(
+            "liangma-demo",
+            {
+                "id": "blk_ch05_rich_export_test",
+                "chapter_id": "ch05",
+                "seq": 98,
+                "title": "5.3 富媒体表格与列表导出验证段",
+                "stage": "ready",
+                "owner": "ai",
+                "locked": False,
+                "html_content": rich_html,
+                "slot_keys": ["class_count", "total_students", "total_investment"],
+                "ref_ids": ["GB50099"],
+            },
+        )
+
+        _fname, docx_bytes = exporter.build_report_docx(self.db, "liangma-demo")
+        parsed_doc = docx.Document(io.BytesIO(docx_bytes))
+
+        para_texts = [p.text for p in parsed_doc.paragraphs]
+        all_para_joined = "\n".join(para_texts)
+        all_table_texts: List[str] = []
+        for tbl in parsed_doc.tables:
+            tbl_rows = ["\t".join(c.text for c in r.cells) for r in tbl.rows]
+            all_table_texts.append("\n".join(tbl_rows))
+        all_tables_joined = "\n\n".join(all_table_texts)
+
+        # Verify native Word tables were created for our 2 HTML tables (plus cover/summary/demo/appendix tables)
+        # Cover + summary + 3 liangma_demo body tables + 2 new body tables + sensitivity + refs + files >= 10
+        self.assertGreaterEqual(len(parsed_doc.tables), 9)
+
+        # Find our specific injected table in native Word tables and verify LIVE recalculated SlotChips inside cells!
+        matched_tbl = next((t for t in parsed_doc.tables if t.rows[0].cells[0].text == "指标项"), None)
+        self.assertIsNotNone(matched_tbl, "HTML <table> with <thead> must render as a native Word table")
+        self.assertEqual(len(matched_tbl.rows), 4)
+        self.assertEqual(len(matched_tbl.columns), 3)
+        self.assertEqual(matched_tbl.rows[1].cells[1].text, "36 班")
+        self.assertEqual(matched_tbl.rows[2].cells[1].text, "23,515.56 万元")
+        self.assertNotIn("XXXX", matched_tbl.rows[3].cells[1].text)
+        self.assertIn("资料待补", matched_tbl.rows[3].cells[1].text)
+
+        # Verify headerless uneven-column table rendered cleanly as a native Word table
+        uneven_tbl = next((t for t in parsed_doc.tables if t.rows[0].cells[0].text == "无表头第一列"), None)
+        self.assertIsNotNone(uneven_tbl, "Headerless uneven-column HTML <table> must render as native Word table")
+        self.assertEqual(len(uneven_tbl.rows), 2)
+        self.assertEqual(len(uneven_tbl.columns), 3)
+        self.assertEqual(uneven_tbl.rows[1].cells[0].text, "不规则行仅一列")
+
+        # Verify NO '|'-flattened table lines leaked into body paragraphs!
+        for pt in para_texts:
+            self.assertNotIn("指标项 |", pt)
+            self.assertNotIn("无表头第一列 |", pt)
+            self.assertNotIn("实验楼（带连廊） |", pt)
+            self.assertNotIn("地源热泵机组 |", pt)
+
+        # Verify subheadings (h3/h4), lists (ul/ol), live chips in paragraphs, caption, and ZERO raw XXXX!
+        self.assertIn("5.3.1 单体方案比选与投资汇总", all_para_joined)
+        self.assertIn("关键设计要点", all_para_joined)
+        self.assertIn("表 5-99 方案经济指标实时对照表", all_para_joined)
+        self.assertIn("36 班", all_para_joined)
+        self.assertIn("1,620 人", all_para_joined)
+        self.assertIn("完成前期立项审批", all_para_joined)
+        self.assertIn("教学楼：地上4层", all_para_joined)
+        self.assertNotIn("XXXX", all_para_joined)
+        self.assertNotIn("XXXX", all_tables_joined)
+
+    # ---- 6c. Concurrent 4-Thread Wave DB Write Stress Test ----
+    def test_db_concurrent_wave_writes_stress(self) -> None:
+        proj = self.db.create_project("四线程并发波次压测项目")
+        pid = proj["id"]
+
+        # Verify SQLite PRAGMAs (WAL + busy_timeout >= 30000)
+        with self.db._connect(self.db.project_db_path(pid)) as conn:
+            jm = conn.execute("PRAGMA journal_mode").fetchone()[0]
+            bt = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+        self.assertEqual(str(jm).lower(), "wal")
+        self.assertGreaterEqual(int(bt), 30000)
+
+        wave1_chapters = ["ch02", "ch03", "ch04", "ch05"]
+        job = self.db.create_wave_job(
+            pid,
+            [{"chapter_id": cid, "wave": 1, "status": "running"} for cid in wave1_chapters],
+        )
+        job_id = job["id"]
+        iterations = 20
+
+        def worker(cid: str) -> int:
+            for i in range(iterations):
+                self.db.upsert_block(
+                    pid,
+                    {
+                        "id": f"blk_{cid}_w_{i}",
+                        "chapter_id": cid,
+                        "title": f"{cid} 并发段落 {i}",
+                        "stage": "ready",
+                        "owner": "ai",
+                        "html_content": f"<p>{cid} 第 {i} 次并发写入正文。</p>",
+                    },
+                )
+                self.db.update_wave_job(
+                    pid,
+                    job_id,
+                    append_log=f"[{cid}] step {i}",
+                )
+                if i % 5 == 0:
+                    self.db.upsert_slot(pid, f"stress_{cid}_{i}", label=f"压测{cid}-{i}", value=i + 1, status="confirmed")
+                    self.db.log_decision(pid, "stress_write", "block", f"blk_{cid}_w_{i}", {"i": i}, actor="ai")
+            return iterations
+
+        errors: List[Exception] = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            futs = [pool.submit(worker, cid) for cid in wave1_chapters]
+            for f in concurrent.futures.as_completed(futs):
+                try:
+                    self.assertEqual(f.result(), iterations)
+                except Exception as exc:
+                    errors.append(exc)
+
+        self.assertEqual(errors, [], f"Concurrent Wave writes must have zero lock errors, got: {errors}")
+
+        # Verify every single block and log entry landed intact without lost updates
+        for cid in wave1_chapters:
+            blks = self.db.get_chapter_blocks(pid, cid)
+            written = [b for b in blks if b["id"].startswith(f"blk_{cid}_w_")]
+            self.assertEqual(len(written), iterations)
+
+        final_job = self.db.get_latest_wave_job(pid)
+        self.assertIsNotNone(final_job)
+        # 1 initial log from create_wave_job + 4 * iterations appended logs
+        self.assertEqual(len(final_job["logs"]), 1 + 4 * iterations)
+
+    # ---- 6d. v0.2.0: Dimensionless Units & 4 Deterministic CIECC Schedules ----
+    def test_dimensionless_units_and_four_standard_tables(self) -> None:
+        # 1. Dimensionless unit suffix suppression
+        self.assertEqual(calc_mod.format_slot_display({"value": 0.85, "unit": "无", "status": "derived"}), "0.85")
+        self.assertEqual(calc_mod.format_slot_display({"value": "重点设防类（乙类）", "unit": "无", "status": "confirmed"}), "重点设防类（乙类）")
+        self.assertEqual(calc_mod.format_slot_display({"value": 0.8, "unit": "—", "status": "derived"}), "0.8")
+        self.assertEqual(calc_mod.format_slot_display({"value": 0.8, "unit": "None", "status": "derived"}), "0.8")
+        self.assertEqual(calc_mod.format_slot_display({"value": None, "unit": "无", "status": "missing"}), "待补充")
+        html_in = '<p>容积率 <span class="slot-chip" data-slot-key="far">0.85 无</span>，设防 <span class="slot-chip" data-slot-key="seismic_category">乙类 无</span></p>'
+        rendered, _ = calc_mod.render_slot_chips_in_html(
+            html_in,
+            {
+                "far": {"value": 0.85, "unit": "无", "status": "derived"},
+                "seismic_category": {"value": "重点设防类（乙类）", "unit": "无", "status": "confirmed"},
+            },
+        )
+        self.assertIn(">0.85<", rendered)
+        self.assertIn(">重点设防类（乙类）<", rendered)
+        self.assertNotIn(" 无", rendered)
+
+        # 2. Five deterministic schedules (T1..T5) on populated Liangma-J demo
+        self.db.ensure_demo_seeded()
+        slots = self.db.list_slots("liangma-demo")
+        vitals = calc_mod.compute_vitals(self.db, "liangma-demo")
+        refs = self.db.list_refs("liangma-demo")
+        tables = calc_mod.build_standard_tables(slots, vitals=vitals, refs=refs, pack_id="edu-school")
+        self.assertEqual([t["id"] for t in tables], ["T1", "T2", "T3", "T4", "T5"])
+        self.assertEqual([t["table_no"] for t in tables], ["表 1-1", "表 3-1", "表 7-1", "表 7-2", "表 7-3"])
+        self.assertEqual([t["chapter_id"] for t in tables], ["ch01", "ch03", "ch07", "ch07", "ch07"])
+
+        # T2 exact area closure: above-ground parts sum == 19,200; under parts sum == 8,228
+        t2 = tables[1]
+        above_parts = [float(r[3].replace(",", "")) for r in t2["rows"][:5]]
+        self.assertAlmostEqual(sum(above_parts), 19200.0, places=2)
+        under_parts = [float(r[3].replace(",", "")) for r in t2["rows"][6:9]]
+        self.assertAlmostEqual(sum(under_parts), 8228.0, places=2)
+        self.assertEqual(t2["rows"][-1][3], "27,428")
+
+        # T3 exact investment closure: eng sub-items == eng_cost, other sub-items == other_cost, total == 22,652.79
+        t3 = tables[2]
+        eng_parts = [float(r[2].replace(",", "")) for r in t3["rows"][1:4]]
+        self.assertAlmostEqual(sum(eng_parts), 19669.96, places=2)
+        other_parts = [float(r[2].replace(",", "")) for r in t3["rows"][5:8]]
+        self.assertAlmostEqual(sum(other_parts), 1904.13, places=2)
+        self.assertEqual(t3["rows"][-1][2], "22,652.79")
+
+        # T4 balanced multi-year funding with 30% renewable subsidy
+        t4 = tables[3]
+        self.assertIn("第1年 (万元)", t4["headers"])
+        self.assertIn("第2年 (万元)", t4["headers"])
+        self.assertEqual(t4["rows"][-1][2], "0.00")
+
+        # 3. Blank project strict 待补充 propagation in schedules
+        blank = self.db.create_project("空白附表测试")
+        b_tables = calc_mod.build_standard_tables(self.db.list_slots(blank["id"]), vitals=calc_mod.compute_vitals(self.db, blank["id"]))
+        self.assertEqual(b_tables[1]["rows"][-1][3], "待补充")
+        self.assertEqual(b_tables[2]["rows"][-1][2], "待补充")
+
+    # ---- 6e. v0.2.0: Zero-False-Positive V1 Citation Alias Matching ----
+    def test_v1_citation_alias_matching(self) -> None:
+        self.db.ensure_demo_seeded()
+        # Register GB 55019-2021, 京教建〔2018〕11号, 京人防发〔2020〕106号 (if not already seeded)
+        self.db.upsert_ref(
+            "liangma-demo",
+            {"id": "GB55019-2021", "ref_type": "standard", "code": "GB 55019-2021", "title": "建筑与市政工程无障碍通用规范", "status": "current", "adopted": 1},
+        )
+        self.db.upsert_ref(
+            "liangma-demo",
+            {"id": "EDU-01", "ref_type": "local", "code": "京教建〔2018〕11号", "title": "北京市中小学校办学条件标准", "status": "current", "adopted": 1},
+        )
+        self.db.upsert_block(
+            "liangma-demo",
+            {
+                "id": "blk_ch05_v1_alias_test",
+                "chapter_id": "ch05",
+                "seq": 97,
+                "title": "V1 别名引文验证段",
+                "stage": "ready",
+                "html_content": (
+                    '<p>依据 <span class="cite-pill" data-ref-id="GB55019">GB 55019-2021</span>、'
+                    '<span class="cite-pill" data-ref-id="ref_GB50099">GB 50099-2011</span>、'
+                    '<span class="cite-pill" data-ref-id="京教建2018_11号">京教建〔2018〕11号</span>、'
+                    '<span class="cite-pill" data-ref-id="京人防发2020_106号">京人防发〔2020〕106号</span> 及 '
+                    '<span class="cite-pill" data-ref-id="DB11-685">DB11/685-2021</span>，'
+                    '以及一个故意伪造的 <span class="cite-pill" data-ref-id="FAKE-UNREGISTERED-999">伪造规范</span>。</p>'
+                ),
+            },
+        )
+        res = verify_mod.run_lint_for_chapter(self.db, "liangma-demo", "ch05")
+        v1_hits = [f for f in res["findings"] if f["rule_id"] == "V1" and f["block_id"] == "blk_ch05_v1_alias_test"]
+        # ONLY the fake citation should fail V1; all 5 valid alias citations MUST pass with 0 false positives!
+        self.assertEqual(len(v1_hits), 1)
+        self.assertIn("FAKE-UNREGISTERED-999", v1_hits[0]["title"])
+
+    # ---- 6f. v0.2.0: CIECC DOCX (TOC, Headers/Footers, 4 Schedules) + Real OOXML Word Comment Round-Trip ----
+    def test_ciecc_docx_and_ooxml_word_comments_roundtrip(self) -> None:
+        self.db.ensure_demo_seeded()
+        # Ensure a dimensionless slot with unit='无' does NOT emit '无' in exported DOCX
+        self.db.upsert_slot("liangma-demo", "far", value=0.8, unit="无", status="derived")
+        _fname, docx_bytes = exporter.build_report_docx(self.db, "liangma-demo")
+
+        # 1. Inspect raw OOXML structure for TOC, PAGE/NUMPAGES, header, and updateFields
+        with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+            names = set(zf.namelist())
+            doc_xml = zf.read("word/document.xml").decode("utf-8")
+            settings_xml = zf.read("word/settings.xml").decode("utf-8")
+            hdr_xml = "".join(zf.read(n).decode("utf-8") for n in names if n.startswith("word/header"))
+            ftr_xml = "".join(zf.read(n).decode("utf-8") for n in names if n.startswith("word/footer"))
+
+        self.assertIn('TOC \\o "1-3"', doc_xml)
+        self.assertIn("updateFields", settings_xml)
+        self.assertIn("亮马J", hdr_xml)
+        self.assertIn("PAGE", ftr_xml)
+        self.assertIn("NUMPAGES", ftr_xml)
+
+        parsed_doc = docx.Document(io.BytesIO(docx_bytes))
+        all_paras = "\n".join(p.text for p in parsed_doc.paragraphs)
+        all_tbls = "\n".join(c.text for t in parsed_doc.tables for r in t.rows for c in r.cells)
+        self.assertIn("表 1-1 主要技术经济指标与规范对标表", all_paras)
+        self.assertIn("表 3-1 主要教学及辅助用房建筑面积分配表", all_paras)
+        self.assertIn("表 7-1 建设投资估算总表", all_paras)
+        self.assertIn("表 7-2 分年资金使用计划与筹措平衡表", all_paras)
+        self.assertNotIn("0.8 无", all_paras)
+        self.assertNotIn("0.8 无", all_tbls)
+        self.assertNotIn("XXXX", all_paras)
+        self.assertNotIn("XXXX", all_tbls)
+
+        # 2. Inject 2 real OOXML Word comments (word/comments.xml + w:commentRangeStart/End) into the exported DOCX
+        W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+        W = f"{{{W_NS}}}"
+        ET.register_namespace("w", W_NS)
+
+        out_buf = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(docx_bytes), "r") as zin, zipfile.ZipFile(out_buf, "w", zipfile.ZIP_DEFLATED) as zout:
+            doc_root = ET.fromstring(zin.read("word/document.xml"))
+            injected_targets = []
+            for p_elem in doc_root.iter(f"{W}p"):
+                txt = "".join(t.text or "" for t in p_elem.iter(f"{W}t"))
+                if "抗震设防" in txt and "c1" not in injected_targets:
+                    rs = ET.Element(f"{W}commentRangeStart", {f"{W}id": "1"})
+                    re_el = ET.Element(f"{W}commentRangeEnd", {f"{W}id": "1"})
+                    r_ref = ET.Element(f"{W}r")
+                    ET.SubElement(r_ref, f"{W}commentReference", {f"{W}id": "1"})
+                    p_elem.insert(0, rs)
+                    p_elem.append(re_el)
+                    p_elem.append(r_ref)
+                    injected_targets.append("c1")
+                elif "投资估算" in txt and "基本预备费" in txt and "c2" not in injected_targets:
+                    rs = ET.Element(f"{W}commentRangeStart", {f"{W}id": "2"})
+                    re_el = ET.Element(f"{W}commentRangeEnd", {f"{W}id": "2"})
+                    r_ref = ET.Element(f"{W}r")
+                    ET.SubElement(r_ref, f"{W}commentReference", {f"{W}id": "2"})
+                    p_elem.insert(0, rs)
+                    p_elem.append(re_el)
+                    p_elem.append(r_ref)
+                    injected_targets.append("c2")
+
+            self.assertEqual(len(injected_targets), 2)
+            comments_xml = (
+                f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                f'<w:comments xmlns:w="{W_NS}">'
+                f'<w:comment w:id="1" w:author="杨帆总工" w:date="2026-12-13T12:00:00Z">'
+                f'<w:p><w:r><w:t>请补充8度区金属阻尼器与屈曲约束支撑的减震增量造价估算。</w:t></w:r></w:p>'
+                f'</w:comment>'
+                f'<w:comment w:id="2" w:author="财评专家" w:date="2026-12-13T12:05:00Z">'
+                f'<w:p><w:r><w:t>请明确5%基本预备费计费基数及新能源30%市级补助资金到位节点。</w:t></w:r></w:p>'
+                f'</w:comment>'
+                f'</w:comments>'
+            ).encode("utf-8")
+
+            for item in zin.infolist():
+                if item.filename == "word/document.xml":
+                    zout.writestr(item, ET.tostring(doc_root, encoding="utf-8", xml_declaration=True))
+                else:
+                    zout.writestr(item, zin.read(item.filename))
+            zout.writestr("word/comments.xml", comments_xml)
+
+        commented_bytes = out_buf.getvalue()
+        extracted = doc_parser.extract_docx_comments(commented_bytes)
+        self.assertEqual(len(extracted), 2)
+        self.assertEqual(extracted[0]["author"], "杨帆总工")
+        self.assertIn("减震增量造价", extracted[0]["comment_text"])
+        self.assertIn("第5章", extracted[0]["chapter_hint"])
+        self.assertEqual(extracted[1]["author"], "财评专家")
+        self.assertIn("第7章", extracted[1]["chapter_hint"])
+
+        # 3. End-to-end HTTP test for GET /tables, POST /import-docx-comments, and POST /ai/waves/start {mode:'detailed'}
+        server = create_server(self.cfg, ai_engine=self.ai, auto_seed_demo=True)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{port}"
+        try:
+            with urllib.request.urlopen(f"{base}/api/projects/liangma-demo/tables", timeout=10) as r:
+                t_res = json.loads(r.read())
+                self.assertEqual(len(t_res["tables"]), 5)
+                self.assertEqual(t_res["tables"][0]["table_no"], "表 1-1")
+                self.assertEqual(t_res["tables"][4]["table_no"], "表 7-3")
+
+            # Preserve original locked block content check
+            orig_ch5_blks = {b["id"]: b["html_content"] for b in self.db.get_chapter_blocks("liangma-demo", "ch05")}
+
+            ctype, mp_body = _build_multipart(
+                {"generate_patches": "true"},
+                [("file", "亮马J_总工批注版.docx", commented_bytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")],
+            )
+            req_imp = urllib.request.Request(
+                f"{base}/api/projects/liangma-demo/import-docx-comments",
+                data=mp_body,
+                headers={"Content-Type": ctype},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_imp, timeout=10) as r:
+                imp_res = json.loads(r.read())
+            self.assertEqual(imp_res["imported_count"], 2)
+            self.assertEqual(imp_res["comments"][0]["chapter_id"], "ch05")
+            self.assertEqual(imp_res["comments"][1]["chapter_id"], "ch07")
+            self.assertTrue(all(c["suggestion_created"] for c in imp_res["comments"]))
+
+            # Verify html_content was NOT overwritten directly — suggestion card persisted instead!
+            for bid, orig_html in orig_ch5_blks.items():
+                cur_b = self.db.get_block("liangma-demo", bid)
+                self.assertEqual(cur_b["html_content"], orig_html)
+            matched_bid = imp_res["comments"][0]["block_id"]
+            self.assertIsNotNone(self.db.get_block("liangma-demo", matched_bid)["suggestion"])
+
+            # Verify mode="detailed" forwarded to start_wave_job
+            req_w = urllib.request.Request(
+                f"{base}/api/projects/liangma-demo/ai/waves/start",
+                data=json.dumps({"mode": "detailed"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_w, timeout=10) as r:
+                self.assertEqual(r.status, 202)
+            self.assertIn("start_wave_job:detailed", self.ai.calls)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    # ---- 6g. v0.3.0: Hospital Multi-Industry Pack, T1-T5 FIRR/FNPV, V8 Hospital Guard & DOCX ----
+    def test_hospital_pack_calc_firr_fnpv_v8_and_docx(self) -> None:
+        packs = self.db.list_packs()
+        pack_ids = [p["pack_id"] for p in packs]
+        self.assertIn("edu-school", pack_ids)
+        self.assertIn("hospital", pack_ids)
+
+        hosp = self.db.create_project("海淀区综合医院新建工程", pack_id="hospital", location="北京市海淀区")
+        hid = hosp["id"]
+        self.assertEqual(hosp["pack_id"], "hospital")
+
+        # Hospital project must NOT leak school GB 50099-2011 standard
+        h_refs = self.db.list_refs(hid)
+        self.assertGreaterEqual(len(h_refs), 10)
+        self.assertFalse(any("中小学校设计规范" in r["title"] for r in h_refs))
+        self.assertTrue(any("GB 51039-2014" in r["code"] or "建标 110-2021" in r["code"] for r in h_refs))
+
+        # Populate realistic 600-bed hospital slots
+        hosp_inputs = {
+            "bed_count": 600,
+            "outpatient_daily": 2400,
+            "site_area": 42000,
+            "above_ground_area": 52000,
+            "underground_area": 24000,
+            "building_floors": 9,
+            "building_height": 42,
+            "eng_cost": 46000,
+            "medical_equip_cost": 12000,
+            "other_cost": 6500,
+            "annual_medical_revenue": 14500,
+            "annual_operating_cost": 7200,
+            "duration_months": 24,
+            "seismic_intensity": 8,
+            "seismic_category": "重点设防类（乙类）",
+            "green_star": "二星级",
+        }
+        for k, v in hosp_inputs.items():
+            self.db.upsert_slot(hid, k, value=v, status="confirmed", owner="human", _touch=False)
+
+        recalc = calc_mod.recalc_project(self.db, hid, create_suggestions_for_locked=False)
+        self.assertEqual(recalc["derived"]["total_area"], 76000)
+        self.assertAlmostEqual(recalc["derived"]["far"], 1.24, places=2)
+        self.assertAlmostEqual(recalc["derived"]["area_per_bed"], 126.67, places=2)
+        self.assertEqual(recalc["derived"]["civil_defense_area"], 4680)
+        self.assertAlmostEqual(recalc["derived"]["contingency_cost"], 3225.0, places=2)
+        self.assertAlmostEqual(recalc["derived"]["total_investment"], 67725.0, places=2)
+        self.assertEqual(recalc["vitals"]["primary_scale_label"], "600 床")
+        self.assertIsNotNone(recalc["vitals"]["firr"])
+        self.assertIsNotNone(recalc["vitals"]["fnpv"])
+        self.assertIsNotNone(recalc["vitals"]["payback_years"])
+
+        # Verify bisection FIRR accuracy: true root lies strictly within ±0.01% of rounded 2-decimal FIRR
+        smap = {s["slot_key"]: s for s in self.db.list_slots(hid)}
+        cf_res = calc_mod.compute_financial_cashflow(smap, pack_id="hospital")
+        self.assertTrue(cf_res["complete"])
+        cfs = [y["net_cf"] for y in cf_res["yearly"]]
+        npv_lo = calc_mod._npv((cf_res["firr"] - 0.01) / 100.0, cfs)
+        npv_hi = calc_mod._npv((cf_res["firr"] + 0.01) / 100.0, cfs)
+        self.assertLessEqual(npv_lo * npv_hi, 0.0)
+
+        # Verify all 5 hospital tables T1..T5 exact closures
+        tables = calc_mod.build_standard_tables(recalc["slots"], vitals=recalc["vitals"], refs=h_refs, pack_id="hospital")
+        self.assertEqual([t["id"] for t in tables], ["T1", "T2", "T3", "T4", "T5"])
+        # T2 7 medical departments sum == 52,000; underground 3 items sum == 24,000; grand total == 76,000
+        t2_above = [float(r[3].replace(",", "")) for r in tables[1]["rows"][:7]]
+        self.assertAlmostEqual(sum(t2_above), 52000.0, places=2)
+        t2_under = [float(r[3].replace(",", "")) for r in tables[1]["rows"][8:11]]
+        self.assertAlmostEqual(sum(t2_under), 24000.0, places=2)
+        self.assertEqual(tables[1]["rows"][-1][3], "76,000")
+        # T3 investment total == 67,725.00 with medical equipment separately listed
+        self.assertEqual(tables[2]["rows"][-1][2], "67,725.00")
+        self.assertIn("大型医疗设备", tables[2]["rows"][4][1])
+        # T5 includes FIRR & FNPV
+        self.assertIn("FIRR", tables[4]["rows"][-1][1])
+
+        # Verify V8 hospital forbidden terms catch school contamination and fix-all clears it
+        self.db.upsert_block(
+            hid,
+            {
+                "id": "blk_ch05_hosp_v8",
+                "chapter_id": "ch05",
+                "seq": 2,
+                "title": "5.2 医疗工艺核查",
+                "stage": "ready",
+                "owner": "ai",
+                "html_content": "<p>本院区拟设30个教学班，生均建筑面积达标，配套标准操场。</p>",
+            },
+        )
+        lint = verify_mod.run_lint(self.db, hid, persist=True)
+        v8_hits = [f for f in lint["findings"] if f["rule_id"] == "V8" and f["block_id"] == "blk_ch05_hosp_v8"]
+        self.assertGreaterEqual(len(v8_hits), 3)
+        fixed = verify_mod.fix_lint_issues(self.db, hid)
+        blk_fixed = self.db.get_block(hid, "blk_ch05_hosp_v8")
+        self.assertNotIn("教学班", blk_fixed["html_content"])
+        self.assertNotIn("生均建筑面积", blk_fixed["html_content"])
+        self.assertNotIn("标准操场", blk_fixed["html_content"])
+
+        # Export hospital DOCX and verify 5 schedules (T1..T5), 600 床 cover, 0 '无' leaks, 0 'XXXX'
+        _hfname, h_docx = exporter.build_report_docx(self.db, hid)
+        hdoc = docx.Document(io.BytesIO(h_docx))
+        h_paras = "\n".join(p.text for p in hdoc.paragraphs)
+        h_tbls = "\n".join(c.text for t in hdoc.tables for r in t.rows for c in r.cells)
+        self.assertIn("600 床", h_tbls)
+        self.assertNotIn("办学规模", h_tbls)
+        self.assertIn("表 7-3 项目全投资财务现金流量与效益测算表", h_paras)
+        self.assertIn("FIRR", h_tbls)
+        self.assertNotIn(" 无", h_tbls)
+        self.assertNotIn("XXXX", h_paras + h_tbls)
+
+    # ---- 6h. v0.3.0: Quality Moats (ai_baseline_html Migration, Expert Edit Rate, Metamorphic Testing) ----
+    def test_quality_metrics_migration_and_metamorphic_both_packs(self) -> None:
+        # 1. Simulate legacy pre-v0.3.0 DB without ai_baseline_html -> verify auto-migration via ALTER TABLE!
+        legacy = self.db.create_project("旧库迁移验证项目", pack_id="edu-school")
+        lid = legacy["id"]
+        db_path = self.db.project_db_path(lid)
+        # Drop and recreate document_blocks without ai_baseline_html to mimic legacy 8888 DB
+        from backend import db as db_mod
+        db_mod._BLOCK_SCHEMA_MIGRATED.discard(str(db_path.resolve()))
+        conn = sqlite3.connect(str(db_path))
+        conn.execute("ALTER TABLE document_blocks RENAME TO document_blocks_old")
+        conn.execute(
+            """
+            CREATE TABLE document_blocks (
+                id TEXT PRIMARY KEY, chapter_id TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 1,
+                title TEXT NOT NULL, stage TEXT NOT NULL DEFAULT 'pending', owner TEXT NOT NULL DEFAULT 'ai',
+                locked INTEGER NOT NULL DEFAULT 0, html_content TEXT NOT NULL DEFAULT '',
+                raw_summary_html TEXT DEFAULT '', is_collapsed INTEGER NOT NULL DEFAULT 0,
+                slot_keys_json TEXT DEFAULT '[]', ref_ids_json TEXT DEFAULT '[]',
+                blank_meta_json TEXT, verdict_json TEXT, suggestion_json TEXT, updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO document_blocks
+            SELECT id, chapter_id, seq, title, stage, owner, locked, html_content,
+                   raw_summary_html, is_collapsed, slot_keys_json, ref_ids_json,
+                   blank_meta_json, verdict_json, suggestion_json, updated_at
+            FROM document_blocks_old
+            """
+        )
+        conn.execute("DROP TABLE document_blocks_old")
+        conn.commit()
+        conn.close()
+
+        # Reading via WorkbenchDB triggers automatic ALTER TABLE migration
+        blk_before = self.db.get_block(lid, "blk_ch01_1")
+        self.assertIsNotNone(blk_before)
+        self.assertIn("ai_baseline_html", blk_before)
+
+        # Now test HTTP routes: GET /api/packs, GET /metrics/quality, POST /audit/metamorphic on BOTH packs
+        self.db.ensure_demo_seeded()
+        hosp = self.db.create_project("蜕变测试医院项目", pack_id="hospital")
+        hid = hosp["id"]
+        for k, v in {
+            "bed_count": 600, "site_area": 42000, "above_ground_area": 52000, "underground_area": 24000,
+            "eng_cost": 46000, "medical_equip_cost": 12000, "other_cost": 6500,
+            "annual_medical_revenue": 14500, "annual_operating_cost": 7200, "duration_months": 24,
+        }.items():
+            self.db.upsert_slot(hid, k, value=v, status="confirmed", _touch=False)
+        calc_mod.recalc_project(self.db, hid, create_suggestions_for_locked=False)
+
+        server = create_server(self.cfg, ai_engine=self.ai, auto_seed_demo=True)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{port}"
+        try:
+            # GET /api/packs
+            with urllib.request.urlopen(f"{base}/api/packs", timeout=10) as r:
+                p_res = json.loads(r.read())
+                self.assertEqual([p["pack_id"] for p in p_res["packs"][:2]], ["edu-school", "hospital"])
+
+            # Simulate human edit on AI block blk_ch05_1 of liangma-demo -> Expert Edit Rate > 0!
+            orig_b = self.db.get_block("liangma-demo", "blk_ch05_1")
+            req_edit = urllib.request.Request(
+                f"{base}/api/projects/liangma-demo/blocks/blk_ch05_1",
+                data=json.dumps({"html_content": orig_b["html_content"] + "<p>总工补充：北侧实验楼屋顶预留光伏荷载与声学隔振详图。</p>"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="PATCH",
+            )
+            with urllib.request.urlopen(req_edit, timeout=10) as r:
+                self.assertEqual(r.status, 200)
+
+            with urllib.request.urlopen(f"{base}/api/projects/liangma-demo/metrics/quality", timeout=10) as r:
+                q_res = json.loads(r.read())
+                self.assertGreater(q_res["overall_edit_rate_per_1k"], 0.0)
+                self.assertGreaterEqual(q_res["edited_blocks"], 1)
+                self.assertGreaterEqual(q_res["locked_blocks"], 1)
+                self.assertEqual(len(q_res["per_chapter"]), 10)
+                ch5_q = next(c for c in q_res["per_chapter"] if c["chapter_id"] == "ch05")
+                self.assertGreater(ch5_q["diff_chars"], 0)
+
+            # Regression test (#74): PATCH /blocks/:bid sending BOTH html_content AND locked=1 on an AI block
+            # must still switch owner to 'human' and preserve ai_baseline_html (never overwrite baseline!).
+            ai_orig_html = "<p>本院区按照三级综合医院标准建设，设置600张床位，统筹门急诊、医技及住院流线。</p>"
+            self.db.upsert_block(
+                hid,
+                {
+                    "id": "blk_ch01_ai_edit",
+                    "chapter_id": "ch01",
+                    "seq": 2,
+                    "title": "1.2 建设方案概述",
+                    "stage": "ready",
+                    "owner": "ai",
+                    "locked": False,
+                    "html_content": ai_orig_html,
+                },
+            )
+            hosp_edited_html = ai_orig_html + "<p>总工复核：发热门诊严格落实三区两通道独立排风与负压留观病房。</p>"
+            req_edit_locked = urllib.request.Request(
+                f"{base}/api/projects/{hid}/blocks/blk_ch01_ai_edit",
+                data=json.dumps({"html_content": hosp_edited_html, "locked": 1}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="PATCH",
+            )
+            with urllib.request.urlopen(req_edit_locked, timeout=10) as r:
+                self.assertEqual(r.status, 200)
+                ed_blk = json.loads(r.read())["block"]
+                self.assertEqual(ed_blk["owner"], "human")
+                self.assertTrue(ed_blk["locked"])
+                self.assertEqual(ed_blk["ai_baseline_html"], ai_orig_html)
+                self.assertEqual(ed_blk["html_content"], hosp_edited_html)
+
+            with urllib.request.urlopen(f"{base}/api/projects/{hid}/metrics/quality", timeout=10) as r:
+                hq_res = json.loads(r.read())
+                self.assertGreater(hq_res["overall_edit_rate_per_1k"], 0.0)
+                self.assertEqual(hq_res["edited_blocks"], 1)
+                self.assertGreaterEqual(hq_res["locked_blocks"], 1)
+
+            # Metamorphic test on edu-school (liangma-demo) — verify 4/4 PASS & ZERO live DB mutation!
+            slots_school_before = {s["slot_key"]: s["value"] for s in self.db.list_slots("liangma-demo")}
+            req_mt1 = urllib.request.Request(
+                f"{base}/api/projects/liangma-demo/audit/metamorphic",
+                data=b"{}",
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_mt1, timeout=10) as r:
+                mt1 = json.loads(r.read())
+                self.assertEqual(mt1["pack_id"], "edu-school")
+                self.assertEqual(mt1["passed"], 4)
+                self.assertEqual(mt1["total"], 4)
+                self.assertEqual(mt1["pass_rate"], 100.0)
+                self.assertFalse(mt1["db_mutated"])
+            slots_school_after = {s["slot_key"]: s["value"] for s in self.db.list_slots("liangma-demo")}
+            self.assertEqual(slots_school_before, slots_school_after)
+
+            # Metamorphic test on hospital — verify 4/4 PASS & ZERO live DB mutation!
+            slots_hosp_before = {s["slot_key"]: s["value"] for s in self.db.list_slots(hid)}
+            req_mt2 = urllib.request.Request(
+                f"{base}/api/projects/{hid}/audit/metamorphic",
+                data=b"{}",
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_mt2, timeout=10) as r:
+                mt2 = json.loads(r.read())
+                self.assertEqual(mt2["pack_id"], "hospital")
+                self.assertEqual(mt2["passed"], 4)
+                self.assertEqual(mt2["total"], 4)
+                self.assertEqual(mt2["pass_rate"], 100.0)
+                self.assertFalse(mt2["db_mutated"])
+            slots_hosp_after = {s["slot_key"]: s["value"] for s in self.db.list_slots(hid)}
+            self.assertEqual(slots_hosp_before, slots_hosp_after)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    # ---- 7. End-to-End HTTP Server Route Tests ----
+    def test_http_server_full_api_lifecycle(self) -> None:
+        server = create_server(self.cfg, ai_engine=self.ai, auto_seed_demo=True)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{port}"
+
+        def req(
+            method: str,
+            path: str,
+            payload: Any = None,
+            raw_body: Optional[bytes] = None,
+            content_type: Optional[str] = None,
+        ) -> Tuple[int, bytes, Dict[str, str]]:
+            data = raw_body
+            hdrs: Dict[str, str] = {}
+            if payload is not None:
+                data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                hdrs["Content-Type"] = "application/json"
+            if content_type:
+                hdrs["Content-Type"] = content_type
+            r = urllib.request.Request(f"{base}{path}", data=data, headers=hdrs, method=method)
+            try:
+                with urllib.request.urlopen(r, timeout=10) as resp:
+                    return resp.status, resp.read(), dict(resp.headers.items())
+            except urllib.error.HTTPError as e:
+                return e.code, e.read(), dict(e.headers.items())
+
+        try:
+            # 1. Health & both /api/* and /apps/1212zz-writing/api/* prefixes
+            st, body, _ = req("GET", "/api/health")
+            self.assertEqual(st, 200)
+            h = json.loads(body)
+            self.assertTrue(h["ok"])
+            self.assertTrue(h["ai"]["configured"])
+
+            st2, _, _ = req("GET", "/apps/1212zz-writing/api/projects")
+            self.assertEqual(st2, 200)
+
+            # 2. Create new blank project
+            st, body, _ = req("POST", "/api/projects", {"name": "朝阳测试学校项目", "location": "北京市朝阳区"})
+            self.assertEqual(st, 201)
+            pid = json.loads(body)["project"]["id"]
+
+            # 3. Multipart upload .docx -> diffs -> apply-diffs -> recalc
+            docx_b = _make_sample_docx_bytes(
+                "拟建24班中学，每班45人，总用地面积24000m²，地上建筑面积19200m²，地下建筑面积8228m²，工程费用19669.96万元，工程建设其他费1904.13万元。"
+            )
+            ctype, mp_body = _build_multipart(
+                {"folder_cat": "方案设计提资"},
+                [("file", "提资说明.docx", docx_b, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")],
+            )
+            st, body, _ = req("POST", f"/api/projects/{pid}/files/upload", raw_body=mp_body, content_type=ctype)
+            self.assertEqual(st, 201)
+            up = json.loads(body)
+            fid = up["file"]["id"]
+            self.assertGreaterEqual(len(up["diffs"]), 5)
+
+            decisions = [{"diff_id": d["id"], "decision": "adopt"} for d in up["diffs"]]
+            st, body, _ = req("POST", f"/api/projects/{pid}/files/{fid}/apply-diffs", {"decisions": decisions})
+            self.assertEqual(st, 200)
+            applied = json.loads(body)
+            self.assertEqual(applied["vitals"]["class_count"], 24)
+            self.assertEqual(applied["vitals"]["total_students"], 1080)
+            self.assertAlmostEqual(applied["vitals"]["total_investment"], 22652.79, places=2)
+
+            # 4. Slot PATCH & locked block suggestion accept/dismiss
+            st, body, _ = req("PATCH", "/api/projects/liangma-demo/slots/class_count", {"value": 30})
+            self.assertEqual(st, 200)
+            s_upd = json.loads(body)
+            self.assertEqual(s_upd["vitals"]["total_students"], 1350)
+
+            st, body, _ = req("GET", "/api/projects/liangma-demo/chapters/ch05")
+            ch5 = json.loads(body)
+            locked_blk = next(b for b in ch5["blocks"] if b["id"] == "blk_ch05_2")
+            self.assertIsNotNone(locked_blk["suggestion"])
+
+            # Accept suggestion via API
+            st, body, _ = req("POST", "/api/projects/liangma-demo/blocks/blk_ch05_2/suggestion/accept", {})
+            self.assertEqual(st, 200)
+            acc = json.loads(body)
+            self.assertIsNone(acc["block"]["suggestion"])
+            self.assertIn("30 班", acc["block"]["html_content"])
+
+            # PATCH block with optional suggestion (frontend #8 request!)
+            st, body, _ = req(
+                "PATCH",
+                "/api/projects/liangma-demo/blocks/blk_ch05_2",
+                {"suggestion": {"id": "sug_br", "reason": "盲审建议", "proposed_html": "<p>补强</p>"}},
+            )
+            self.assertEqual(st, 200)
+            self.assertEqual(json.loads(body)["block"]["suggestion"]["id"], "sug_br")
+            self.assertIn("30 班", json.loads(body)["block"]["html_content"])
+
+            # 5. Audit: rubrics creation (including list scope_chapters!) + pin -> new project auto-inherits from review_rubric.yaml!
+            custom_q = "屋顶分布式光伏装机与校园建筑一体化设计是否核算发电收益？"
+            st, body, _ = req(
+                "POST",
+                f"/api/projects/{pid}/audit/rubrics",
+                {"question": custom_q, "category": "光伏专项", "scope_chapters": ["ch05", "ch07"]},
+            )
+            self.assertEqual(st, 201)
+            rub_created = json.loads(body)["rubric"]
+            self.assertEqual(rub_created["scope_chapters"], "ch05,ch07")
+            rid = rub_created["id"]
+
+            st, body, _ = req("POST", f"/api/projects/{pid}/audit/rubrics/{rid}/pin", {"pinned": True})
+            self.assertEqual(st, 200)
+            self.assertTrue(json.loads(body)["yaml_synced"])
+
+            st, body, _ = req("POST", "/api/projects", {"name": "继承常驻清单验证项目"})
+            self.assertEqual(st, 201)
+            pid2 = json.loads(body)["project"]["id"]
+            st, body, _ = req("GET", f"/api/projects/{pid2}/audit/rubrics")
+            self.assertEqual(st, 200)
+            questions = [r["question"] for r in json.loads(body)["rubrics"]]
+            self.assertIn(custom_q, questions)
+
+            # 6. Blind review, Interfaces sign-off, AI chat, slash, write-chapter, waves
+            st, body, _ = req("POST", "/api/projects/liangma-demo/audit/blind-review", {"chapter_id": "ch05"})
+            self.assertEqual(st, 200)
+            self.assertEqual(json.loads(body)["review"]["model"], "deepseek-reasoner")
+
+            st, body, _ = req("GET", "/api/projects/liangma-demo/interfaces")
+            self.assertEqual(st, 200)
+            ifcs = json.loads(body)["interfaces"]
+            self.assertGreaterEqual(len(ifcs), 1)
+            ifc_id = ifcs[0]["id"]
+            st, body, _ = req("POST", f"/api/projects/liangma-demo/interfaces/{ifc_id}/sign", {"signed_by": "电气总工"})
+            self.assertEqual(st, 200)
+            self.assertEqual(json.loads(body)["interface"]["status"], "signed")
+
+            st, body, _ = req("POST", "/api/projects/liangma-demo/ai/chat", {"message": "地源热泵补助比例是多少？", "chapter_id": "ch05"})
+            self.assertEqual(st, 200)
+            self.assertIn("地源热泵", json.loads(body)["reply"])
+
+            st, body, _ = req("POST", "/api/projects/liangma-demo/ai/slash", {"cmd": "/重算", "chapter_id": "ch05"})
+            self.assertEqual(st, 200)
+            self.assertTrue(json.loads(body)["ok"])
+
+            st, body, _ = req("POST", f"/api/projects/{pid}/ai/write-chapter", {"chapter_id": "ch02", "mode": "full"})
+            self.assertEqual(st, 200)
+            self.assertTrue(json.loads(body)["lint_summary"]["pass"])
+
+            st, body, _ = req("POST", f"/api/projects/{pid}/ai/waves/start", {})
+            self.assertEqual(st, 202)
+            st, body, _ = req("GET", f"/api/projects/{pid}/ai/waves/status")
+            self.assertEqual(st, 200)
+            self.assertEqual(json.loads(body)["job"]["status"], "done")
+
+            # 7. Binary DOCX & Data Request & Review Brief downloads
+            st, docx_raw, hdrs = req("GET", "/api/projects/liangma-demo/export/docx")
+            self.assertEqual(st, 200)
+            self.assertIn("wordprocessingml", hdrs.get("Content-Type", ""))
+            self.assertIn("attachment", hdrs.get("Content-Disposition", ""))
+            d_obj = docx.Document(io.BytesIO(docx_raw))
+            self.assertGreater(len(d_obj.paragraphs), 10)
+
+            st, dr_raw, _ = req("GET", "/api/projects/liangma-demo/export/data-request?format=docx")
+            self.assertEqual(st, 200)
+            self.assertGreater(len(dr_raw), 2000)
+
+            st, rb_raw, _ = req("GET", "/api/projects/liangma-demo/export/review-brief?format=md")
+            self.assertEqual(st, 200)
+            self.assertIn("风险分级审校简报", rb_raw.decode("utf-8"))
+
+            # 8. Delete temp project cleanup
+            st, body, _ = req("DELETE", f"/api/projects/{pid2}")
+            self.assertEqual(st, 200)
+            self.assertTrue(json.loads(body)["ok"])
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    # ---- 8. v0.4.0: Industrial Park Pack, Special-Bond DSCR, T1-T5, V8 Dual Guard, MT-P01..P04 & Illustrated DOCX ----
+    def test_industrial_park_calc_dscr_v8_metamorphic_and_illustrated_docx(self) -> None:
+        packs = self.db.list_packs()
+        pack_ids = [p["pack_id"] for p in packs]
+        self.assertIn("edu-school", pack_ids)
+        self.assertIn("hospital", pack_ids)
+        self.assertIn("industrial-park", pack_ids)
+
+        park = self.db.create_project("大兴区智造产业园专项债新建工程", pack_id="industrial-park", location="北京市大兴区")
+        pid = park["id"]
+        self.assertEqual(park["pack_id"], "industrial-park")
+
+        # Must NOT leak school or hospital core standards
+        p_refs = self.db.list_refs(pid)
+        self.assertGreaterEqual(len(p_refs), 10)
+        self.assertFalse(any("中小学校设计规范" in r["title"] for r in p_refs))
+        self.assertFalse(any("综合医院建筑设计规范" in r["title"] for r in p_refs))
+        self.assertTrue(any("72号" in r["code"] for r in p_refs))
+        self.assertTrue(any("94号" in r["code"] for r in p_refs))
+
+        park_inputs = {
+            "site_area_mu": 80,
+            "above_ground_area": 96000,
+            "underground_area": 24000,
+            "factory_area": 72000,
+            "rd_office_area": 18000,
+            "support_area": 6000,
+            "admin_land_ratio_pct": 5.8,
+            "building_floors": 5,
+            "building_height": 24,
+            "eng_cost": 36000,
+            "infra_cost": 4800,
+            "other_cost": 4200,
+            "special_bond_amount": 28000,
+            "bond_interest_rate_pct": 3.2,
+            "bond_term_years": 10,
+            "annual_rent_revenue": 5400,
+            "annual_service_revenue": 900,
+            "annual_operating_cost": 1350,
+            "occupancy_rate_pct": 90,
+            "duration_months": 24,
+            "seismic_intensity": 8,
+            "green_star": "二星级",
+            "geotech_bearing": 200,
+        }
+        for k, v in park_inputs.items():
+            self.db.upsert_slot(pid, k, value=v, status="confirmed", owner="human", _touch=False)
+
+        recalc = calc_mod.recalc_project(self.db, pid, create_suggestions_for_locked=False)
+        self.assertAlmostEqual(recalc["derived"]["site_area"], 53333.6, places=1)
+        self.assertEqual(recalc["derived"]["total_area"], 120000)
+        self.assertEqual(recalc["derived"]["leasable_area"], 90000)
+        self.assertAlmostEqual(recalc["derived"]["far"], 1.8, places=2)
+        self.assertAlmostEqual(recalc["derived"]["contingency_cost"], 2250.0, places=2)
+        self.assertAlmostEqual(recalc["derived"]["total_investment"], 47250.0, places=2)
+        self.assertAlmostEqual(recalc["derived"]["investment_intensity"], 590.62, delta=0.02)
+        self.assertGreaterEqual(recalc["derived"]["dscr"], 1.20)
+        self.assertEqual(recalc["vitals"]["primary_scale_label"], "80 亩")
+        self.assertIsNotNone(recalc["vitals"]["firr"])
+        self.assertIsNotNone(recalc["vitals"]["fnpv"])
+        self.assertIsNotNone(recalc["vitals"]["payback_years"])
+        self.assertGreaterEqual(recalc["vitals"]["dscr"], 1.20)
+
+        # Verify bisection FIRR root accuracy
+        smap = {s["slot_key"]: s for s in self.db.list_slots(pid)}
+        cf_res = calc_mod.compute_financial_cashflow(smap, pack_id="industrial-park")
+        self.assertTrue(cf_res["complete"])
+        self.assertEqual(cf_res["mode"], "special_bond_dscr")
+        self.assertTrue(cf_res["dscr_compliant"])
+        cfs = [y["net_cf"] for y in cf_res["yearly"]]
+        self.assertLessEqual(
+            calc_mod._npv((cf_res["firr"] - 0.01) / 100.0, cfs) * calc_mod._npv((cf_res["firr"] + 0.01) / 100.0, cfs),
+            0.0,
+        )
+
+        # Verify all 5 industrial-park schedules T1..T5 exact closures
+        tables = calc_mod.build_standard_tables(recalc["slots"], vitals=recalc["vitals"], refs=p_refs, pack_id="industrial-park")
+        self.assertEqual([t["id"] for t in tables], ["T1", "T2", "T3", "T4", "T5"])
+        self.assertEqual(tables[1]["rows"][-1][3], "120,000")
+        self.assertEqual(tables[2]["rows"][-1][2], "47,250.00")
+        self.assertIn("市政管网", tables[2]["rows"][4][1])
+        self.assertEqual(tables[4]["summary_metrics"]["mode"], "special_bond_dscr")
+        self.assertGreaterEqual(tables[4]["summary_metrics"]["dscr"], 1.20)
+
+        # Verify V8 catches BOTH school & hospital contamination and fix-all clears both
+        self.db.upsert_block(
+            pid,
+            {
+                "id": "blk_ch05_park_v8",
+                "chapter_id": "ch05",
+                "seq": 2,
+                "title": "5.2 产业园建筑工艺核查",
+                "stage": "ready",
+                "owner": "ai",
+                "html_content": "<p>本园区拟设24个教学班，并配套三层洁净手术部与住院部设施。</p>",
+            },
+        )
+        lint = verify_mod.run_lint(self.db, pid, persist=True)
+        v8_hits = [f for f in lint["findings"] if f["rule_id"] == "V8" and f["block_id"] == "blk_ch05_park_v8"]
+        self.assertGreaterEqual(len(v8_hits), 3)
+        verify_mod.fix_lint_issues(self.db, pid)
+        blk_fixed = self.db.get_block(pid, "blk_ch05_park_v8")
+        self.assertNotIn("教学班", blk_fixed["html_content"])
+        self.assertNotIn("洁净手术部", blk_fixed["html_content"])
+        self.assertNotIn("住院部", blk_fixed["html_content"])
+
+        # Verify MT-P01..P04 metamorphic tests pass 4/4 with ZERO live DB mutation
+        slots_before = {s["slot_key"]: s["value"] for s in self.db.list_slots(pid)}
+        mt = verify_mod.run_metamorphic_tests(self.db, pid)
+        self.assertEqual(mt["pack_id"], "industrial-park")
+        self.assertEqual(mt["passed"], 4)
+        self.assertEqual(mt["total"], 4)
+        self.assertEqual(mt["pass_rate"], 100.0)
+        self.assertFalse(mt["db_mutated"])
+        self.assertEqual([c["id"] for c in mt["cases"]], ["MT-P01", "MT-P02", "MT-P03", "MT-P04"])
+        self.assertEqual(slots_before, {s["slot_key"]: s["value"] for s in self.db.list_slots(pid)})
+
+        # Export illustrated DOCX -> verify 3 embedded high-DPI PNG images (word/media/image*.png) + T1..T5 + captions
+        import zipfile
+        _pfname, p_docx = exporter.build_report_docx(self.db, pid)
+        with zipfile.ZipFile(io.BytesIO(p_docx)) as zf:
+            media_pngs = [n for n in zf.namelist() if n.startswith("word/media/") and n.lower().endswith(".png")]
+            self.assertEqual(len(media_pngs), 3)
+            for mp in media_pngs:
+                raw_img = zf.read(mp)
+                self.assertTrue(raw_img.startswith(b"\x89PNG\r\n\x1a\n"))
+                self.assertGreater(len(raw_img), 5000)
+
+        pdoc = docx.Document(io.BytesIO(p_docx))
+        p_paras = "\n".join(p.text for p in pdoc.paragraphs)
+        p_tbls = "\n".join(c.text for t in pdoc.tables for r in t.rows for c in r.cells)
+        self.assertIn("80 亩", p_tbls)
+        self.assertIn("DSCR", p_tbls)
+        self.assertIn("图 3-1", p_paras)
+        self.assertIn("图 7-1", p_paras)
+        self.assertIn("图 7-2", p_paras)
+        self.assertNotIn("XXXX", p_paras + p_tbls)
+        self.assertNotIn(" 无", p_tbls)
+
+    # ---- 9. v0.4.0: Charts SVG/PNG HTTP Routes & Version Snapshots Diff/Restore Round-Trip ----
+    def test_charts_http_svg_png_and_snapshots_diff_restore_roundtrip(self) -> None:
+        park = self.db.create_project("快照与图表验证产业园", pack_id="industrial-park", location="北京市大兴区")
+        pid = park["id"]
+        for k, v in {
+            "site_area_mu": 80,
+            "above_ground_area": 96000,
+            "underground_area": 24000,
+            "factory_area": 72000,
+            "rd_office_area": 18000,
+            "support_area": 6000,
+            "eng_cost": 36000,
+            "infra_cost": 4800,
+            "other_cost": 4200,
+            "special_bond_amount": 28000,
+            "annual_rent_revenue": 5400,
+            "annual_service_revenue": 900,
+            "annual_operating_cost": 1350,
+            "occupancy_rate_pct": 90,
+            "duration_months": 24,
+        }.items():
+            self.db.upsert_slot(pid, k, value=v, status="confirmed", owner="human", _touch=False)
+        calc_mod.recalc_project(self.db, pid, create_suggestions_for_locked=False)
+
+        server = create_server(self.cfg, ai_engine=self.ai, auto_seed_demo=True)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{port}"
+        try:
+            # 1. GET /api/packs discovers all 3 packs in canonical order
+            with urllib.request.urlopen(f"{base}/api/packs", timeout=10) as r:
+                packs_res = json.loads(r.read())
+                self.assertEqual([p["pack_id"] for p in packs_res["packs"][:3]], ["edu-school", "hospital", "industrial-park"])
+
+            # 2. GET /charts -> 3 crisp SVG charts + valid PNG URLs
+            with urllib.request.urlopen(f"{base}/api/projects/{pid}/charts", timeout=10) as r:
+                ch_res = json.loads(r.read())
+                self.assertEqual(ch_res["pack_id"], "industrial-park")
+                self.assertEqual([c["id"] for c in ch_res["charts"]], ["C1", "C2", "C3"])
+                for c in ch_res["charts"]:
+                    self.assertIn("<svg", c["svg"])
+                    self.assertIn("</svg>", c["svg"])
+                    self.assertTrue(c["has_png"])
+                    self.assertTrue(c["png_url"].endswith(f"{c['id']}.png"))
+
+            # 3. GET /charts/C1.png, C2.png, C3.png -> valid image/png binaries
+            for cid in ("C1", "C2", "C3"):
+                with urllib.request.urlopen(f"{base}/api/projects/{pid}/charts/{cid}.png", timeout=10) as r:
+                    self.assertEqual(r.status, 200)
+                    self.assertEqual(r.headers.get("Content-Type"), "image/png")
+                    png_raw = r.read()
+                    self.assertTrue(png_raw.startswith(b"\x89PNG\r\n\x1a\n"))
+                    self.assertGreater(len(png_raw), 5000)
+
+            # 4. Create baseline snapshot -> mutate slot & block -> verify diff -> restore & verify safety snapshot
+            orig_blk = self.db.get_block(pid, "blk_ch01_1")
+            orig_html = orig_blk["html_content"]
+            req_snap = urllib.request.Request(
+                f"{base}/api/projects/{pid}/snapshots",
+                data=json.dumps({"label": "v1-baseline"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_snap, timeout=10) as r:
+                self.assertEqual(r.status, 201)
+                snap_obj = json.loads(r.read())["snapshot"]
+                sid = snap_obj["id"]
+                self.assertEqual(snap_obj["label"], "v1-baseline")
+                self.assertEqual(snap_obj["trigger_type"], "manual")
+
+            # Mutate site_area_mu: 80 -> 95 & modify blk_ch01_1
+            req_mut_slot = urllib.request.Request(
+                f"{base}/api/projects/{pid}/slots/site_area_mu",
+                data=json.dumps({"value": 95}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="PATCH",
+            )
+            with urllib.request.urlopen(req_mut_slot, timeout=10) as r:
+                self.assertEqual(json.loads(r.read())["vitals"]["site_area_mu"], 95)
+
+            req_mut_blk = urllib.request.Request(
+                f"{base}/api/projects/{pid}/blocks/blk_ch01_1",
+                data=json.dumps({"html_content": orig_html + "<p>临时扩充至95亩方案说明。</p>"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="PATCH",
+            )
+            with urllib.request.urlopen(req_mut_blk, timeout=10) as r:
+                self.assertEqual(r.status, 200)
+
+            # GET diff -> must catch BOTH slot_diffs (site_area_mu: 80 -> 95) AND block_diffs (blk_ch01_1 modified)
+            with urllib.request.urlopen(f"{base}/api/projects/{pid}/snapshots/{sid}/diff", timeout=10) as r:
+                diff_res = json.loads(r.read())
+                mu_diff = next((d for d in diff_res["slot_diffs"] if d["slot_key"] == "site_area_mu"), None)
+                self.assertIsNotNone(mu_diff)
+                self.assertEqual(mu_diff["snap_val"], 80)
+                self.assertEqual(mu_diff["current_val"], 95)
+                blk_diff = next((d for d in diff_res["block_diffs"] if d["block_id"] == "blk_ch01_1"), None)
+                self.assertIsNotNone(blk_diff)
+                self.assertEqual(blk_diff["status"], "modified")
+                self.assertGreater(blk_diff["current_chars"], blk_diff["snap_chars"])
+
+            # POST restore -> creates pre_restore safety snapshot & restores site_area_mu=80 and orig_html!
+            req_rest = urllib.request.Request(
+                f"{base}/api/projects/{pid}/snapshots/{sid}/restore",
+                data=b"{}",
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_rest, timeout=10) as r:
+                self.assertEqual(r.status, 200)
+                rest_res = json.loads(r.read())
+                self.assertEqual(rest_res["restored_snapshot_id"], sid)
+                self.assertTrue(rest_res["safety_snapshot_id"].startswith("snap_"))
+                self.assertEqual(rest_res["vitals"]["site_area_mu"], 80)
+                self.assertEqual(rest_res["vitals"]["primary_scale_label"], "80 亩")
+                self.assertAlmostEqual(rest_res["vitals"]["site_area"], 53333.6, places=1)
+
+            self.assertEqual(self.db.get_block(pid, "blk_ch01_1")["html_content"], orig_html)
+
+            with urllib.request.urlopen(f"{base}/api/projects/{pid}/snapshots", timeout=10) as r:
+                snaps = json.loads(r.read())["snapshots"]
+                self.assertGreaterEqual(len(snaps), 2)
+                self.assertTrue(any(s["trigger_type"] == "pre_restore" for s in snaps))
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    # ---- 10. v0.5.0: Live-Formula Excel (.xlsx) Workbook across ALL 3 Industry Packs ----
+    def test_v050_live_formula_xlsx_all_three_packs(self) -> None:
+        self.db.ensure_demo_seeded()
+
+        hosp = self.db.create_project("海淀三甲医院公式模型验证", pack_id="hospital", location="北京市海淀区")
+        hid = hosp["id"]
+        for k, v in {
+            "bed_count": 600, "outpatient_daily": 2400, "site_area": 42000, "above_ground_area": 52000,
+            "underground_area": 24000, "building_floors": 9, "building_height": 42, "eng_cost": 46000,
+            "medical_equip_cost": 12000, "other_cost": 6500, "annual_medical_revenue": 14500,
+            "annual_operating_cost": 7200, "duration_months": 24,
+        }.items():
+            self.db.upsert_slot(hid, k, value=v, status="confirmed", owner="human", _touch=False)
+
+        park = self.db.create_project("大兴智造园专项债公式验证", pack_id="industrial-park", location="北京市大兴区")
+        pid = park["id"]
+        for k, v in {
+            "site_area_mu": 80, "above_ground_area": 96000, "underground_area": 24000,
+            "factory_area": 72000, "rd_office_area": 18000, "support_area": 6000,
+            "admin_land_ratio_pct": 5.8, "building_floors": 5, "building_height": 24,
+            "eng_cost": 36000, "infra_cost": 4800, "other_cost": 4200, "special_bond_amount": 28000,
+            "bond_interest_rate_pct": 3.2, "bond_term_years": 10, "annual_rent_revenue": 5400,
+            "annual_service_revenue": 900, "annual_operating_cost": 1350, "occupancy_rate_pct": 90,
+            "duration_months": 24,
+        }.items():
+            self.db.upsert_slot(pid, k, value=v, status="confirmed", owner="human", _touch=False)
+
+        expected_sheets = [
+            "01_项目参数总览",
+            "02_T1_指标对标表",
+            "03_T2_功能面积分配表",
+            "04_T3_投资估算表",
+            "05_T4_资金筹措与分年计划",
+            "06_T5_12年现金流与财务评价",
+            "07_敏感性分析矩阵",
+        ]
+        bad_tokens = ("#REF!", "#DIV/0!", "#VALUE!", "#NAME?", "#N/A")
+
+        for proj_id, pack_id in [("liangma-demo", "edu-school"), (hid, "hospital"), (pid, "industrial-park")]:
+            fname, raw = excel_exporter.build_financial_xlsx(self.db, proj_id)
+            self.assertTrue(fname.endswith(".xlsx"))
+            self.assertTrue(raw.startswith(b"PK\x03\x04"))
+            wb = openpyxl.load_workbook(io.BytesIO(raw), data_only=False)
+            self.assertEqual(wb.sheetnames, expected_sheets)
+
+            all_formulas: List[str] = []
+            for sname in wb.sheetnames:
+                ws = wb[sname]
+                for row in ws.iter_rows(values_only=True):
+                    for cell_v in row:
+                        if cell_v is None:
+                            continue
+                        sval = str(cell_v)
+                        for bt in bad_tokens:
+                            self.assertNotIn(bt, sval, f"Found {bt} in {pack_id}/{sname}: {sval}")
+                        if sval.startswith("="):
+                            all_formulas.append(sval)
+
+            joined = "\n".join(all_formulas)
+            self.assertGreater(len(all_formulas), 80, f"{pack_id} expected >80 live formulas, got {len(all_formulas)}")
+            self.assertIn("=SUM(", joined)
+            self.assertIn("=ROUND(", joined)
+            self.assertIn("=IF(", joined)
+            self.assertIn("NPV(", joined)
+
+            if pack_id in {"hospital", "industrial-park"}:
+                self.assertIn("IRR(F5:F16)", joined)
+            if pack_id == "industrial-park":
+                self.assertIn("SUM(K7:K16)/SUM(J7:J16)", joined)
+                self.assertIn("<=0.07", joined)
+                self.assertIn(">=1.2", joined)
+            if pack_id == "edu-school":
+                self.assertIn("ABS(SUM(E5:E16))<0.01", joined)
+
+    # ---- 11. v0.5.0: HTTP /export/xlsx, /export/archive-zip & Real Chunked SSE /ai/chat/stream ----
+    def test_v050_archive_zip_and_sse_streaming_http(self) -> None:
+        park = self.db.create_project("v050归档与流式验证产业园", pack_id="industrial-park", location="北京市大兴区")
+        pid = park["id"]
+        for k, v in {
+            "site_area_mu": 80, "above_ground_area": 96000, "underground_area": 24000,
+            "factory_area": 72000, "rd_office_area": 18000, "support_area": 6000,
+            "admin_land_ratio_pct": 5.8, "eng_cost": 36000, "infra_cost": 4800, "other_cost": 4200,
+            "special_bond_amount": 28000, "bond_interest_rate_pct": 3.2, "bond_term_years": 10,
+            "annual_rent_revenue": 5400, "annual_service_revenue": 900, "annual_operating_cost": 1350,
+            "occupancy_rate_pct": 90, "duration_months": 24,
+        }.items():
+            self.db.upsert_slot(pid, k, value=v, status="confirmed", owner="human", _touch=False)
+        calc_mod.recalc_project(self.db, pid, create_suggestions_for_locked=False)
+
+        server = create_server(self.cfg, ai_engine=self.ai, auto_seed_demo=True)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{port}"
+        try:
+            # 1. GET /export/xlsx
+            with urllib.request.urlopen(f"{base}/api/projects/{pid}/export/xlsx", timeout=20) as r:
+                self.assertEqual(r.status, 200)
+                self.assertIn("spreadsheetml.sheet", r.headers.get("Content-Type", ""))
+                self.assertIn("attachment", r.headers.get("Content-Disposition", ""))
+                xlsx_raw = r.read()
+                wb = openpyxl.load_workbook(io.BytesIO(xlsx_raw), data_only=False)
+                self.assertEqual(len(wb.sheetnames), 7)
+
+            # 2. GET /export/archive-zip
+            with urllib.request.urlopen(f"{base}/api/projects/{pid}/export/archive-zip", timeout=30) as r:
+                self.assertEqual(r.status, 200)
+                self.assertEqual(r.headers.get("Content-Type"), "application/zip")
+                self.assertIn("attachment", r.headers.get("Content-Disposition", ""))
+                zip_raw = r.read()
+                self.assertTrue(zip_raw.startswith(b"PK\x03\x04"))
+
+            with zipfile.ZipFile(io.BytesIO(zip_raw)) as zf:
+                names = set(zf.namelist())
+                expected_members = {
+                    "00_交付清单与元数据_manifest.json",
+                    "01_可行性研究报告_报批详稿.docx",
+                    "02_投资估算与财务评价底稿_公式版.xlsx",
+                    "03_客户补充提资与确认单.docx",
+                    "04_风险分级审校简报.md",
+                    "05_图表原图/图3-1_面积构成.png",
+                    "05_图表原图/图7-1_投资构成.png",
+                    "05_图表原图/图7-2_12年现金流.png",
+                }
+                self.assertTrue(expected_members.issubset(names), f"Missing archive members: {expected_members - names}")
+
+                manifest = json.loads(zf.read("00_交付清单与元数据_manifest.json").decode("utf-8"))
+                self.assertEqual(manifest["project_id"], pid)
+                self.assertEqual(manifest["pack_id"], "industrial-park")
+                self.assertEqual(manifest["version"], "0.6.0")
+                self.assertEqual(manifest["tables_count"], 5)
+                self.assertEqual(manifest["charts_count"], 3)
+
+                # Verify nested DOCX opens cleanly with 3 PNGs
+                rep_bytes = zf.read("01_可行性研究报告_报批详稿.docx")
+                self.assertGreater(len(docx.Document(io.BytesIO(rep_bytes)).paragraphs), 10)
+                with zipfile.ZipFile(io.BytesIO(rep_bytes)) as dzip:
+                    d_pngs = [n for n in dzip.namelist() if n.startswith("word/media/") and n.endswith(".png")]
+                    self.assertEqual(len(d_pngs), 3)
+
+                # Verify nested XLSX opens cleanly with 7 sheets
+                wb2 = openpyxl.load_workbook(io.BytesIO(zf.read("02_投资估算与财务评价底稿_公式版.xlsx")), data_only=False)
+                self.assertEqual(len(wb2.sheetnames), 7)
+
+                # Verify nested Data Request DOCX & Review Brief MD & 3 raw PNGs
+                self.assertGreater(len(docx.Document(io.BytesIO(zf.read("03_客户补充提资与确认单.docx"))).paragraphs), 1)
+                self.assertIn("风险分级审校简报", zf.read("04_风险分级审校简报.md").decode("utf-8"))
+                for pth in (
+                    "05_图表原图/图3-1_面积构成.png",
+                    "05_图表原图/图7-1_投资构成.png",
+                    "05_图表原图/图7-2_12年现金流.png",
+                ):
+                    img_b = zf.read(pth)
+                    self.assertTrue(img_b.startswith(b"\x89PNG\r\n\x1a\n"))
+                    self.assertGreater(len(img_b), 5000)
+
+            # 3. POST /api/projects/:id/ai/chat/stream (both /api/* and /apps/1212zz-writing/api/*)
+            for prefix in ("/api", "/apps/1212zz-writing/api"):
+                req_sse = urllib.request.Request(
+                    f"{base}{prefix}/projects/{pid}/ai/chat/stream",
+                    data=json.dumps({"message": "请核对专项债 DSCR 与 7% 配套红线", "chapter_id": "ch07"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_sse, timeout=15) as r:
+                    self.assertEqual(r.status, 200)
+                    self.assertIn("text/event-stream", r.headers.get("Content-Type", ""))
+                    self.assertEqual(r.headers.get("X-Accel-Buffering"), "no")
+                    raw_sse = r.read().decode("utf-8")
+
+                events = []
+                for chunk in raw_sse.strip().split("\n\n"):
+                    for ln in chunk.splitlines():
+                        if ln.startswith("data: "):
+                            events.append(json.loads(ln[6:]))
+
+                etypes = [e["type"] for e in events]
+                self.assertEqual(etypes[0], "meta")
+                self.assertIn("thinking", etypes)
+                self.assertGreaterEqual(etypes.count("delta"), 2)
+                self.assertEqual(etypes[-1], "done")
+                self.assertIn("DSCR=1.29×", events[-1]["reply"])
+
+            # Verify streamed conversation persisted to chat_messages
+            msgs = self.db.list_chat_messages(pid)
+            self.assertTrue(any(m["role"] == "assistant" and "DSCR=1.29×" in m["content"] for m in msgs))
+
+            # Empty message returns 400 JSON cleanly before opening stream
+            req_bad = urllib.request.Request(
+                f"{base}/api/projects/{pid}/ai/chat/stream",
+                data=json.dumps({"message": "   "}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(req_bad, timeout=10)
+            self.assertEqual(ctx.exception.code, 400)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    # ---- 12. v0.6.0: StandardsGraphEngine (<20ms), Neighbor Expansion & Chapter Precedence Pruning ----
+    def test_v060_standards_graph_precedence_and_sub20ms_lookup(self) -> None:
+        # Build a clean STANDARD_JSONL_RUNTIME_V1 fixture in temp packs dir to test every edge type
+        tmp_packs = self.tmpdir / "test_jsonl_packs"
+        edu_dir = tmp_packs / "edu-school"
+        gb_dir = edu_dir / "jsonl_standards" / "GB-50099-2011"
+        rf_dir = edu_dir / "jsonl_standards" / "JING-RENFANG-2020-106"
+        gb_dir.mkdir(parents=True, exist_ok=True)
+        rf_dir.mkdir(parents=True, exist_ok=True)
+
+        (gb_dir / "standard.json").write_text(
+            json.dumps(
+                {
+                    "metadata": {"standard_code": "GB 50099-2011", "standard_title": "中小学校设计规范", "aliases": ["GB50099-2011"]},
+                    "runtime_contract": {"database": "DERIVED_NOT_STORED"},
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        (gb_dir / "mind_map.jsonl").write_text(
+            json.dumps({"node_id": "MM-4-3-2", "clause_no": "4.3.2", "title": "主要教学用房层数限制", "business_path": "4 场地和总平面 → 4.3 总平面 → 4.3.2"}, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        (gb_dir / "sources.jsonl").write_text(
+            "\n".join(
+                [
+                    json.dumps({"source_text_id": "STX-4-3-2", "source_kind": "clause", "clause_no": "4.3.2", "normalized_text_candidate": "各类小学的主要教学用房不应设在四层以上，各类中学的主要教学用房不应设在五层以上，建筑高度宜≤24m。", "pdf_pages": [17]}, ensure_ascii=False),
+                    json.dumps({"source_text_id": "EXP-4-3-2", "source_kind": "explanation", "clause_no": "4.3.2", "normalized_text_candidate": "为保障中小学生课间上下楼安全与紧急疏散速度，严格限定教学楼层数上限。", "pdf_pages": [86]}, ensure_ascii=False),
+                ]
+            ) + "\n",
+            encoding="utf-8",
+        )
+        (gb_dir / "rules.jsonl").write_text(
+            json.dumps({"rule_id": "R-4-3-2", "source_text_id": "STX-4-3-2", "clause_no": "4.3.2", "modality": "MANDATORY"}, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        (gb_dir / "tables.jsonl").write_text(
+            json.dumps({"table_id": "TBL-5-1-1", "table_no": "表 5.1.1", "title": "普通教室使用面积指标表", "headers": ["学校类型", "每班人数", "生均使用面积(m²)"], "rows": [["小学", "40", "1.36"], ["中学", "45", "1.39"]], "pdf_pages": [21]}, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        (gb_dir / "formulas.jsonl").write_text("", encoding="utf-8")
+        (gb_dir / "relations.jsonl").write_text(
+            "\n".join(
+                [
+                    json.dumps({"source_id": "EXP-4-3-2", "target_id": "STX-4-3-2", "relation_type": "EXPLAINS"}, ensure_ascii=False),
+                    json.dumps({"source_id": "R-4-3-2", "target_id": "TBL-5-1-1", "relation_type": "USES_TABLE"}, ensure_ascii=False),
+                    json.dumps({"source_id": "R-4-3-2", "target_id": "COND-1", "relation_type": "CONDITIONAL_ON", "note": "仅适用于主要教学用房（普通教室与实验室）"}, ensure_ascii=False),
+                    json.dumps({"source_id": "R-4-3-2", "target_id": "ch05", "relation_type": "SUPPORTS_REPORT_SECTION"}, ensure_ascii=False),
+                ]
+            ) + "\n",
+            encoding="utf-8",
+        )
+
+        (rf_dir / "standard.json").write_text(
+            json.dumps({"metadata": {"standard_code": "京人防发〔2020〕106号", "standard_title": "北京市结合民用建筑修建防空地下室审批管理规定"}}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        (rf_dir / "mind_map.jsonl").write_text(
+            json.dumps({"node_id": "MM-RF-1", "clause_no": "1", "title": "人防面积配建比例", "business_path": "京人防发〔2020〕106号 → 第1条"}, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        (rf_dir / "sources.jsonl").write_text(
+            json.dumps({"source_text_id": "STX-RF-1", "source_kind": "clause", "clause_no": "1", "normalized_text_candidate": "北京市新建民用建筑规划容积率≤1.5时，应按地上总建筑面积的9%配建防空地下室。", "pdf_pages": [1]}, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        (rf_dir / "rules.jsonl").write_text(
+            json.dumps({"rule_id": "R-RF-1", "source_text_id": "STX-RF-1", "clause_no": "1", "modality": "MANDATORY"}, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        (rf_dir / "formulas.jsonl").write_text(
+            json.dumps({"formula_id": "FRM-RF-9PCT", "formula_name": "北京人防配建面积公式", "linear_expression": "civil_defense_area >= above_ground_area * 0.09", "pdf_pages": [1]}, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        (rf_dir / "tables.jsonl").write_text("", encoding="utf-8")
+        (rf_dir / "relations.jsonl").write_text(
+            "\n".join(
+                [
+                    json.dumps({"source_id": "STX-RF-1", "target_id": "FRM-RF-9PCT", "relation_type": "USES_FORMULA"}, ensure_ascii=False),
+                    json.dumps({"source_id": "STX-RF-1", "target_id": "EXC-RF-1", "relation_type": "HAS_EXCEPTION", "note": "地质条件受限且经区人防办批准的，可申请易地建设"}, ensure_ascii=False),
+                    json.dumps({"source_id": "STX-RF-1", "target_id": "ch03", "relation_type": "SUPPORTS_REPORT_SECTION"}, ensure_ascii=False),
+                ]
+            ) + "\n",
+            encoding="utf-8",
+        )
+        (edu_dir / "standard_precedence.yaml").write_text(
+            """
+pack_id: edu-school
+version: "0.6.0"
+supersedes:
+  - old_code: "GB 50016-2014"
+    new_code: "GB 55037-2022"
+    new_title: "建筑防火通用规范"
+    reason: "全文强制替代旧版"
+local_overrides_national:
+  - id: "LOV-BJ-RF106"
+    local_code: "京人防发〔2020〕106号"
+    national_code: "GB 50038-2005"
+    alert_badge: "⚡ 优先适用：京人防发〔2020〕106号 优先于 GB 50038-2005（北京9%配建底线）"
+    rule_summary: "北京地区优先按地上总建面9%核定配建人防面积。"
+    chapter_scope: ["ch03", "ch05"]
+chapter_pruning_map:
+  ch05:
+    chapter_title: "第5章 项目建设方案"
+    pruning_summary: "102本 -> 5本核心建筑/消防/人防规范"
+    priority_standards:
+      - code: "GB 50099-2011"
+        title: "中小学校设计规范"
+        key_clauses: ["4.3.2"]
+      - code: "京人防发〔2020〕106号"
+        title: "北京市人防审批规定"
+        key_clauses: ["1"]
+    superseded_watch: ["GB 50016-2014"]
+    local_overrides: ["LOV-BJ-RF106"]
+""",
+            encoding="utf-8",
+        )
+
+        engine = StandardsGraphEngine(tmp_packs)
+        # Warm cache once, then assert <20ms lookup across normalized code variants!
+        _ = engine.get_clause_graph("edu-school", "GB 50099-2011", "4.3.2")
+        for code_var, cl_var in [("GB 50099-2011", "4.3.2"), ("GB50099-2011", "§4.3.2"), ("GB 50099—2011", "第4.3.2条")]:
+            res = engine.get_clause_graph("edu-school", code_var, cl_var)
+            self.assertLess(res["latency_ms"], 20.0)
+            self.assertEqual(len(res["clauses"]), 1)
+            cl = res["clauses"][0]
+            self.assertEqual(cl["modality"], "MANDATORY")
+            self.assertIn("4.3.2", cl["business_path"])
+            self.assertEqual(len(cl["explains"]), 1)
+            self.assertEqual(len(cl["tables"]), 1)
+            self.assertEqual(cl["tables"][0]["table_no"], "表 5.1.1")
+            self.assertEqual(len(cl["conditions"]), 1)
+
+        # Verify USES_FORMULA, HAS_EXCEPTION & local_overrides_national precedence notes
+        rf_res = engine.get_clause_graph("edu-school", "京人防发〔2020〕106号")
+        self.assertEqual(len(rf_res["clauses"]), 1)
+        rf_cl = rf_res["clauses"][0]
+        self.assertEqual(len(rf_cl["formulas"]), 1)
+        self.assertIn("0.09", rf_cl["formulas"][0]["linear_expression"])
+        self.assertEqual(len(rf_cl["exceptions"]), 1)
+        self.assertTrue(any("GB 50038-2005" in pn["text"] for pn in rf_cl["precedence_notes"]))
+
+        # Verify chapter pruning and graceful non-crash on packs without JSONL dirs
+        pruned = engine.prune_standards_for_chapter("edu-school", "ch05")
+        self.assertEqual(len(pruned["priority_standards"]), 2)
+        self.assertEqual(len(pruned["superseded_warnings"]), 1)
+        self.assertEqual(len(pruned["local_overrides"]), 1)
+        hosp_res = engine.search_clauses("hospital", query="床位")
+        self.assertEqual(hosp_res["clauses"], [])
+
+        # Also validate real repo packs/edu-school/standard_precedence.yaml & 5 JSONL packs load cleanly (<20ms)!
+        repo_engine = StandardsGraphEngine(_REPO_ROOT / "packs")
+        repo_prec = repo_engine.get_precedence("edu-school")
+        self.assertGreaterEqual(len(repo_prec["chapter_pruning_map"]), 10)
+        self.assertGreaterEqual(len(repo_prec["local_overrides_national"]), 3)
+        self.assertEqual(len(repo_engine.list_loaded_standards("edu-school")), 5)
+        real_gb = repo_engine.get_clause_graph("edu-school", "GB 50099-2011", "4.3.2")
+        self.assertLess(real_gb["latency_ms"], 20.0)
+        self.assertEqual(len(real_gb["clauses"]), 1)
+        self.assertGreaterEqual(len(real_gb["clauses"][0]["explains"]), 1)
+        self.assertGreaterEqual(len(real_gb["clauses"][0]["tables"]), 1)
+        real_rf = repo_engine.get_clause_graph("edu-school", "京人防发〔2020〕106号", "2.1")
+        self.assertLess(real_rf["latency_ms"], 20.0)
+        self.assertGreaterEqual(len(real_rf["clauses"][0]["formulas"]), 1)
+        self.assertTrue(any("GB 50038-2005" in pn["text"] for pn in real_rf["precedence_notes"]))
+
+    # ---- 13. v0.6.0: Batch Multi-File Upload, Blind-Review Patch Loop (V7 Lock) & Branded Cover DOCX ----
+    def test_v060_batch_upload_blind_review_patch_and_custom_cover_docx(self) -> None:
+        self.db.ensure_demo_seeded()
+        server = create_server(self.cfg, ai_engine=self.ai, auto_seed_demo=True)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{port}"
+        try:
+            # 1. /refs/precedence & /refs/graph HTTP endpoints
+            with urllib.request.urlopen(f"{base}/api/projects/liangma-demo/refs/precedence?chapter_id=ch05", timeout=10) as r:
+                self.assertEqual(r.status, 200)
+                pr = json.loads(r.read())
+                self.assertIn("supersedes", pr)
+                self.assertIn("chapter_pruned", pr)
+
+            with urllib.request.urlopen(f"{base}/api/projects/liangma-demo/refs/graph?chapter_id=ch05", timeout=10) as r:
+                self.assertEqual(r.status, 200)
+                gr = json.loads(r.read())
+                self.assertIn("clauses", gr)
+                self.assertIn("latency_ms", gr)
+
+            # 2. Multi-file batch upload with repeated 'files' multipart field & folder_cat=auto
+            req_np = urllib.request.Request(
+                f"{base}/api/projects",
+                data=json.dumps({"name": "批量提资验收学校", "pack_id": "edu-school"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_np, timeout=10) as r:
+                pid = json.loads(r.read())["project"]["id"]
+
+            f1 = _make_sample_docx_bytes("立项批复：拟建36班中学，每班45人，规划总用地面积32000m²。")
+            f2 = _make_sample_docx_bytes("建筑方案提资：地上建筑面积28000m²，地下建筑面积9000m²，工程费用26000万元，工程建设其他费3200万元。")
+            f3 = _make_sample_docx_bytes("专家评审纪要v2变更：地下建筑面积调整为11000m²，建设工期24个月。")
+            ctype, mp_body = _build_multipart(
+                {"folder_cat": "auto"},
+                [
+                    ("files", "01_发改立项与规划条件批复.docx", f1, "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+                    ("files", "02_建筑方案设计提资.docx", f2, "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+                    ("files", "03_专家评审会优化纪要_v2变更.docx", f3, "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+                ],
+            )
+            req_batch = urllib.request.Request(
+                f"{base}/api/projects/{pid}/files/upload-batch",
+                data=mp_body,
+                headers={"Content-Type": ctype},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_batch, timeout=20) as r:
+                self.assertEqual(r.status, 201)
+                bres = json.loads(r.read())
+                self.assertEqual(bres["uploaded_count"], 3)
+                self.assertEqual(bres["errors"], [])
+                cats = [x["folder_cat"] for x in bres["files"]]
+                self.assertEqual(cats, ["立项与规划批复", "方案设计提资", "专家评审纪要"])
+                self.assertGreaterEqual(bres["total_diffs"], 5)
+
+            # 3. Blind-review apply-patch on LOCKED block blk_ch05_2 -> V7 lock MUST preserve html_content!
+            orig_locked = self.db.get_block("liangma-demo", "blk_ch05_2")
+            self.assertTrue(orig_locked["locked"])
+            orig_html = orig_locked["html_content"]
+
+            req_patch = urllib.request.Request(
+                f"{base}/api/projects/liangma-demo/audit/blind-review/apply-patch",
+                data=json.dumps(
+                    {
+                        "chapter_id": "ch05",
+                        "block_id": "blk_ch05_2",
+                        "finding_title": "补充教学楼层数与控高强条核查",
+                        "finding_detail": "须明确引用 GB 50099-2011 §4.3.2 核验中学主要教学用房不超过五层。",
+                        "standard_code": "GB 50099-2011",
+                        "clause_no": "4.3.2",
+                    }
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_patch, timeout=15) as r:
+                self.assertEqual(r.status, 200)
+                pres = json.loads(r.read())
+                self.assertEqual(pres["block_id"], "blk_ch05_2")
+                self.assertTrue(pres["locked"])
+                self.assertEqual(pres["suggestion"]["source"], "blind_review")
+                self.assertIn("proposed_html", pres["suggestion"])
+
+            # Verify locked block's live html_content was NOT mutated before human accept!
+            after_patch_blk = self.db.get_block("liangma-demo", "blk_ch05_2")
+            self.assertEqual(after_patch_blk["html_content"], orig_html)
+            self.assertIsNotNone(after_patch_blk["suggestion"])
+
+            # Human clicks Accept Suggestion -> block updates cleanly!
+            req_acc = urllib.request.Request(
+                f"{base}/api/projects/liangma-demo/blocks/blk_ch05_2/suggestion/accept",
+                data=b"{}",
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_acc, timeout=10) as r:
+                self.assertEqual(r.status, 200)
+                acc_blk = json.loads(r.read())["block"]
+                self.assertIsNone(acc_blk["suggestion"])
+                self.assertIn("GB 50099-2011", acc_blk["html_content"])
+
+            # 4. Custom Word Report Cover & Typography Settings -> Verified in exported .docx!
+            custom_cfg = {
+                "client_org": "北京市丰台区教育委员会",
+                "author_org": "1212zz 智能工程咨询研究院",
+                "qualification_grade": "工程咨询单位甲级资信（建筑）",
+                "project_code": "FT-LZ-2026-001",
+                "report_date": "2026年12月",
+                "typography_preset": "modern_yahei",
+            }
+            req_es = urllib.request.Request(
+                f"{base}/api/projects/liangma-demo/settings/export",
+                data=json.dumps(custom_cfg, ensure_ascii=False).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="PATCH",
+            )
+            with urllib.request.urlopen(req_es, timeout=10) as r:
+                self.assertEqual(r.status, 200)
+                es_saved = json.loads(r.read())
+                for k, v in custom_cfg.items():
+                    self.assertEqual(es_saved[k], v)
+
+            with urllib.request.urlopen(f"{base}/api/projects/liangma-demo/settings/export", timeout=10) as r:
+                es_get = json.loads(r.read())
+                self.assertEqual(es_get["project_code"], "FT-LZ-2026-001")
+                self.assertEqual(es_get["typography_preset"], "modern_yahei")
+
+            with urllib.request.urlopen(f"{base}/api/projects/liangma-demo/export/docx", timeout=20) as r:
+                self.assertEqual(r.status, 200)
+                branded_docx = r.read()
+
+            bdoc = docx.Document(io.BytesIO(branded_docx))
+            all_text = "\n".join(
+                [p.text for p in bdoc.paragraphs]
+                + [c.text for t in bdoc.tables for row in t.rows for c in row.cells]
+                + [p.text for sec in bdoc.sections for p in sec.header.paragraphs]
+            )
+            for expected_str in (
+                "北京市丰台区教育委员会",
+                "1212zz 智能工程咨询研究院",
+                "工程咨询单位甲级资信（建筑）",
+                "FT-LZ-2026-001",
+                "2026年12月",
+            ):
+                self.assertIn(expected_str, all_text)
+            # Confirm modern_yahei applied to Normal style
+            self.assertEqual(bdoc.styles["Normal"].font.name, "Microsoft YaHei")
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

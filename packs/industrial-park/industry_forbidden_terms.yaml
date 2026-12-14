@@ -1,0 +1,125 @@
+pack_id: industrial-park
+version: "0.4.0"
+rule_id: V8
+description: 产业园区及标准厂房可研报告行业违禁脏词拦截表（同时专杀教育学校与医疗医院跨行业模板复制串词）
+
+forbidden_terms:
+  - term: 普通教室
+    category: school_leak
+    severity: blocker
+    replacement: 研发办公单元
+    reason: 产业园区可研报告严禁混入中小学“普通教室”用房名称（跨行业模板串词硬伤）。
+
+  - term: 教学班
+    category: school_leak
+    severity: blocker
+    replacement: 标准厂房单元
+    reason: 产业园区建设规模以用地亩数和厂房面积计，严禁混入学校“教学班”。
+
+  - term: 生均建筑面积
+    category: school_leak
+    severity: blocker
+    replacement: 亩均建筑面积
+    reason: 产业园区核心土地集约指标为容积率与亩均指标，严禁混入学校“生均建筑面积”。
+
+  - term: 生均用地
+    category: school_leak
+    severity: blocker
+    replacement: 固定资产投资强度
+    reason: 工业用地控制指标以自然资发〔2023〕72号为准，严禁混入教育项目“生均用地”。
+
+  - term: 环形跑道
+    category: school_leak
+    severity: blocker
+    replacement: 园区货运环道
+    reason: 属于学校田径运动场地设施，产业园区总图严禁混入“环形跑道”。
+
+  - term: 标准操场
+    category: school_leak
+    severity: blocker
+    replacement: 园区公共绿地
+    reason: 属于学校体育场地专名，产业园区可研严禁出现“标准操场”。
+
+  - term: 中小学校设计规范
+    category: school_leak
+    severity: blocker
+    replacement: 工业企业总平面设计规范
+    reason: 产业园区严禁串引教育建筑规范 GB 50099《中小学校设计规范》。
+
+  - term: 在校生人数
+    category: school_leak
+    severity: blocker
+    replacement: 园区就业人数
+    reason: 产业园区人口规模指标为入驻企业就业人数，严禁出现“在校生人数”。
+
+  - term: 办学规模
+    category: school_leak
+    severity: blocker
+    replacement: 园区建设规模
+    reason: 属于教育项目术语，产业园区应表述为“园区建设规模（亩/m²）”。
+
+  - term: 教职工编制
+    category: school_leak
+    severity: blocker
+    replacement: 园区运营管理定员
+    reason: 属于学校编制术语，产业园区严禁混入“教职工编制”。
+
+  - term: 住院部
+    category: hospital_leak
+    severity: blocker
+    replacement: 标准厂房区
+    reason: 产业园区可研严禁混入医疗医院“住院部”功能区名称。
+
+  - term: 洁净手术部
+    category: hospital_leak
+    severity: blocker
+    replacement: 洁净生产车间
+    reason: 属于医院医疗净化专名，产业园区电子/医药洁净空间应规范表述为“洁净厂房/洁净车间”。
+
+  - term: 床均面积
+    category: hospital_leak
+    severity: blocker
+    replacement: 亩均建筑面积
+    reason: 属于综合医院建标 110 考核指标，产业园区严禁出现“床均面积”。
+
+  - term: 医用气体
+    category: hospital_leak
+    severity: blocker
+    replacement: 工业工艺气体
+    reason: 属于医院生命支持系统术语，产业园区严禁混入“医用气体”。
+
+  - term: 综合医院建筑设计规范
+    category: hospital_leak
+    severity: blocker
+    replacement: 工业企业总平面设计规范
+    reason: 产业园区严禁串引医院规范 GB 51039《综合医院建筑设计规范》。
+
+  - term: 日门急诊量
+    category: hospital_leak
+    severity: blocker
+    replacement: 园区日货运与人流量
+    reason: 属于医院诊疗服务规模指标，产业园区可研严禁混入。
+
+  - term: 编制床位
+    category: hospital_leak
+    severity: blocker
+    replacement: 标准厂房可租单元
+    reason: 属于医院建设规模指标，产业园区严禁出现“编制床位”。
+
+  - term: 发热门诊
+    category: hospital_leak
+    severity: blocker
+    replacement: 园区综合服务中心
+    reason: 属于医院感染诊疗区专名，产业园区严禁混入“发热门诊”。
+
+  - term: 病房
+    category: hospital_leak
+    severity: blocker
+    replacement: 厂房生产单元
+    reason: 属于医院建筑用房术语，产业园区严禁出现“病房”。
+
+  - term: 手术室
+    category: hospital_leak
+    severity: blocker
+    replacement: 精密装配实验室
+    reason: 属于医院专有空间名称，产业园区可研严禁出现“手术室”。

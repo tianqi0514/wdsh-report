@@ -1,0 +1,3224 @@
+"""SQLite persistence layer (meta workbench.db + per-project 报告上下文.db) and pack loaders."""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import sqlite3
+import threading
+import time
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+import yaml
+
+from .config import WorkbenchConfig
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def make_id(prefix: str) -> str:
+    return f"{prefix}_{uuid.uuid4().hex[:10]}"
+
+
+def _to_json(val: Any) -> str:
+    return json.dumps(val, ensure_ascii=False)
+
+
+def _from_json(raw: Optional[str], default: Any) -> Any:
+    if raw is None or raw == "":
+        return default
+    try:
+        return json.loads(raw)
+    except Exception:
+        return default
+
+
+def parse_numeric(val: Any) -> Optional[float]:
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        return float(val)
+    s = str(val).strip().replace(",", "")
+    if not s or s.upper() in {"MISSING", "NULL", "NONE", "N/A", "待补", "缺失"}:
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def format_slot_value(val: Any) -> Any:
+    if val is None:
+        return None
+    num = parse_numeric(val)
+    if num is not None:
+        if abs(num - round(num)) < 1e-9:
+            return int(round(num))
+        return round(num, 2)
+    return str(val)
+
+
+def build_fts_tokens(text: str) -> str:
+    """Create CJK bigrams + alphanumeric tokens so SQLite FTS5 unicode61 matches Chinese cleanly."""
+    if not text:
+        return ""
+    tokens: List[str] = []
+    # Alphanumeric & standard code tokens (e.g., GB, 55020, 2021, DB11, 1309, 304)
+    for m in re.findall(r"[A-Za-z0-9][A-Za-z0-9._/\-]*", text):
+        tokens.append(m.lower())
+        parts = re.split(r"[._/\-]+", m.lower())
+        if len(parts) > 1:
+            tokens.extend(p for p in parts if p)
+    # CJK contiguous runs -> overlapping bigrams + unigrams for 1-char runs
+    for run in re.findall(r"[\u4e00-\u9fff]+", text):
+        if len(run) == 1:
+            tokens.append(run)
+        else:
+            for i in range(len(run) - 1):
+                tokens.append(run[i : i + 2])
+            if len(run) <= 6:
+                tokens.append(run)
+    # Deduplicate preserving order (limit size reasonably)
+    seen = set()
+    out = []
+    for t in tokens:
+        if t not in seen:
+            seen.add(t)
+            out.append(t)
+            if len(out) >= 4000:
+                break
+    return " ".join(out)
+
+
+# ==================== BUILT-IN FALLBACK DEFAULTS (overridden by packs/edu-school/*) ====================
+
+DEFAULT_CHAPTERS: List[Dict[str, Any]] = [
+    {"id": "ch01", "num": 1, "title": "概述", "wave": 3, "stage_label": "第三阶段 · 总纲收口", "required_clauses": ["304-2023"]},
+    {"id": "ch02", "num": 2, "title": "项目背景和建设必要性", "wave": 1, "stage_label": "第一阶段 · 基础方案", "required_clauses": ["304-2023"]},
+    {"id": "ch03", "num": 3, "title": "需求分析与产出方案", "wave": 1, "stage_label": "第一阶段 · 基础方案", "required_clauses": ["GB50099", "RF-106"]},
+    {"id": "ch04", "num": 4, "title": "项目选址与要素保障", "wave": 1, "stage_label": "第一阶段 · 基础方案", "required_clauses": ["GB50099"]},
+    {"id": "ch05", "num": 5, "title": "项目建设方案", "wave": 1, "stage_label": "第一阶段 · 基础方案", "required_clauses": ["GB50099", "GWY-744", "BJ-GREEN", "BJ-16", "DB11-685", "BJ-1309", "GB55037", "GB55020"]},
+    {"id": "ch06", "num": 6, "title": "项目运营方案", "wave": 2, "stage_label": "第二阶段 · 评估测算", "required_clauses": ["GB55037"]},
+    {"id": "ch07", "num": 7, "title": "投融资与财务方案", "wave": 2, "stage_label": "第二阶段 · 评估测算", "required_clauses": ["BJ-1309", "304-2023"]},
+    {"id": "ch08", "num": 8, "title": "影响效果分析", "wave": 2, "stage_label": "第二阶段 · 评估测算", "required_clauses": ["BJ-GREEN", "DB11-685"]},
+    {"id": "ch09", "num": 9, "title": "项目风险管控方案", "wave": 2, "stage_label": "第二阶段 · 评估测算", "required_clauses": ["304-2023"]},
+    {"id": "ch10", "num": 10, "title": "研究结论及建议", "wave": 3, "stage_label": "第三阶段 · 总纲收口", "required_clauses": ["304-2023"]},
+]
+
+DEFAULT_SLOT_SCHEMA: List[Dict[str, Any]] = [
+    {"slot_key": "class_count", "group_name": "办学规模", "label": "办学规模", "unit": "班", "formula": ""},
+    {"slot_key": "students_per_class", "group_name": "办学规模", "label": "每班人数上限", "unit": "人/班", "formula": ""},
+    {"slot_key": "total_students", "group_name": "办学规模", "label": "在校生总数", "unit": "人", "formula": "class_count × students_per_class", "derived": True},
+    {"slot_key": "staff_count", "group_name": "办学规模", "label": "教职工编制", "unit": "人", "formula": "(2.9 + 0.6) × class_count", "derived": True},
+    {"slot_key": "site_area", "group_name": "用地与建筑", "label": "总用地面积", "unit": "m²", "formula": ""},
+    {"slot_key": "above_ground_area", "group_name": "用地与建筑", "label": "地上建筑面积", "unit": "m²", "formula": ""},
+    {"slot_key": "underground_area", "group_name": "用地与建筑", "label": "地下建筑面积", "unit": "m²", "formula": ""},
+    {"slot_key": "total_area", "group_name": "用地与建筑", "label": "总建筑面积", "unit": "m²", "formula": "above_ground_area + underground_area", "derived": True},
+    {"slot_key": "building_height", "group_name": "用地与建筑", "label": "建筑控制高度", "unit": "m", "formula": ""},
+    {"slot_key": "far", "group_name": "用地与建筑", "label": "容积率", "unit": "", "formula": "above_ground_area / site_area", "derived": True},
+    {"slot_key": "land_per_student", "group_name": "用地与建筑", "label": "生均用地面积", "unit": "m²/人", "formula": "site_area / total_students", "derived": True},
+    {"slot_key": "area_per_student", "group_name": "用地与建筑", "label": "生均地上建筑面积", "unit": "m²/人", "formula": "above_ground_area / total_students", "derived": True},
+    {"slot_key": "civil_defense_area", "group_name": "用地与建筑", "label": "配建人防面积", "unit": "m²", "formula": "above_ground_area × 9%", "derived": True},
+    {"slot_key": "air_defense_parking", "group_name": "用地与建筑", "label": "人防停车位", "unit": "个", "formula": ""},
+    {"slot_key": "geotech_bearing", "group_name": "地勘与专项", "label": "地基承载力特征值", "unit": "kPa", "formula": ""},
+    {"slot_key": "hvac_load_kw", "group_name": "地勘与专项", "label": "暖通地源热泵负荷", "unit": "kW", "formula": ""},
+    {"slot_key": "duration_months", "group_name": "地勘与专项", "label": "建设工期", "unit": "个月", "formula": ""},
+    {"slot_key": "eng_cost", "group_name": "投资与补助", "label": "工程费用", "unit": "万元", "formula": ""},
+    {"slot_key": "other_cost", "group_name": "投资与补助", "label": "工程建设其他费", "unit": "万元", "formula": ""},
+    {"slot_key": "contingency_cost", "group_name": "投资与补助", "label": "基本预备费(5%)", "unit": "万元", "formula": "(eng_cost + other_cost) × 5%", "derived": True},
+    {"slot_key": "total_investment", "group_name": "投资与补助", "label": "估算总投资", "unit": "万元", "formula": "eng_cost + other_cost + contingency_cost", "derived": True},
+    {"slot_key": "renewable_energy_cost", "group_name": "投资与补助", "label": "新能源建设投资", "unit": "万元", "formula": ""},
+    {"slot_key": "renewable_subsidy", "group_name": "投资与补助", "label": "新能源30%市级补助", "unit": "万元", "formula": "renewable_energy_cost × 30% (京发改〔2023〕1309号)", "derived": True},
+]
+
+DEFAULT_HOSPITAL_SLOT_SCHEMA: List[Dict[str, Any]] = [
+    {"slot_key": "bed_count", "group_name": "医疗规模", "label": "总床位数", "unit": "床", "formula": ""},
+    {"slot_key": "outpatient_daily", "group_name": "医疗规模", "label": "日门急诊量", "unit": "人次/日", "formula": ""},
+    {"slot_key": "site_area", "group_name": "用地与建筑", "label": "总用地面积", "unit": "m²", "formula": ""},
+    {"slot_key": "above_ground_area", "group_name": "用地与建筑", "label": "地上建筑面积", "unit": "m²", "formula": ""},
+    {"slot_key": "underground_area", "group_name": "用地与建筑", "label": "地下建筑面积", "unit": "m²", "formula": ""},
+    {"slot_key": "total_area", "group_name": "用地与建筑", "label": "总建筑面积", "unit": "m²", "formula": "above_ground_area + underground_area", "derived": True},
+    {"slot_key": "far", "group_name": "用地与建筑", "label": "容积率", "unit": "", "formula": "above_ground_area / site_area", "derived": True},
+    {"slot_key": "area_per_bed", "group_name": "用地与建筑", "label": "床均建筑面积", "unit": "m²/床", "formula": "total_area / bed_count", "derived": True},
+    {"slot_key": "building_floors", "group_name": "用地与建筑", "label": "主楼地上层数", "unit": "层", "formula": ""},
+    {"slot_key": "building_height", "group_name": "用地与建筑", "label": "建筑控制高度", "unit": "m", "formula": ""},
+    {"slot_key": "civil_defense_area", "group_name": "用地与建筑", "label": "配建人防面积", "unit": "m²", "formula": "above_ground_area × 9%", "derived": True},
+    {"slot_key": "parking_spaces", "group_name": "用地与建筑", "label": "机动车停车位", "unit": "个", "formula": ""},
+    {"slot_key": "seismic_intensity", "group_name": "抗震与专项", "label": "抗震设防烈度", "unit": "度", "formula": ""},
+    {"slot_key": "seismic_category", "group_name": "抗震与专项", "label": "抗震设防类别", "unit": "", "formula": ""},
+    {"slot_key": "green_star", "group_name": "抗震与专项", "label": "绿色建筑星级", "unit": "", "formula": ""},
+    {"slot_key": "geotech_bearing", "group_name": "抗震与专项", "label": "地基承载力特征值", "unit": "kPa", "formula": ""},
+    {"slot_key": "duration_months", "group_name": "抗震与专项", "label": "建设工期", "unit": "个月", "formula": ""},
+    {"slot_key": "eng_cost", "group_name": "投资与财务", "label": "建安工程费用", "unit": "万元", "formula": ""},
+    {"slot_key": "medical_equip_cost", "group_name": "投资与财务", "label": "大型医疗设备购置费", "unit": "万元", "formula": ""},
+    {"slot_key": "other_cost", "group_name": "投资与财务", "label": "工程建设其他费", "unit": "万元", "formula": ""},
+    {"slot_key": "contingency_cost", "group_name": "投资与财务", "label": "基本预备费(5%)", "unit": "万元", "formula": "(eng_cost + medical_equip_cost + other_cost) × 5%", "derived": True},
+    {"slot_key": "total_investment", "group_name": "投资与财务", "label": "估算总投资", "unit": "万元", "formula": "eng_cost + medical_equip_cost + other_cost + contingency_cost", "derived": True},
+    {"slot_key": "annual_medical_revenue", "group_name": "投资与财务", "label": "达产年医疗业务收入", "unit": "万元/年", "formula": ""},
+    {"slot_key": "annual_operating_cost", "group_name": "投资与财务", "label": "达产年运营成本费用", "unit": "万元/年", "formula": ""},
+]
+
+DEFAULT_HOSPITAL_FORBIDDEN_TERMS: List[Dict[str, str]] = [
+    {"term": "普通教室", "reason": "教育建筑串词，严禁出现在综合医院可研中", "replacement": "标准诊室/病房"},
+    {"term": "教学班", "reason": "教育建筑规模指标串词，医院应使用床位数", "replacement": "护理单元/床位"},
+    {"term": "生均建筑面积", "reason": "教育建筑指标串词，医院应使用床均建筑面积", "replacement": "床均建筑面积"},
+    {"term": "生均用地", "reason": "教育建筑指标串词，医院应使用床均用地面积", "replacement": "床均用地面积"},
+    {"term": "环形跑道", "reason": "学校运动场地串词，医院项目中不得出现", "replacement": "康复活动庭院"},
+    {"term": "标准操场", "reason": "学校运动场地串词，医院项目中不得出现", "replacement": "院区绿化广场"},
+    {"term": "中小学校设计规范", "reason": "错误引用教育建筑规范，医院应引用 GB 51039-2014", "replacement": "综合医院建筑设计规范"},
+    {"term": "在校生人数", "reason": "教育建筑指标串词，医院应使用日门急诊量/总床位数", "replacement": "日门急诊量/住院床位数"},
+]
+
+DEFAULT_HOSPITAL_RUBRICS: List[Dict[str, Any]] = [
+    {"id": "rb_hosp_01", "category": "院感与流线", "question": "洁污分流、医患分流、感染疾病科独立分区与发热门诊三区两通道是否符合 GB 51039-2014？", "scope_chapters": "ch05", "is_team_pinned": 1},
+    {"id": "rb_hosp_02", "category": "规模对标", "question": "床均建筑面积是否对标《建标 110-2021》（110–116 m²/床）及七项医疗用房面积分配比例？", "scope_chapters": "ch03,ch05", "is_team_pinned": 1},
+    {"id": "rb_hosp_03", "category": "设备配置与造价", "question": "大型医疗设备购置费是否在投资估算中单列并说明乙类大型医用设备配置许可前置条件？", "scope_chapters": "ch05,ch07", "is_team_pinned": 1},
+    {"id": "rb_hosp_04", "category": "生命线保障", "question": "手术部/ICU双回路一级负荷（含柴油发电机应急电源）及医用气体汇流排冗余配置是否落实？", "scope_chapters": "ch05,ch06", "is_team_pinned": 1},
+    {"id": "rb_hosp_05", "category": "抗震减隔震", "question": "高烈度设防区综合医院是否依据国务院令第744号第16条与GB 55002-2021落实隔震减震措施？", "scope_chapters": "ch05,ch07,ch09", "is_team_pinned": 1},
+]
+
+DEFAULT_HOSPITAL_STANDARDS_KB: List[Dict[str, Any]] = [
+    {"id": "304-2023", "ref_type": "policy", "code": "发改投资规〔2023〕304号", "title": "政府投资项目可行性研究报告编写通用大纲", "status": "current", "superseded_by": "", "publisher": "国家发展改革委", "pub_date": "2023-03-29", "url": "https://www.ndrc.gov.cn/", "adopted": 1, "summary": "政府投资项目可研十章编写通用大纲。", "clauses": []},
+    {"id": "GB51039", "ref_type": "standard", "code": "GB 51039-2014", "title": "综合医院建筑设计规范", "status": "current", "superseded_by": "", "publisher": "住房和城乡建设部", "pub_date": "2014-08-27", "url": "", "adopted": 1, "summary": "规定综合医院总平面洁污分区、门诊急诊、医技、住院部、院感隔离及医疗工艺设计要求。", "clauses": [{"clause_no": "5.1.1", "title": "医疗功能分区与洁污流线", "text": "综合医院功能布局应满足医疗工艺流程，严格实行洁污分流、医患分流及人物分流。", "pdf_pages": "P18", "modality": "mandatory"}]},
+    {"id": "JB110-2021", "ref_type": "standard", "code": "建标 110-2021", "title": "综合医院建设标准", "status": "current", "superseded_by": "", "publisher": "国家卫健委/住建部", "pub_date": "2021-05-01", "url": "", "adopted": 1, "summary": "规定综合医院床均建筑面积指标（500–800床规模110–116 m²/床）及七项医疗用房面积分配比例。", "clauses": [{"clause_no": "第17条", "title": "床均建筑面积指标", "text": "综合医院七项基本用房床均建筑面积宜控制在110–116 m²/床，按需配套地下车库及科研教学用房。", "pdf_pages": "P6", "modality": "mandatory"}]},
+    {"id": "GB50333", "ref_type": "standard", "code": "GB 50333-2013", "title": "医院洁净手术部建筑技术规范", "status": "current", "superseded_by": "", "publisher": "住房和城乡建设部", "pub_date": "2013-11-29", "url": "", "adopted": 1, "summary": "规范洁净手术室分级（I–IV级）、洁污双通道及净化空调压差控制。", "clauses": []},
+    {"id": "GB50751", "ref_type": "standard", "code": "GB 50751-2012", "title": "医用气体工程技术规范", "status": "current", "superseded_by": "", "publisher": "住房和城乡建设部", "pub_date": "2012-01-21", "url": "", "adopted": 1, "summary": "规范医用氧气、负压吸引、压缩空气及备用汇流排冗余供气安全。", "clauses": []},
+    {"id": "GB55037", "ref_type": "standard", "code": "GB 55037-2022", "title": "建筑防火通用规范（全文强制）", "status": "current", "superseded_by": "", "publisher": "住房和城乡建设部", "pub_date": "2022-12-27", "url": "", "adopted": 1, "summary": "全文强制防火规范，替代 GB 50016-2014 强条，规定医院避难间与消防设施要求。", "clauses": []},
+    {"id": "GB55020", "ref_type": "standard", "code": "GB 55020-2021", "title": "建筑给水排水与节水通用规范（全文强制）", "status": "current", "superseded_by": "", "publisher": "住房和城乡建设部", "pub_date": "2021-09-08", "url": "", "adopted": 1, "summary": "全文强制给排水规范，替代 GBJ50015-2003。", "clauses": []},
+    {"id": "GB55002", "ref_type": "standard", "code": "GB 55002-2021", "title": "建筑与市政工程抗震通用规范（全文强制）", "status": "current", "superseded_by": "", "publisher": "住房和城乡建设部", "pub_date": "2021-07-30", "url": "", "adopted": 1, "summary": "三级医院属于重点设防类（乙类）建筑，须加强抗震与减隔震措施。", "clauses": []},
+    {"id": "GB55024", "ref_type": "standard", "code": "GB 55024-2022", "title": "建筑电气与智能化通用规范（全文强制）", "status": "current", "superseded_by": "", "publisher": "住房和城乡建设部", "pub_date": "2022-03-10", "url": "", "adopted": 1, "summary": "规定医院手术部、ICU、急诊等一级负荷中特别重要负荷须配置双电源及柴油发电机应急电源。", "clauses": []},
+    {"id": "GWY-744", "ref_type": "policy", "code": "国务院令第744号", "title": "建设工程抗震管理条例", "status": "current", "superseded_by": "", "publisher": "国务院", "pub_date": "2021-07-19", "url": "https://www.gov.cn/", "adopted": 1, "summary": "高烈度区新建医院等两区八大类建筑应当采用隔震减震技术。", "clauses": []},
+]
+
+DEFAULT_INDUSTRIAL_PARK_SLOT_SCHEMA: List[Dict[str, Any]] = [
+    {"slot_key": "site_area_mu", "group_name": "用地与规模", "label": "项目占地面积(亩)", "unit": "亩", "formula": ""},
+    {"slot_key": "site_area", "group_name": "用地与规模", "label": "总用地面积", "unit": "m²", "formula": "site_area_mu × 666.67", "derived": True},
+    {"slot_key": "above_ground_area", "group_name": "用地与规模", "label": "地上建筑面积", "unit": "m²", "formula": ""},
+    {"slot_key": "underground_area", "group_name": "用地与规模", "label": "地下建筑面积", "unit": "m²", "formula": ""},
+    {"slot_key": "total_area", "group_name": "用地与规模", "label": "总建筑面积", "unit": "m²", "formula": "above_ground_area + underground_area", "derived": True},
+    {"slot_key": "factory_area", "group_name": "建筑功能分配", "label": "标准厂房建筑面积", "unit": "m²", "formula": ""},
+    {"slot_key": "rd_office_area", "group_name": "建筑功能分配", "label": "研发办公建筑面积", "unit": "m²", "formula": ""},
+    {"slot_key": "support_area", "group_name": "建筑功能分配", "label": "配套服务设施面积", "unit": "m²", "formula": ""},
+    {"slot_key": "leasable_area", "group_name": "建筑功能分配", "label": "可租赁产业面积", "unit": "m²", "formula": "factory_area + rd_office_area", "derived": True},
+    {"slot_key": "admin_land_ratio_pct", "group_name": "用地与控制指标", "label": "行政办公及配套用地占比", "unit": "%", "formula": ""},
+    {"slot_key": "far", "group_name": "用地与控制指标", "label": "容积率", "unit": "", "formula": "above_ground_area / site_area", "derived": True},
+    {"slot_key": "building_density", "group_name": "用地与控制指标", "label": "建筑密度", "unit": "%", "formula": ""},
+    {"slot_key": "green_rate", "group_name": "用地与控制指标", "label": "绿地率", "unit": "%", "formula": ""},
+    {"slot_key": "building_floors", "group_name": "用地与控制指标", "label": "厂房地上层数", "unit": "层", "formula": ""},
+    {"slot_key": "building_height", "group_name": "用地与控制指标", "label": "建筑控制高度", "unit": "m", "formula": ""},
+    {"slot_key": "parking_spaces", "group_name": "用地与控制指标", "label": "机动车停车位", "unit": "个", "formula": ""},
+    {"slot_key": "seismic_intensity", "group_name": "地勘与专项", "label": "抗震设防烈度", "unit": "度", "formula": ""},
+    {"slot_key": "green_star", "group_name": "地勘与专项", "label": "绿色建筑星级", "unit": "", "formula": ""},
+    {"slot_key": "geotech_bearing", "group_name": "地勘与专项", "label": "地基承载力特征值", "unit": "kPa", "formula": ""},
+    {"slot_key": "duration_months", "group_name": "地勘与专项", "label": "建设工期", "unit": "个月", "formula": ""},
+    {"slot_key": "eng_cost", "group_name": "投资与专项债", "label": "建安工程费用", "unit": "万元", "formula": ""},
+    {"slot_key": "infra_cost", "group_name": "投资与专项债", "label": "市政管网及园区配套费", "unit": "万元", "formula": ""},
+    {"slot_key": "other_cost", "group_name": "投资与专项债", "label": "工程建设其他费", "unit": "万元", "formula": ""},
+    {"slot_key": "contingency_cost", "group_name": "投资与专项债", "label": "基本预备费(5%)", "unit": "万元", "formula": "(eng_cost + infra_cost + other_cost) × 5%", "derived": True},
+    {"slot_key": "total_investment", "group_name": "投资与专项债", "label": "估算总投资", "unit": "万元", "formula": "eng_cost + infra_cost + other_cost + contingency_cost", "derived": True},
+    {"slot_key": "investment_intensity", "group_name": "投资与专项债", "label": "亩均投资强度", "unit": "万元/亩", "formula": "total_investment / site_area_mu", "derived": True},
+    {"slot_key": "special_bond_amount", "group_name": "投资与专项债", "label": "拟申请专项债额度", "unit": "万元", "formula": ""},
+    {"slot_key": "bond_interest_rate_pct", "group_name": "投资与专项债", "label": "专项债发行利率", "unit": "%", "formula": ""},
+    {"slot_key": "bond_term_years", "group_name": "投资与专项债", "label": "专项债存续期限", "unit": "年", "formula": ""},
+    {"slot_key": "annual_rent_revenue", "group_name": "运营与收益平衡", "label": "满租年租金收入", "unit": "万元/年", "formula": ""},
+    {"slot_key": "annual_service_revenue", "group_name": "运营与收益平衡", "label": "年物业及增值服务收入", "unit": "万元/年", "formula": ""},
+    {"slot_key": "annual_operating_cost", "group_name": "运营与收益平衡", "label": "达产年运营维护成本", "unit": "万元/年", "formula": ""},
+    {"slot_key": "occupancy_rate_pct", "group_name": "运营与收益平衡", "label": "稳定期出租率", "unit": "%", "formula": ""},
+    {"slot_key": "dscr", "group_name": "运营与收益平衡", "label": "专项债本息覆盖倍数(DSCR)", "unit": "倍", "formula": "运营期净现金流合计 / 专项债本息合计", "derived": True},
+]
+
+DEFAULT_INDUSTRIAL_PARK_FORBIDDEN_TERMS: List[Dict[str, str]] = [
+    {"term": "普通教室", "reason": "教育建筑串词，严禁出现在产业园区可研中", "replacement": "标准厂房车间"},
+    {"term": "教学班", "reason": "教育建筑规模串词，产业园应使用亩数/厂房面积", "replacement": "标准厂房单元"},
+    {"term": "生均建筑面积", "reason": "教育建筑指标串词，产业园应使用亩均投资强度/容积率", "replacement": "亩均建筑面积"},
+    {"term": "环形跑道", "reason": "学校运动场地串词，产业园不得出现", "replacement": "园区公共绿地"},
+    {"term": "中小学校设计规范", "reason": "教育建筑规范串词，产业园应引用自然资发〔2023〕72号/GB 55037-2022", "replacement": "工业项目建设用地控制指标"},
+    {"term": "在校生人数", "reason": "教育建筑指标串词，产业园应使用园区就业岗位/入驻企业数", "replacement": "园区从业人数"},
+    {"term": "办学规模", "reason": "教育建筑指标串词，产业园应使用产业园建设规模", "replacement": "园区开发规模"},
+    {"term": "住院部", "reason": "医疗建筑串词，严禁出现在产业园区可研中", "replacement": "生产制造区"},
+    {"term": "洁净手术部", "reason": "医疗建筑串词，严禁出现在产业园区可研中", "replacement": "高标准洁净厂房"},
+    {"term": "床均面积", "reason": "医疗建筑指标串词，产业园应使用亩均产值/投资强度", "replacement": "单位面积产出"},
+    {"term": "医用气体", "reason": "医疗专项串词，产业园应使用工业压缩空气/工艺气站", "replacement": "工业工艺气站"},
+    {"term": "综合医院建筑设计规范", "reason": "医疗建筑规范串词，严禁出现在产业园区可研中", "replacement": "建筑防火通用规范"},
+    {"term": "日门急诊量", "reason": "医疗建筑指标串词，产业园不得出现", "replacement": "园区日均货运及通勤量"},
+    {"term": "编制床位", "reason": "医疗建筑指标串词，产业园不得出现", "replacement": "标准厂房工位/套数"},
+    {"term": "发热门诊", "reason": "医疗建筑串词，严禁出现在产业园区可研中", "replacement": "园区应急值守站"},
+]
+
+DEFAULT_INDUSTRIAL_PARK_RUBRICS: List[Dict[str, Any]] = [
+    {"id": "rb_park_01", "category": "工业用地红线", "question": "项目容积率下限、亩均投资强度及行政办公与生活服务设施用地占比（≤7%）是否严格满足自然资发〔2023〕72号要求？", "scope_chapters": "ch03,ch04,ch05", "is_team_pinned": 1},
+    {"id": "rb_park_02", "category": "厂房工艺与防火", "question": "丙类多层标准厂房耐火等级（二级及以上）、防火分区面积、大跨度楼面活荷载及货运装卸流线是否满足 GB 55037-2022？", "scope_chapters": "ch05", "is_team_pinned": 1},
+    {"id": "rb_park_03", "category": "专项债收益平衡", "question": "地方政府专项债券本息覆盖倍数（DSCR）是否 ≥1.20 倍且资本金比例 ≥20%，严格符合财预〔2020〕94号自求平衡要求？", "scope_chapters": "ch07,ch10", "is_team_pinned": 1},
+    {"id": "rb_park_04", "category": "压力敏感性测试", "question": "是否针对出租率下行与租金波动开展专项债覆盖倍数压力测试，并制定去化不及预期时的风险缓释预案？", "scope_chapters": "ch07,ch09", "is_team_pinned": 1},
+    {"id": "rb_park_05", "category": "环保与能耗准入", "question": "园区入驻产业环保准入负面清单、生产废水预处理、屋顶分布式光伏及能耗双控指标是否明确落地？", "scope_chapters": "ch05,ch08", "is_team_pinned": 1},
+]
+
+DEFAULT_INDUSTRIAL_PARK_STANDARDS_KB: List[Dict[str, Any]] = [
+    {"id": "304-2023", "ref_type": "policy", "code": "发改投资规〔2023〕304号", "title": "政府投资项目可行性研究报告编写通用大纲", "status": "current", "superseded_by": "", "publisher": "国家发展改革委", "pub_date": "2023-03-29", "url": "https://www.ndrc.gov.cn/", "adopted": 1, "summary": "政府投资及专项债项目可研十章编写通用大纲。", "clauses": []},
+    {"id": "ZRZF-2023-72", "ref_type": "policy", "code": "自然资发〔2023〕72号", "title": "工业项目建设用地控制指标", "status": "current", "superseded_by": "", "publisher": "自然资源部", "pub_date": "2023-05-24", "url": "https://www.mnr.gov.cn/", "adopted": 1, "summary": "替代国土资发〔2008〕24号，规定工业项目容积率下限、亩均投资强度及行政办公与生活服务设施用地占比不得超过总用地面积的7%（严禁建造成套住宅、专家楼、宾馆、招待所）。", "clauses": [{"clause_no": "第4条", "title": "行政办公及生活服务设施用地占比红线", "text": "工业项目所需行政办公及生活服务设施用地面积不得超过工业项目总用地面积的7%。", "pdf_pages": "P3", "modality": "mandatory"}]},
+    {"id": "CY-2020-94", "ref_type": "policy", "code": "财预〔2020〕94号", "title": "关于加快地方政府专项债券发行使用有关工作的通知", "status": "current", "superseded_by": "", "publisher": "财政部", "pub_date": "2020-07-28", "url": "https://www.mof.gov.cn/", "adopted": 1, "summary": "明确地方政府专项债券项目必须实现收益与融资自求平衡，项目对应政府性基金收入或专项收入须覆盖专项债本息（通常要求本息覆盖倍数 DSCR ≥ 1.2 倍）。", "clauses": [{"clause_no": "第3条", "title": "收益与融资自求平衡", "text": "专项债券项目必须具有一定收益，融资规模与项目收益相平衡，项目运营期净收益应合理覆盖债券本息（DSCR ≥ 1.20）。", "pdf_pages": "P2", "modality": "mandatory"}]},
+    {"id": "GB55037", "ref_type": "standard", "code": "GB 55037-2022", "title": "建筑防火通用规范（全文强制）", "status": "current", "superseded_by": "", "publisher": "住房和城乡建设部", "pub_date": "2022-12-27", "url": "", "adopted": 1, "summary": "全文强制防火规范，规定丙类多层标准厂房耐火等级、防火间距、消防车道及安全疏散距离。", "clauses": []},
+    {"id": "GB55001", "ref_type": "standard", "code": "GB 55001-2021", "title": "工程结构通用规范（全文强制）", "status": "current", "superseded_by": "", "publisher": "住房和城乡建设部", "pub_date": "2021-04-09", "url": "", "adopted": 1, "summary": "规范大跨度标准厂房楼面活荷载（≥5.0–8.0 kN/m²）、吊车荷载及结构可靠度。", "clauses": []},
+    {"id": "GB55002", "ref_type": "standard", "code": "GB 55002-2021", "title": "建筑与市政工程抗震通用规范（全文强制）", "status": "current", "superseded_by": "", "publisher": "住房和城乡建设部", "pub_date": "2021-07-30", "url": "", "adopted": 1, "summary": "规范标准厂房与配套设施抗震设防分类及大跨度结构抗震验算。", "clauses": []},
+    {"id": "GB55020", "ref_type": "standard", "code": "GB 55020-2021", "title": "建筑给水排水与节水通用规范（全文强制）", "status": "current", "superseded_by": "", "publisher": "住房和城乡建设部", "pub_date": "2021-09-08", "url": "", "adopted": 1, "summary": "规范园区生产给水、雨污分流、工业废水预处理及中水回用。", "clauses": []},
+    {"id": "GB55024", "ref_type": "standard", "code": "GB 55024-2022", "title": "建筑电气与智能化通用规范（全文强制）", "status": "current", "superseded_by": "", "publisher": "住房和城乡建设部", "pub_date": "2022-03-10", "url": "", "adopted": 1, "summary": "规范标准厂房 10kV 供配电、预留扩容负荷及智慧园区安防能管系统。", "clauses": []},
+    {"id": "GB55015", "ref_type": "standard", "code": "GB 55015-2021", "title": "建筑节能与可再生能源利用通用规范（全文强制）", "status": "current", "superseded_by": "", "publisher": "住房和城乡建设部", "pub_date": "2021-09-08", "url": "", "adopted": 1, "summary": "规定新建工业建筑屋顶分布式光伏发电系统安装比例与碳排放强度核算要求。", "clauses": []},
+    {"id": "GWY-712", "ref_type": "policy", "code": "国务院令第712号", "title": "政府投资条例", "status": "current", "superseded_by": "", "publisher": "国务院", "pub_date": "2019-04-14", "url": "https://www.gov.cn/", "adopted": 1, "summary": "规范政府投资项目审批程序、资金来源落实与严禁违法违规举债融资。", "clauses": []},
+]
+
+DEFAULT_FORBIDDEN_TERMS: List[Dict[str, str]] = [
+    {"term": "住院部", "reason": "医疗建筑串词，严禁出现在学校可研中", "replacement": "教学综合楼"},
+    {"term": "病房", "reason": "医疗建筑串词，严禁出现在学校可研中", "replacement": "普通教室"},
+    {"term": "病床", "reason": "医疗建筑串词，严禁出现在学校可研中", "replacement": "学位"},
+    {"term": "床位数", "reason": "医疗建筑串词，严禁出现在学校可研中", "replacement": "学位数"},
+    {"term": "手术室", "reason": "医疗建筑串词，严禁出现在学校可研中", "replacement": "理化生实验室"},
+    {"term": "洁净手术部", "reason": "医疗建筑串词，严禁出现在学校可研中", "replacement": "实验教学区"},
+    {"term": "洁净走廊", "reason": "医疗建筑串词，严禁出现在学校可研中", "replacement": "教学内廊"},
+    {"term": "门诊楼", "reason": "医疗建筑串词，严禁出现在学校可研中", "replacement": "综合教学楼"},
+    {"term": "诊察室", "reason": "医疗建筑串词，严禁出现在学校可研中", "replacement": "保健室"},
+    {"term": "医技楼", "reason": "医疗建筑串词，严禁出现在学校可研中", "replacement": "实验楼"},
+    {"term": "发热门诊", "reason": "医疗建筑串词，严禁出现在学校可研中", "replacement": "校医观察室"},
+]
+
+DEFAULT_SUPERSEDED_STANDARDS: List[Dict[str, str]] = [
+    {"old_code": "GBJ50015-2003", "new_code": "GB 55020-2021", "new_title": "建筑给水排水与节水通用规范", "reason": "旧版建筑给水排水设计规范已废止，须执行全文强制通用规范"},
+    {"old_code": "GB 50015-2003", "new_code": "GB 55020-2021", "new_title": "建筑给水排水与节水通用规范", "reason": "旧版规范已由 GB 55020-2021 全文强制通用规范替代"},
+    {"old_code": "GB 50016-2014", "new_code": "GB 55037-2022", "new_title": "建筑防火通用规范", "reason": "防火强制条文已由 GB 55037-2022 替代，须优先引用全文强规"},
+    {"old_code": "GB50016-2014", "new_code": "GB 55037-2022", "new_title": "建筑防火通用规范", "reason": "防火强制条文已由 GB 55037-2022 替代，须优先引用全文强规"},
+    {"old_code": "GB 50011-2010", "new_code": "GB 55002-2021", "new_title": "建筑与市政工程抗震通用规范", "reason": "抗震强制条文已由 GB 55002-2021 替代"},
+    {"old_code": "GB 50189-2015", "new_code": "GB 55015-2021", "new_title": "建筑节能与可再生能源利用通用规范", "reason": "节能强条已由 GB 55015-2021 替代"},
+]
+
+DEFAULT_REVIEW_RUBRICS: List[Dict[str, Any]] = [
+    {
+        "id": "rub_seismic",
+        "category": "结构抗震",
+        "question": "高烈度设防地区新建学校是否落实国务院令第744号第16条隔震减震强制要求及增量造价？",
+        "scope_chapters": "ch05,ch07",
+        "is_team_pinned": 1,
+    },
+    {
+        "id": "rub_green3",
+        "category": "绿建与造价",
+        "question": "绿色建筑三星与减震阻尼器增量费用是否在投资估算表中单列说明，防止财评核减？",
+        "scope_chapters": "ch05,ch07,ch08",
+        "is_team_pinned": 1,
+    },
+    {
+        "id": "rub_renewable",
+        "category": "政策补助",
+        "question": "地源热泵/可再生能源装机占比是否≥60%，是否测算京发改〔2023〕1309号30%市级资金补助？",
+        "scope_chapters": "ch05,ch07",
+        "is_team_pinned": 1,
+    },
+    {
+        "id": "rub_rooftop",
+        "category": "高密度校园安全",
+        "question": "紧凑用地屋面操场的浮筑隔声减振（≤55dB）与防攀爬防抛物护栏是否充分论证？",
+        "scope_chapters": "ch04,ch05",
+        "is_team_pinned": 1,
+    },
+    {
+        "id": "rub_geotech",
+        "category": "地勘与热响应",
+        "question": "正式地勘及岩土热响应测试缺失时，是否诚实留白并列入《客户补充提资单》？",
+        "scope_chapters": "ch04,ch05,ch10",
+        "is_team_pinned": 1,
+    },
+]
+
+DEFAULT_STANDARDS_KB: List[Dict[str, Any]] = [
+    {
+        "id": "304-2023",
+        "ref_type": "policy",
+        "code": "发改投资规〔2023〕304号",
+        "title": "政府投资项目可行性研究报告编写通用大纲",
+        "status": "current",
+        "superseded_by": "",
+        "publisher": "国家发展改革委",
+        "pub_date": "2023-03-29",
+        "url": "https://www.ndrc.gov.cn/",
+        "adopted": 1,
+        "summary": "政府投资项目可研须完整覆盖概述、背景必要性、需求与产出、选址与要素保障、建设方案、运营方案、投融资与财务、影响效果、风险管控与研究结论共十章。",
+        "clauses": [
+            {"clause_no": "总纲", "title": "十章编写架构", "text": "政府投资项目可行性研究报告应按照概述、项目建设背景和必要性、项目需求分析与产出方案、项目选址与要素保障、项目建设方案、项目运营方案、项目投融资与财务方案、项目影响效果分析、项目风险管控方案、研究结论及建议十章编制。", "commentary": "本项目 1–10 章结构严格对标 304 号文通用大纲。", "pdf_pages": "P1-P4", "modality": "mandatory"}
+        ],
+    },
+    {
+        "id": "GB50099",
+        "ref_type": "standard",
+        "code": "GB 50099-2011",
+        "title": "中小学校设计规范",
+        "status": "current",
+        "superseded_by": "",
+        "publisher": "住房和城乡建设部",
+        "pub_date": "2011-01-01",
+        "url": "",
+        "adopted": 1,
+        "summary": "各类中学的主要教学用房不应设在五层以上，小学不应设在四层以上；规范生均用地与建筑层数安全要求。",
+        "clauses": [
+            {"clause_no": "4.3.2", "title": "主要教学用房层数限制", "text": "各类小学的主要教学用房不应设在四层以上，各类中学的主要教学用房不应设在五层以上。", "commentary": "亮马J学校教学楼与实验楼均为地上4层、总高17.9m≤18.0m，完全满足规范要求。", "pdf_pages": "P17", "modality": "mandatory"},
+            {"clause_no": "4.2.3", "title": "校园总平面与动静分区", "text": "教学用房应布置在日照充足、空气流通、安静的地段，与运动场之间应采取防噪声措施。", "commentary": "北侧静区布置教学楼/实验楼，南侧动区布置半地下风雨操场与屋面运动场。", "pdf_pages": "P14", "modality": "mandatory"},
+        ],
+    },
+    {
+        "id": "GB55037",
+        "ref_type": "standard",
+        "code": "GB 55037-2022",
+        "title": "建筑防火通用规范（全文强制）",
+        "status": "current",
+        "superseded_by": "",
+        "publisher": "住房和城乡建设部",
+        "pub_date": "2022-12-27",
+        "url": "",
+        "adopted": 1,
+        "summary": "全文强制通用规范，优先级高于旧版 GB 50016-2014 对应条文，规定建筑耐火等级、疏散及消防给水设施。",
+        "clauses": [
+            {"clause_no": "2.1.1", "title": "全文强制与耐火等级", "text": "建筑耐火等级及消防给水设施必须满足全文强制通用规范要求，地下耐火等级不应低于一级。", "commentary": "本项目地下耐火等级一级、地上二级，地下设612m³消防水池与自动喷淋系统。", "pdf_pages": "P3", "modality": "mandatory"}
+        ],
+    },
+    {
+        "id": "GB55020",
+        "ref_type": "standard",
+        "code": "GB 55020-2021",
+        "title": "建筑给水排水与节水通用规范（全文强制）",
+        "status": "current",
+        "superseded_by": "",
+        "publisher": "住房和城乡建设部",
+        "pub_date": "2021-09-08",
+        "url": "",
+        "adopted": 1,
+        "summary": "全文强制通用规范，废止替代 GBJ50015-2003 / GB 50015-2003 旧版强条，要求公共建筑采用节水器具并满足给排水安全。",
+        "clauses": [
+            {"clause_no": "3.1.1", "title": "给水排水与节水强制要求", "text": "建筑给水排水系统应保障水质安全与用水效率，公共建筑应全面采用一级节水器具。", "commentary": "替代旧版 GBJ50015-2003，本项目一级节水器具普及率100%。", "pdf_pages": "P5", "modality": "mandatory"}
+        ],
+    },
+    {
+        "id": "GB55002",
+        "ref_type": "standard",
+        "code": "GB 55002-2021",
+        "title": "建筑与市政工程抗震通用规范（全文强制）",
+        "status": "current",
+        "superseded_by": "",
+        "publisher": "住房和城乡建设部",
+        "pub_date": "2021-07-30",
+        "url": "",
+        "adopted": 1,
+        "summary": "全文强制抗震通用规范，规定学校等重点设防类（乙类）建筑抗震设防标准与减隔震设计要求。",
+        "clauses": [
+            {"clause_no": "2.1.2", "title": "学校抗震设防类别", "text": "中小学教学用房属于重点设防类（乙类），应按高于本地区抗震设防烈度一度的要求加强其抗震措施。", "commentary": "北京8度设防区须结合国务院令第744号采用减震或隔震技术。", "pdf_pages": "P4", "modality": "mandatory"}
+        ],
+    },
+    {
+        "id": "GWY-744",
+        "ref_type": "policy",
+        "code": "国务院令第744号",
+        "title": "建设工程抗震管理条例",
+        "status": "current",
+        "superseded_by": "",
+        "publisher": "国务院",
+        "pub_date": "2021-07-19",
+        "url": "https://www.gov.cn/",
+        "adopted": 1,
+        "summary": "高烈度设防地区（北京8度）新建学校、幼儿园、医院等“两区八大类”建筑应当采用隔震减震技术。",
+        "clauses": [
+            {"clause_no": "第16条", "title": "两区八大类隔震减震强制要求", "text": "位于高烈度设防地区、地震重点监视防御区的新建学校、幼儿园、医院等建筑应当按照国家有关规定采用隔震减震等技术，保证发生本区域设防地震时能够满足正常使用要求。", "commentary": "1#实验楼、2#教学楼采用金属剪切型阻尼器，3#综合楼采用屈曲约束支撑。", "pdf_pages": "P4", "modality": "mandatory"}
+        ],
+    },
+    {
+        "id": "BJ-1309",
+        "ref_type": "policy",
+        "code": "京发改〔2023〕1309号",
+        "title": "北京市关于全面推进新能源供热高质量发展的实施意见",
+        "status": "current",
+        "superseded_by": "",
+        "publisher": "北京市发展和改革委员会",
+        "pub_date": "2023-08-18",
+        "url": "https://fgw.beijing.gov.cn/",
+        "adopted": 1,
+        "summary": "禁止新建独立燃气锅炉；新能源和可再生能源供热装机占比达60%及以上给予新能源建设投资30%市政府固定资产投资补助。",
+        "clauses": [
+            {"clause_no": "二(四)", "title": "30%市政府固定资产投资补助政策", "text": "耦合常规能源供热方案中新能源和可再生能源装机占比不低于60%，达60%及以上给予新能源建设投资30%的市政府固定资产投资支持，且需接入市新能源监管平台。", "commentary": "本项目2台地源热泵+3台空气源热泵实现100%可再生能源供热装机，完全符合30%补助条件。", "pdf_pages": "P3", "modality": "recommended"}
+        ],
+    },
+    {
+        "id": "BJ-GREEN",
+        "ref_type": "local",
+        "code": "北京市建筑绿色发展条例",
+        "title": "北京市建筑绿色发展条例（政府投资学校绿建三星）",
+        "status": "current",
+        "superseded_by": "",
+        "publisher": "北京市人大常委会",
+        "pub_date": "2023-11-24",
+        "url": "",
+        "adopted": 1,
+        "summary": "政府投资公共建筑与学校执行绿色建筑三星标准，绿色建材应用比例不小于70%，同步落实光伏与智慧照明。",
+        "clauses": [
+            {"clause_no": "第22条", "title": "政府投资项目绿建三星要求", "text": "政府投资的新建学校等公共建筑应按绿色建筑三星级标准设计建造，绿色建材应用比例不低于70%。", "commentary": "已在第5章与第7章投资估算中同步落实绿建三星方案及增量费用。", "pdf_pages": "P8", "modality": "mandatory"}
+        ],
+    },
+    {
+        "id": "BJ-16",
+        "ref_type": "local",
+        "code": "京政办发〔2022〕16号",
+        "title": "北京市人民政府办公厅关于进一步发展装配式建筑的实施意见",
+        "status": "current",
+        "superseded_by": "",
+        "publisher": "北京市人民政府办公厅",
+        "pub_date": "2022-05-12",
+        "url": "",
+        "adopted": 1,
+        "summary": "新立项政府投资地上建面3000m²以上新建建筑采用装配式建筑，装配率/预制率满足北京市标准（预制率≥40%）。",
+        "clauses": [
+            {"clause_no": "二(一)", "title": "政府投资项目装配式门槛", "text": "新立项政府投资地上建筑面积3000平方米以上的新建建筑应采用装配式建筑，单体预制率不小于40%。", "commentary": "1#实验楼、2#教学楼、3#综合楼预制率均不小于40%。", "pdf_pages": "P2", "modality": "mandatory"}
+        ],
+    },
+    {
+        "id": "RF-106",
+        "ref_type": "local",
+        "code": "京人防发〔2020〕106号",
+        "title": "结合建设项目配建人防工程面积指标计算规则",
+        "status": "current",
+        "superseded_by": "",
+        "publisher": "北京市人民防空办公室",
+        "pub_date": "2020-09-20",
+        "url": "",
+        "adopted": 1,
+        "summary": "容积率 r≤1.5 时，人防工程面积指标不小于地上建筑面积的 9%，平战结合用作地下车库。",
+        "clauses": [
+            {"clause_no": "第3条", "title": "9%人防面积核算规则", "text": "规划容积率不大于1.5的民用建筑项目，应按不小于地上总建筑面积的9%配建防空地下室。", "commentary": "地上19200m² × 9% = 1728m²，平时可停放43–45辆车。", "pdf_pages": "P2", "modality": "mandatory"}
+        ],
+    },
+    {
+        "id": "DB11-685",
+        "ref_type": "local",
+        "code": "DB11/685-2021",
+        "title": "雨水控制与利用工程设计规范（海绵城市）",
+        "status": "current",
+        "superseded_by": "",
+        "publisher": "北京市市场监督管理局",
+        "pub_date": "2021-07-01",
+        "url": "",
+        "adopted": 1,
+        "summary": "硬化面积超10000m²的新建项目每千平米硬化面积配建不少于50m³雨水调蓄设施，年径流总量控制率达85%。",
+        "clauses": [
+            {"clause_no": "4.2.3", "title": "雨水调蓄容积与年径流控制率", "text": "建设用地硬化面积超过10000m²时，应按每千平方米硬化面积配建不少于50m³调蓄设施，年径流总量控制率不低于85%。", "commentary": "本项目硬化16800m²，设360m³+485m³调蓄池，下凹绿地40%，透水铺装70%。", "pdf_pages": "P12", "modality": "mandatory"}
+        ],
+    },
+    {
+        "id": "GBJ50015-2003",
+        "ref_type": "standard",
+        "code": "GBJ50015-2003",
+        "title": "建筑给水排水设计规范（已废止）",
+        "status": "superseded",
+        "superseded_by": "GB 55020-2021",
+        "publisher": "原建设部",
+        "pub_date": "2003-04-01",
+        "url": "",
+        "adopted": 0,
+        "summary": "已废止旧标准，相关强制条文已由 GB 55020-2021《建筑给水排水与节水通用规范》替代。",
+        "clauses": [],
+    },
+    {
+        "id": "GB50016-2014",
+        "ref_type": "standard",
+        "code": "GB 50016-2014",
+        "title": "建筑设计防火规范（强条已由GB 55037-2022替代）",
+        "status": "superseded",
+        "superseded_by": "GB 55037-2022",
+        "publisher": "住房和城乡建设部",
+        "pub_date": "2014-08-27",
+        "url": "",
+        "adopted": 0,
+        "summary": "旧版防火规范强制条文已废止并被全文强制规范 GB 55037-2022 替代。",
+        "clauses": [],
+    },
+]
+
+
+def _default_liangma_demo() -> Dict[str, Any]:
+    """Faithful structured fallback seed for 「朝阳区将台乡亮马J新建学校项目（示范）」."""
+    return {
+        "project": {
+            "id": "liangma-demo",
+            "name": "朝阳区将台乡亮马J新建学校项目（示范）",
+            "pack_id": "edu-school",
+            "location": "北京市朝阳区将台乡1016-031地块",
+            "stage_summary": "可研报批审查稿（待核3处评审差异·1处地勘留白）",
+            "is_demo": 1,
+        },
+        "slots": [
+            {"slot_key": "class_count", "group_name": "办学规模", "label": "办学规模", "value": 24, "unit": "班", "status": "confirmed", "owner": "human", "locked": 1, "source_file": "项目建设需求书_v1.pdf", "source_page": "P2", "source_quote": "新建24班完全中学（清华附中朝阳将台校区），每班不超过45人。"},
+            {"slot_key": "students_per_class", "group_name": "办学规模", "label": "每班人数上限", "value": 45, "unit": "人/班", "status": "confirmed", "owner": "human", "locked": 1, "source_file": "京教建〔2018〕11号", "source_page": "P1", "source_quote": "完全中学每班不超过45名学生。"},
+            {"slot_key": "site_area", "group_name": "用地与建筑", "label": "总用地面积", "value": 24000, "unit": "m²", "status": "confirmed", "owner": "human", "locked": 1, "source_file": "2018规(朝)测字0024号_测量成果.pdf", "source_page": "P1", "source_quote": "朝阳区将台乡1016-031地块，A331基础教育用地，2.4公顷(24000m²)。"},
+            {"slot_key": "above_ground_area", "group_name": "用地与建筑", "label": "地上建筑面积", "value": 19200, "unit": "m²", "status": "confirmed", "owner": "human", "locked": 1, "source_file": "2018规(朝)测字0024号_测量成果.pdf", "source_page": "P2", "source_quote": "容积率≤0.8，地上最大计容建筑面积19200m²。"},
+            {"slot_key": "underground_area", "group_name": "用地与建筑", "label": "地下建筑面积", "value": 8228, "unit": "m²", "status": "confirmed", "owner": "human", "locked": 1, "source_file": "方案设计总说明.pdf", "source_page": "P59", "source_quote": "地下建筑面积8228m²（含人防车库、风雨操场及设备机房）。"},
+            {"slot_key": "building_height", "group_name": "用地与建筑", "label": "建筑控制高度", "value": 18, "unit": "m", "status": "confirmed", "owner": "human", "locked": 1, "source_file": "2018规(朝)测字0024号_测量成果.pdf", "source_page": "P2", "source_quote": "建筑控制高度≤18.0m（地上4层、地下1层）。"},
+            {"slot_key": "eng_cost", "group_name": "投资与补助", "label": "工程费用", "value": 19669.96, "unit": "万元", "status": "conflict", "owner": "ai", "locked": 0, "source_file": "投资估算初版.xlsx", "source_page": "P9", "source_quote": "工程费用19669.96万元（评审纪要拟调增至20491.64万元）。"},
+            {"slot_key": "other_cost", "group_name": "投资与补助", "label": "工程建设其他费", "value": 1904.13, "unit": "万元", "status": "confirmed", "owner": "ai", "locked": 0, "source_file": "投资估算初版.xlsx", "source_page": "P9", "source_quote": "工程建设其他费1904.13万元。"},
+            {"slot_key": "renewable_energy_cost", "group_name": "投资与补助", "label": "新能源建设投资", "value": 1280, "unit": "万元", "status": "confirmed", "owner": "ai", "locked": 0, "source_file": "方案设计总说明.pdf", "source_page": "P104", "source_quote": "地源热泵（180孔×150m）及空气源热泵复合新能源系统建设投资1280万元。"},
+            {"slot_key": "duration_months", "group_name": "地勘与专项", "label": "建设工期", "value": 23, "unit": "个月", "status": "conflict", "owner": "ai", "locked": 0, "source_file": "项目建设需求书_v1.pdf", "source_page": "P9", "source_quote": "初版建议总工期23个月（评审纪要调整为28个月）。"},
+            {"slot_key": "air_defense_parking", "group_name": "用地与建筑", "label": "人防停车位", "value": 43, "unit": "个", "status": "conflict", "owner": "ai", "locked": 0, "source_file": "人防测算初稿.pdf", "source_page": "P43", "source_quote": "按40m²/辆测算约43辆（评审纪要优化核定为45个）。"},
+            {"slot_key": "hvac_load_kw", "group_name": "地勘与专项", "label": "暖通地源热泵负荷", "value": 502, "unit": "kW", "status": "confirmed", "owner": "ai", "locked": 0, "source_file": "暖通专业提资单_v2.docx", "source_page": "P106", "source_quote": "地源热泵机房冬季峰值配电负荷由414kW调增至502kW。"},
+            {"slot_key": "geotech_bearing", "group_name": "地勘与专项", "label": "地基承载力特征值", "value": None, "unit": "kPa", "status": "missing", "owner": "ai", "locked": 0, "source_file": "缺失（待正式地勘报告）", "source_page": "", "source_quote": "4.2.4 标注“设计：地勘报告后替换”，目前尚未进场详勘。"},
+        ],
+        "files": [
+            {"id": "f_plan", "folder_cat": "立项与规划批复", "filename": "2018规(朝)测字0024号_测量成果.pdf", "ext": ".pdf", "size_bytes": 428100, "page_count": 4, "status": "active", "note": "已应用 3 项指标"},
+            {"id": "f_req1", "folder_cat": "方案设计提资", "filename": "项目建设需求书_v1.pdf", "ext": ".pdf", "size_bytes": 612400, "page_count": 12, "status": "active", "note": "已应用 2 项指标"},
+            {"id": "f_minutes", "folder_cat": "专家评审纪要", "filename": "专家评审修订纪要-202511.pdf", "ext": ".pdf", "size_bytes": 384200, "page_count": 5, "status": "active", "note": "待确认差异 3 项"},
+            {"id": "f_geo_miss", "folder_cat": "地勘与专项评估", "filename": "正式工程地质勘察报告（待补）", "ext": ".pdf", "size_bytes": 0, "page_count": 0, "status": "missing", "note": "缺失 · 影响 4.2.4 与 5.2.7.4"},
+        ],
+        "file_intake_diffs": [
+            {"id": "diff_plan_1", "file_id": "f_plan", "slot_key": "site_area", "slot_label": "总用地面积", "old_val": "24000", "old_file": "2018规(朝)测字0024号_测量成果.pdf", "new_val": "24000", "unit": "m²", "page": "P1", "quote": "将台乡1016-031地块，A331基础教育用地，面积2.4公顷(24000m²)。", "diff_kind": "UNCHANGED", "decision": "keep"},
+            {"id": "diff_min_1", "file_id": "f_minutes", "slot_key": "eng_cost", "slot_label": "工程费用", "old_val": "19669.96", "old_file": "投资估算初版.xlsx P9", "new_val": "20491.64", "unit": "万元", "page": "P2", "quote": "补计绿建三星增量、抗震阻尼器及地源热泵监测后，工程费用调增至20491.64万元。", "diff_kind": "CONFLICT", "decision": "pending"},
+            {"id": "diff_min_2", "file_id": "f_minutes", "slot_key": "duration_months", "slot_label": "建设工期", "old_val": "23", "old_file": "项目建设需求书_v1.pdf P9", "new_val": "28", "unit": "个月", "page": "P3", "quote": "考虑古树保护、文勘及寒暑假施工窗口，建设工期调整为28个月（2025年9月—2027年12月）。", "diff_kind": "CONFLICT", "decision": "pending"},
+            {"id": "diff_min_3", "file_id": "f_minutes", "slot_key": "air_defense_parking", "slot_label": "人防停车位", "old_val": "43", "old_file": "人防测算初稿.pdf P43", "new_val": "45", "unit": "个", "page": "P3", "quote": "结合地下一层柱网优化，平战结合人防停车位最终核定为45个。", "diff_kind": "CONFLICT", "decision": "pending"},
+        ],
+        "blocks": [
+            {
+                "id": "blk_ch01_1", "chapter_id": "ch01", "seq": 1, "title": "1.1 项目概况与规模投资", "stage": "ready", "owner": "ai", "locked": 0,
+                "html_content": "<p><strong>1.1 项目概况与规模投资：</strong>朝阳区将台乡亮马J新建学校项目（1016-031地块）总用地 <span class=\"slot-chip\" data-slot-key=\"site_area\">24,000 m²</span>，新建 <span class=\"slot-chip\" data-slot-key=\"class_count\">24 班</span> 完全中学（<span class=\"slot-chip\" data-slot-key=\"total_students\">1,080 人</span>），总建筑面积 <span class=\"slot-chip\" data-slot-key=\"total_area\">27,428 m²</span>（地上 <span class=\"slot-chip\" data-slot-key=\"above_ground_area\">19,200 m²</span>、地下 <span class=\"slot-chip\" data-slot-key=\"underground_area\">8,228 m²</span>），建设工期 <span class=\"slot-chip\" data-slot-key=\"duration_months\">23 个月</span>，估算总投资 <span class=\"slot-chip\" data-slot-key=\"total_investment\">22,652.79 万元</span>。<span class=\"cite-pill\" data-ref-id=\"304-2023\">发改投资规〔2023〕304号</span></p>",
+                "raw_summary_html": "<p><strong>1.1 概况摘要：</strong>24班完全中学（1,080学位），总建面27,428m²，估算总投资22,652.79万元。</p>",
+                "slot_keys": ["site_area", "class_count", "total_students", "total_area", "above_ground_area", "underground_area", "duration_months", "total_investment"],
+                "ref_ids": ["304-2023", "GB50099"],
+            },
+            {
+                "id": "blk_ch01_2", "chapter_id": "ch01", "seq": 2, "title": "1.4 研究过程与指标总表", "stage": "ready", "owner": "ai", "locked": 0,
+                "html_content": "<p><strong>1.4 研究过程与指标总表：</strong>针对2.4公顷紧凑用地采用“地上+地下”立体复合开发，容积率 <span class=\"slot-chip\" data-slot-key=\"far\">0.8</span>，地下一层配置平战结合人防车库（面积 <span class=\"slot-chip\" data-slot-key=\"civil_defense_area\">1,728 m²</span>，车位 <span class=\"slot-chip\" data-slot-key=\"air_defense_parking\">43 个</span>）与半地下风雨操场。</p>",
+                "raw_summary_html": "<p><strong>1.4 摘要：</strong>地上地下复合开发，容积率0.8，人防1,728m²。</p>",
+                "slot_keys": ["far", "civil_defense_area", "air_defense_parking"],
+                "ref_ids": ["304-2023", "RF-106"],
+            },
+            {
+                "id": "blk_ch02_1", "chapter_id": "ch02", "seq": 1, "title": "2.1 项目建设背景与必要性", "stage": "ready", "owner": "ai", "locked": 0,
+                "html_content": "<p><strong>2.1–2.3 建设背景与必要性：</strong>2024年朝阳区初三毕业生1.18万人，中考外流率40.08%，五环内将台片区优质高中学位缺口突出；引入清华附中建设 <span class=\"slot-chip\" data-slot-key=\"class_count\">24 班</span> 完全中学（<span class=\"slot-chip\" data-slot-key=\"total_students\">1,080 人</span>），契合首都教育强国与朝阳区产居融合发展规划。<span class=\"cite-pill\" data-ref-id=\"304-2023\">发改投资规〔2023〕304号</span></p>",
+                "raw_summary_html": "<p><strong>2.1 摘要：</strong>缓解将台片区高中学位紧缺，引入清华附中优质教育资源。</p>",
+                "slot_keys": ["class_count", "total_students"],
+                "ref_ids": ["304-2023"],
+            },
+            {
+                "id": "blk_ch03_1", "chapter_id": "ch03", "seq": 1, "title": "3.2 需求分析与产出方案", "stage": "ready", "owner": "ai", "locked": 0,
+                "html_content": "<p><strong>3.2 需求与产出方案：</strong>项目周边1000m范围内25个居住区服务人口88,871人，无现状高中；新建 <span class=\"slot-chip\" data-slot-key=\"class_count\">24 班</span> 完全中学，提供 <span class=\"slot-chip\" data-slot-key=\"total_students\">1,080 人</span> 学位、教职工编制 <span class=\"slot-chip\" data-slot-key=\"staff_count\">84 人</span>，配建人防 <span class=\"slot-chip\" data-slot-key=\"civil_defense_area\">1,728 m²</span>（<span class=\"slot-chip\" data-slot-key=\"air_defense_parking\">43 个</span> 车位）。<span class=\"cite-pill\" data-ref-id=\"RF-106\">京人防发〔2020〕106号</span></p>",
+                "raw_summary_html": "<p><strong>3.2 摘要：</strong>服务周边8.89万人，提供1,080个高初中学位与84名教职工编制。</p>",
+                "slot_keys": ["class_count", "total_students", "staff_count", "civil_defense_area", "air_defense_parking"],
+                "ref_ids": ["GB50099", "RF-106"],
+            },
+            {
+                "id": "blk_ch04_1", "chapter_id": "ch04", "seq": 1, "title": "4.1.4 用地规模合理性", "stage": "ready", "owner": "ai", "locked": 0,
+                "html_content": "<p><strong>4.1.4 用地规模合理性：</strong>规划总用地 <span class=\"slot-chip\" data-slot-key=\"site_area\">24,000 m²</span>（生均用地 <span class=\"slot-chip\" data-slot-key=\"land_per_student\">22.22 m²/人</span>，生均地上建面 <span class=\"slot-chip\" data-slot-key=\"area_per_student\">17.78 m²/人</span>），通过地下 <span class=\"slot-chip\" data-slot-key=\"underground_area\">8,228 m²</span> 复合利用弥补紧凑用地缺口。<span class=\"cite-pill\" data-ref-id=\"GB50099\">GB 50099-2011 §4.2.3</span></p>",
+                "raw_summary_html": "<p><strong>4.1.4 摘要：</strong>总用地24,000m²，生均22.22m²/人，地下空间立体集约利用。</p>",
+                "slot_keys": ["site_area", "land_per_student", "area_per_student", "underground_area"],
+                "ref_ids": ["GB50099"],
+            },
+            {
+                "id": "blk_ch04_2", "chapter_id": "ch04", "seq": 2, "title": "4.2.4 工程地质条件（待补地勘留白）", "stage": "pending", "owner": "ai", "locked": 0,
+                "html_content": "<p><strong>4.2.4 工程地质条件（资料不足 · 待补留白）：</strong>当前尚未取得《正式工程地质勘察报告》，地基承载力特征值 <span class=\"slot-chip\" data-slot-key=\"geotech_bearing\">待补充 (kPa)</span> 资料不足，暂不编造地基承载力与地下水埋深结论，待补传正式地勘报告后一键扩写定稿。</p>",
+                "raw_summary_html": "<p><strong>4.2.4 留白：</strong>缺正式工程地质勘察报告，地基承载力特征值待补充。</p>",
+                "slot_keys": ["geotech_bearing"],
+                "ref_ids": [],
+                "blank_meta": {"missing_slot": "geotech_bearing", "required_file": "正式工程地质勘察报告.pdf", "impact_clauses": 2, "reason": "原稿标注待地勘报告后替换，防编造工程地质参数"},
+            },
+            {
+                "id": "blk_ch05_1", "chapter_id": "ch05", "seq": 1, "title": "5.2.1 总体布局与高密度立体校园", "stage": "ready", "owner": "ai", "locked": 0,
+                "html_content": "<p><strong>5.2.1 总体布局与“高密度立体校园”：</strong>本项目拟建 <span class=\"slot-chip\" data-slot-key=\"class_count\">24 班</span>（<span class=\"slot-chip\" data-slot-key=\"total_students\">1,080 人</span>）完全中学，总用地 <span class=\"slot-chip\" data-slot-key=\"site_area\">24,000 m²</span>，总建筑面积 <span class=\"slot-chip\" data-slot-key=\"total_area\">27,428 m²</span>（地上 <span class=\"slot-chip\" data-slot-key=\"above_ground_area\">19,200 m²</span>、地下 <span class=\"slot-chip\" data-slot-key=\"underground_area\">8,228 m²</span>）。教学楼与实验楼均为地上4层、地下1层（总高17.9m ≤ <span class=\"slot-chip\" data-slot-key=\"building_height\">18 m</span>），完全满足 <span class=\"cite-pill\" data-ref-id=\"GB50099\">GB 50099-2011 §4.3.2</span> 中学主要教学用房不应设在五层以上规定。</p>",
+                "raw_summary_html": "<p><strong>5.2.1 摘要：</strong>24班完全中学，地上4层总高17.9m≤18m，满足GB 50099-2011 §4.3.2。</p>",
+                "slot_keys": ["class_count", "total_students", "site_area", "total_area", "above_ground_area", "underground_area", "building_height"],
+                "ref_ids": ["GB50099"],
+            },
+            {
+                "id": "blk_ch05_2", "chapter_id": "ch05", "seq": 2, "title": "5.2.2 空间组织与清华文脉（人工润色锁定）", "stage": "ready", "owner": "human", "locked": 1,
+                "html_content": "<p><strong>5.2.2 空间组织与清华文脉：</strong>面向 <span class=\"slot-chip\" data-slot-key=\"class_count\">24 班</span> 办学规模与地上 <span class=\"slot-chip\" data-slot-key=\"above_ground_area\">19,200 m²</span> 集约指标，采用“向地下要空间、向空中要绿化”的立体校园理念：北侧静区布置1#实验楼与2#教学楼并通过连廊构成教学综合体；南侧动区将风雨操场置入半地下、屋面叠加田径场；西侧围绕两棵260年清代古树打造“杏坛”文化展示区，延续清华红砖折板立面语言。</p>",
+                "raw_summary_html": "<p><strong>5.2.2 摘要（🔒 人工已锁定）：</strong>北静南动立体校园，保护260年清代古树，延续清华红砖文脉。</p>",
+                "slot_keys": ["class_count", "above_ground_area"],
+                "ref_ids": ["GB50099"],
+            },
+            {
+                "id": "blk_ch05_3", "chapter_id": "ch05", "seq": 3, "title": "5.2.4 结构抗震减震与绿建三星", "stage": "ready", "owner": "ai", "locked": 0,
+                "html_content": "<p><strong>5.2.4 结构抗震减震与绿建三星：</strong>抗震设防8度，依据 <span class=\"cite-pill\" data-ref-id=\"GWY-744\">国务院令第744号 第16条</span> 与 <span class=\"cite-pill\" data-ref-id=\"GB55002\">GB 55002-2021</span> 采用金属剪切型阻尼器与屈曲约束支撑；单体预制装配率≥40% <span class=\"cite-pill\" data-ref-id=\"BJ-16\">京政办发〔2022〕16号</span>；全校执行绿色建筑三星标准 <span class=\"cite-pill\" data-ref-id=\"BJ-GREEN\">北京市建筑绿色发展条例</span>（外墙A级保温，绿色建材≥70%）。</p>",
+                "raw_summary_html": "<p><strong>5.2.4 摘要：</strong>8度抗震减震（阻尼器+BRB），预制率≥40%，绿建三星（绿色建材≥70%）。</p>",
+                "slot_keys": [],
+                "ref_ids": ["GWY-744", "GB55002", "BJ-16", "BJ-GREEN"],
+            },
+            {
+                "id": "blk_ch05_4", "chapter_id": "ch05", "seq": 4, "title": "5.2.5–5.2.7 给排水海绵与复合新能源", "stage": "ready", "owner": "ai", "locked": 0,
+                "html_content": "<p><strong>5.2.5–5.2.7 给排水海绵与复合新能源：</strong>给排水系统按 <span class=\"cite-pill\" data-ref-id=\"GB55020\">GB 55020-2021</span> 全面配置一级节水器具，地下设612m³消防水池 <span class=\"cite-pill\" data-ref-id=\"GB55037\">GB 55037-2022</span> 及两座雨水调蓄池（360m³+485m³），年径流控制率达85% <span class=\"cite-pill\" data-ref-id=\"DB11-685\">DB11/685-2021 §4.2.3</span>；冷热源采用“2台地源热泵（180孔×150m）+3台空气源热泵”复合系统（冬季配电负荷 <span class=\"slot-chip\" data-slot-key=\"hvac_load_kw\">502 kW</span>），可再生能源供热装机占比100%，满足 <span class=\"cite-pill\" data-ref-id=\"BJ-1309\">京发改〔2023〕1309号</span> 30%市级资金补助条件（可申报补助约 <span class=\"slot-chip\" data-slot-key=\"renewable_subsidy\">384 万元</span>）。</p>",
+                "raw_summary_html": "<p><strong>5.2.5–5.2.7 摘要：</strong>海绵年径流控制85%；100%可再生能源地源+空气源热泵，符合30%补助条件。</p>",
+                "slot_keys": ["hvac_load_kw", "renewable_subsidy"],
+                "ref_ids": ["GB55020", "GB55037", "DB11-685", "BJ-1309"],
+            },
+            {
+                "id": "blk_ch05_5", "chapter_id": "ch05", "seq": 5, "title": "5.2.7.4 岩土热响应与地基校核（待补留白）", "stage": "pending", "owner": "ai", "locked": 0,
+                "html_content": "<p><strong>5.2.7.4 岩土热响应与地基承载力校核（资料不足 · 待补留白）：</strong>当前地基承载力特征值 <span class=\"slot-chip\" data-slot-key=\"geotech_bearing\">待补充 (kPa)</span> 及岩土热响应测试报告资料不足，暂不编造静热储量与最终孔深结论，待补传地勘报告后解锁扩写。</p>",
+                "raw_summary_html": "<p><strong>5.2.7.4 留白：</strong>待补正式地勘与岩土热响应测试。</p>",
+                "slot_keys": ["geotech_bearing"],
+                "ref_ids": ["BJ-1309"],
+                "blank_meta": {"missing_slot": "geotech_bearing", "required_file": "正式工程地质勘察报告及岩土热响应测试.pdf", "impact_clauses": 1, "reason": "缺失地基承载力与岩土热物性参数"},
+            },
+            {
+                "id": "blk_ch06_1", "chapter_id": "ch06", "seq": 1, "title": "6.1 运营组织与安全保障", "stage": "ready", "owner": "ai", "locked": 0,
+                "html_content": "<p><strong>6.1–6.3 运营与安全保障：</strong>由清华附中会同朝阳区教委自主运营，核定教职工编制 <span class=\"slot-chip\" data-slot-key=\"staff_count\">84 人</span>；地下设612m³消防水池与七氟丙烷气体灭火系统。<span class=\"cite-pill\" data-ref-id=\"GB55037\">GB 55037-2022</span></p>",
+                "raw_summary_html": "<p><strong>6.1 摘要：</strong>清华附中与区教委协同运营，定员84人。</p>",
+                "slot_keys": ["staff_count"],
+                "ref_ids": ["GB55037"],
+            },
+            {
+                "id": "blk_ch07_1", "chapter_id": "ch07", "seq": 1, "title": "7.1 投资估算与资金筹措", "stage": "ready", "owner": "ai", "locked": 0,
+                "html_content": "<p><strong>7.1 投资估算与资金筹措：</strong>项目估算总投资 <span class=\"slot-chip\" data-slot-key=\"total_investment\">22,652.79 万元</span>，其中工程费用 <span class=\"slot-chip\" data-slot-key=\"eng_cost\">19,669.96 万元</span>、工程建设其他费 <span class=\"slot-chip\" data-slot-key=\"other_cost\">1,904.13 万元</span>、基本预备费（5%）<span class=\"slot-chip\" data-slot-key=\"contingency_cost\">1,078.7 万元</span>。资金由市区财政统筹安排，并可依据 <span class=\"cite-pill\" data-ref-id=\"BJ-1309\">京发改〔2023〕1309号</span> 申报新能源供热30%市级专项补助约 <span class=\"slot-chip\" data-slot-key=\"renewable_subsidy\">384 万元</span>。</p>",
+                "raw_summary_html": "<p><strong>7.1 摘要：</strong>总投资22,652.79万元（5%预备费零误差），可申报新能源30%补助约384万元。</p>",
+                "slot_keys": ["total_investment", "eng_cost", "other_cost", "contingency_cost", "renewable_subsidy"],
+                "ref_ids": ["BJ-1309", "304-2023"],
+            },
+            {
+                "id": "blk_ch08_1", "chapter_id": "ch08", "seq": 1, "title": "8.1 绿色建筑能耗与环境影响分析", "stage": "ready", "owner": "ai", "locked": 0,
+                "html_content": "<p><strong>8.1–8.3 绿建能耗与环境影响：</strong>全面执行绿色建筑三星标准 <span class=\"cite-pill\" data-ref-id=\"BJ-GREEN\">北京市建筑绿色发展条例</span>，年电耗153.58万kWh，综合能耗188.75 tce，海绵城市年径流控制率85% <span class=\"cite-pill\" data-ref-id=\"DB11-685\">DB11/685-2021</span>。</p>",
+                "raw_summary_html": "<p><strong>8.1 摘要：</strong>绿建三星，综合能耗188.75 tce，年径流控制率85%。</p>",
+                "slot_keys": [],
+                "ref_ids": ["BJ-GREEN", "DB11-685"],
+            },
+            {
+                "id": "blk_ch09_1", "chapter_id": "ch09", "seq": 1, "title": "9.1 项目主要风险与防控措施", "stage": "ready", "owner": "ai", "locked": 0,
+                "html_content": "<p><strong>9.1–9.4 风险管控方案：</strong>针对总投资 <span class=\"slot-chip\" data-slot-key=\"total_investment\">22,652.79 万元</span> 与建设工期 <span class=\"slot-chip\" data-slot-key=\"duration_months\">23 个月</span>，实行限额设计控造价（设计阶段占比85%），前置推进260年古树保护评审与古庙遗址文勘手续。<span class=\"cite-pill\" data-ref-id=\"304-2023\">发改投资规〔2023〕304号</span></p>",
+                "raw_summary_html": "<p><strong>9.1 摘要：</strong>限额设计控投资，前置古树与文勘审批。</p>",
+                "slot_keys": ["total_investment", "duration_months"],
+                "ref_ids": ["304-2023"],
+            },
+            {
+                "id": "blk_ch10_1", "chapter_id": "ch10", "seq": 1, "title": "10.1 研究结论与报批建议", "stage": "ready", "owner": "ai", "locked": 0,
+                "html_content": "<p><strong>10.1–10.2 研究结论与建议：</strong>朝阳区将台乡亮马J新建学校项目（<span class=\"slot-chip\" data-slot-key=\"class_count\">24 班</span> / <span class=\"slot-chip\" data-slot-key=\"total_area\">27,428 m²</span> / 总投资 <span class=\"slot-chip\" data-slot-key=\"total_investment\">22,652.79 万元</span>）建设必要、方案合理、财务可行；建议尽快完成正式工程地质勘察与岩土热响应测试，推动下阶段立项报批。<span class=\"cite-pill\" data-ref-id=\"304-2023\">发改投资规〔2023〕304号</span></p>",
+                "raw_summary_html": "<p><strong>10.1 摘要：</strong>项目必要且可行，建议尽快补齐正式地勘与热响应测试。</p>",
+                "slot_keys": ["class_count", "total_area", "total_investment"],
+                "ref_ids": ["304-2023"],
+            },
+        ],
+        "interface_contracts": [
+            {
+                "id": "ifc_hvac_elec_1",
+                "from_discipline": "暖通专业",
+                "from_chapter": "ch05",
+                "to_discipline": "电气专业",
+                "to_chapter": "ch05",
+                "param_key": "hvac_load_kw",
+                "old_val": "414 kW",
+                "new_val": "502 kW",
+                "impact_note": "5.2.7 暖通地源热泵机房冬季配电负荷由 414kW 调增至 502kW（+88kW），待 5.2.8 电气专业复核 4000kVA 变压器余量并签认。",
+                "status": "pending",
+            }
+        ],
+    }
+
+
+_PROCESS_DB_LOCKS: Dict[str, threading.RLock] = {}
+_PROCESS_LOCKS_GUARD = threading.Lock()
+_WAL_INITIALIZED: set = set()
+_BLOCK_SCHEMA_MIGRATED: set = set()
+
+
+class WorkbenchDB:
+    """Thread-safe SQLite manager for meta workbench.db and per-project 报告上下文.db."""
+
+    def __init__(self, config: WorkbenchConfig):
+        self.config = config
+        self.config.ensure_dirs()
+        self._init_meta_db()
+
+    def _get_lock(self, db_path: Path) -> threading.RLock:
+        key = str(db_path.resolve())
+        with _PROCESS_LOCKS_GUARD:
+            lock = _PROCESS_DB_LOCKS.get(key)
+            if lock is None:
+                lock = threading.RLock()
+                _PROCESS_DB_LOCKS[key] = lock
+            return lock
+
+    def _ensure_block_columns(self, conn: sqlite3.Connection, db_key: str) -> None:
+        if db_key in _BLOCK_SCHEMA_MIGRATED:
+            return
+        try:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(document_blocks)").fetchall()}
+            if cols and "ai_baseline_html" not in cols:
+                conn.execute("ALTER TABLE document_blocks ADD COLUMN ai_baseline_html TEXT DEFAULT ''")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS project_snapshots (
+                    id TEXT PRIMARY KEY,
+                    label TEXT NOT NULL,
+                    trigger_type TEXT NOT NULL DEFAULT 'manual',
+                    summary_json TEXT DEFAULT '{}',
+                    payload_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            if cols:
+                _BLOCK_SCHEMA_MIGRATED.add(db_key)
+        except sqlite3.OperationalError:
+            pass
+
+    @contextmanager
+    def _connect(self, db_path: Path):
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        key = str(db_path.resolve())
+        lock = self._get_lock(db_path)
+        with lock:
+            conn = sqlite3.connect(str(db_path), timeout=30.0, check_same_thread=False)
+            conn.row_factory = sqlite3.Row
+            try:
+                if key not in _WAL_INITIALIZED or not db_path.exists():
+                    conn.execute("PRAGMA journal_mode=WAL")
+                    _WAL_INITIALIZED.add(key)
+                conn.execute("PRAGMA synchronous=NORMAL")
+                conn.execute("PRAGMA busy_timeout=30000")
+                conn.execute("PRAGMA foreign_keys=ON")
+                if db_path.name != "workbench.db":
+                    self._ensure_block_columns(conn, key)
+                yield conn
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
+
+    def project_dir(self, project_id: str) -> Path:
+        safe_id = re.sub(r"[^A-Za-z0-9_\-\u4e00-\u9fff]", "_", project_id)
+        return self.config.projects_dir / safe_id
+
+    def project_db_path(self, project_id: str) -> Path:
+        return self.project_dir(project_id) / "报告上下文.db"
+
+    def project_uploads_dir(self, project_id: str) -> Path:
+        p = self.project_dir(project_id) / "uploads"
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    # ==================== SCHEMA INITIALIZATION ====================
+
+    def _init_meta_db(self) -> None:
+        with self._connect(self.config.meta_db_path) as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS projects (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    pack_id TEXT NOT NULL DEFAULT 'edu-school',
+                    location TEXT DEFAULT '北京市朝阳区',
+                    stage_summary TEXT DEFAULT '',
+                    export_settings_json TEXT DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    is_demo INTEGER NOT NULL DEFAULT 0
+                );
+                """
+            )
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(projects)").fetchall()}
+            if cols and "export_settings_json" not in cols:
+                conn.execute("ALTER TABLE projects ADD COLUMN export_settings_json TEXT DEFAULT '{}'")
+
+    def init_project_db(self, project_id: str) -> None:
+        db_path = self.project_db_path(project_id)
+        with self._connect(db_path) as conn:
+            # Preserve any pre-existing tables from _template/报告上下文.db, and ensure workbench tables exist
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS project_files (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    folder_cat TEXT NOT NULL DEFAULT '方案设计提资',
+                    filename TEXT NOT NULL,
+                    stored_path TEXT DEFAULT '',
+                    ext TEXT DEFAULT '',
+                    size_bytes INTEGER DEFAULT 0,
+                    page_count INTEGER DEFAULT 0,
+                    sha256 TEXT DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'active',
+                    note TEXT DEFAULT '',
+                    uploaded_at TEXT NOT NULL,
+                    extracted_text_json TEXT DEFAULT '[]'
+                );
+
+                CREATE TABLE IF NOT EXISTS file_intake_diffs (
+                    id TEXT PRIMARY KEY,
+                    file_id TEXT NOT NULL,
+                    slot_key TEXT NOT NULL,
+                    slot_label TEXT NOT NULL,
+                    old_val TEXT,
+                    old_file TEXT DEFAULT '',
+                    new_val TEXT,
+                    unit TEXT DEFAULT '',
+                    page TEXT DEFAULT '',
+                    quote TEXT DEFAULT '',
+                    diff_kind TEXT NOT NULL DEFAULT 'CONFLICT',
+                    decision TEXT NOT NULL DEFAULT 'pending',
+                    decided_at TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS project_slots (
+                    slot_key TEXT PRIMARY KEY,
+                    group_name TEXT NOT NULL DEFAULT '基础参数',
+                    label TEXT NOT NULL,
+                    value TEXT,
+                    num_value REAL,
+                    unit TEXT DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'missing',
+                    owner TEXT NOT NULL DEFAULT 'ai',
+                    locked INTEGER NOT NULL DEFAULT 0,
+                    source_file TEXT DEFAULT '',
+                    source_page TEXT DEFAULT '',
+                    source_quote TEXT DEFAULT '',
+                    formula TEXT DEFAULT '',
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS document_blocks (
+                    id TEXT PRIMARY KEY,
+                    chapter_id TEXT NOT NULL,
+                    seq INTEGER NOT NULL DEFAULT 1,
+                    title TEXT NOT NULL,
+                    stage TEXT NOT NULL DEFAULT 'pending',
+                    owner TEXT NOT NULL DEFAULT 'ai',
+                    locked INTEGER NOT NULL DEFAULT 0,
+                    html_content TEXT NOT NULL DEFAULT '',
+                    ai_baseline_html TEXT DEFAULT '',
+                    raw_summary_html TEXT DEFAULT '',
+                    is_collapsed INTEGER NOT NULL DEFAULT 0,
+                    slot_keys_json TEXT DEFAULT '[]',
+                    ref_ids_json TEXT DEFAULT '[]',
+                    blank_meta_json TEXT,
+                    verdict_json TEXT,
+                    suggestion_json TEXT,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS ref_sources (
+                    id TEXT PRIMARY KEY,
+                    ref_type TEXT NOT NULL DEFAULT 'standard',
+                    code TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'current',
+                    superseded_by TEXT DEFAULT '',
+                    publisher TEXT DEFAULT '',
+                    pub_date TEXT DEFAULT '',
+                    url TEXT DEFAULT '',
+                    adopted INTEGER NOT NULL DEFAULT 0,
+                    clauses_json TEXT DEFAULT '[]',
+                    summary TEXT DEFAULT '',
+                    full_text TEXT DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE VIRTUAL TABLE IF NOT EXISTS ref_sources_fts USING fts5(
+                    id UNINDEXED,
+                    code,
+                    title,
+                    summary,
+                    full_text,
+                    search_tokens
+                );
+
+                CREATE TABLE IF NOT EXISTS interface_contracts (
+                    id TEXT PRIMARY KEY,
+                    from_discipline TEXT NOT NULL,
+                    from_chapter TEXT NOT NULL,
+                    to_discipline TEXT NOT NULL,
+                    to_chapter TEXT NOT NULL,
+                    param_key TEXT NOT NULL,
+                    old_val TEXT DEFAULT '',
+                    new_val TEXT DEFAULT '',
+                    impact_note TEXT DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    signed_by TEXT DEFAULT '',
+                    signed_at TEXT DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS review_rubrics (
+                    id TEXT PRIMARY KEY,
+                    category TEXT NOT NULL DEFAULT '专家审校',
+                    question TEXT NOT NULL,
+                    scope_chapters TEXT DEFAULT 'all',
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    finding_detail TEXT DEFAULT '',
+                    suggested_patch_block_id TEXT DEFAULT '',
+                    suggested_patch_html TEXT DEFAULT '',
+                    is_team_pinned INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS lint_findings (
+                    id TEXT PRIMARY KEY,
+                    rule_id TEXT NOT NULL,
+                    severity TEXT NOT NULL DEFAULT 'error',
+                    chapter_id TEXT DEFAULT '',
+                    block_id TEXT DEFAULT '',
+                    title TEXT NOT NULL,
+                    detail TEXT DEFAULT '',
+                    matched_text TEXT DEFAULT '',
+                    fix_action TEXT DEFAULT '',
+                    auto_fixable INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'open',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS wave_jobs (
+                    id TEXT PRIMARY KEY,
+                    status TEXT NOT NULL DEFAULT 'idle',
+                    current_wave INTEGER NOT NULL DEFAULT 0,
+                    chapters_json TEXT DEFAULT '[]',
+                    logs_json TEXT DEFAULT '[]',
+                    started_at TEXT,
+                    finished_at TEXT,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS decisions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    action TEXT NOT NULL,
+                    entity_type TEXT DEFAULT '',
+                    entity_id TEXT DEFAULT '',
+                    detail_json TEXT DEFAULT '{}',
+                    actor TEXT DEFAULT 'human',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS chat_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    chapter_id TEXT DEFAULT '',
+                    block_id TEXT DEFAULT '',
+                    meta_json TEXT DEFAULT '{}',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS blind_reviews (
+                    id TEXT PRIMARY KEY,
+                    chapter_id TEXT DEFAULT '',
+                    model TEXT DEFAULT 'deepseek-reasoner',
+                    summary TEXT DEFAULT '',
+                    items_json TEXT DEFAULT '[]',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS project_snapshots (
+                    id TEXT PRIMARY KEY,
+                    label TEXT NOT NULL,
+                    trigger_type TEXT NOT NULL DEFAULT 'manual',
+                    summary_json TEXT DEFAULT '{}',
+                    payload_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                """
+            )
+
+    # ==================== PACK LOADING ====================
+
+    def _read_yaml(self, path: Path) -> Any:
+        if not path.exists():
+            return None
+        try:
+            with path.open("r", encoding="utf-8") as f:
+                return yaml.safe_load(f)
+        except Exception:
+            return None
+
+    def _read_json(self, path: Path) -> Any:
+        if not path.exists():
+            return None
+        try:
+            with path.open("r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return None
+
+    def list_packs(self) -> List[Dict[str, Any]]:
+        """Discover all available industry packs under packs_dir (and repo-bundled fallback)."""
+        pack_ids: List[str] = []
+        search_roots: List[Path] = [self.config.packs_dir]
+        repo_packs = Path(__file__).resolve().parent.parent / "packs"
+        if repo_packs.resolve() != self.config.packs_dir.resolve() and repo_packs.exists():
+            search_roots.append(repo_packs)
+
+        seen = set()
+        for root in search_roots:
+            if not root.exists() or not root.is_dir():
+                continue
+            for child in sorted(root.iterdir()):
+                if child.is_dir() and (child / "pack.yaml").exists():
+                    if child.name not in seen:
+                        seen.add(child.name)
+                        pack_ids.append(child.name)
+
+        if "edu-school" not in seen:
+            pack_ids.insert(0, "edu-school")
+
+        # Keep edu-school first, hospital second, industrial-park third, then alphabetical
+        priority = {"edu-school": 0, "hospital": 1, "industrial-park": 2}
+        pack_ids.sort(key=lambda x: (priority.get(x, 99), x))
+
+        out: List[Dict[str, Any]] = []
+        for pid in pack_ids:
+            pd = self.load_pack(pid)
+            out.append(
+                {
+                    "pack_id": pid,
+                    "display_name": pd["display_name"],
+                    "outline_standard": pd["outline_standard"],
+                    "vitals_primary_slot": pd["vitals_primary_slot"],
+                    "vitals_primary_unit": pd["vitals_primary_unit"],
+                    "standards_count": len(pd["standards_kb"]),
+                    "rubrics_count": len(pd["review_rubrics"]),
+                    "chapters_count": len(pd["chapters"]),
+                }
+            )
+        return out
+
+    def load_pack(self, pack_id: str = "edu-school") -> Dict[str, Any]:
+        pdir = self.config.pack_dir(pack_id)
+        pack_raw = self._read_yaml(pdir / "pack.yaml") or {}
+        mandatory_raw = self._read_yaml(pdir / "mandatory_official.yaml") or {}
+        forbidden_raw = self._read_yaml(pdir / "industry_forbidden_terms.yaml")
+        rubric_raw = self._read_yaml(pdir / "review_rubric.yaml")
+        standards_raw = self._read_json(pdir / "standards_kb.json")
+        demo_raw = self._read_json(pdir / "liangma_demo.json")
+
+        is_hospital = pack_id == "hospital"
+        is_park = pack_id == "industrial-park"
+        default_display = (
+            "产业园区及标准厂房基础设施可行性研究报告"
+            if is_park
+            else ("综合医院及医疗卫生建筑可行性研究报告" if is_hospital else "中小学及高校教育建筑可行性研究报告")
+        )
+        display_name = str(pack_raw.get("display_name") or default_display)
+        outline_standard = str(pack_raw.get("outline_standard") or "发改投资规〔2023〕304号")
+        default_pslot = "site_area_mu" if is_park else ("bed_count" if is_hospital else "class_count")
+        default_punit = "亩" if is_park else ("床" if is_hospital else "班")
+        vitals_primary_slot = str(pack_raw.get("vitals_primary_slot") or default_pslot)
+        vitals_primary_unit = str(pack_raw.get("vitals_primary_unit") or default_punit)
+
+        # Normalize default_slots from pack.yaml (with pack-specific fallback)
+        raw_slots = pack_raw.get("default_slots")
+        default_slots: List[Dict[str, Any]] = []
+        if isinstance(raw_slots, list) and raw_slots:
+            for item in raw_slots:
+                if isinstance(item, dict) and item.get("slot_key"):
+                    default_slots.append(
+                        {
+                            "slot_key": str(item["slot_key"]),
+                            "group_name": str(item.get("group_name") or item.get("group") or "基础参数"),
+                            "label": str(item.get("label") or item["slot_key"]),
+                            "unit": str(item.get("unit") or ""),
+                            "formula": str(item.get("formula") or ""),
+                            "derived": bool(item.get("derived", False)),
+                        }
+                    )
+        elif isinstance(raw_slots, dict) and raw_slots:
+            for sk, sv in raw_slots.items():
+                if isinstance(sv, dict):
+                    default_slots.append(
+                        {
+                            "slot_key": str(sk),
+                            "group_name": str(sv.get("group_name") or sv.get("group") or "基础参数"),
+                            "label": str(sv.get("label") or sk),
+                            "unit": str(sv.get("unit") or ""),
+                            "formula": str(sv.get("formula") or ""),
+                            "derived": bool(sv.get("derived", False)),
+                        }
+                    )
+        if not default_slots:
+            fb_slots = (
+                DEFAULT_INDUSTRIAL_PARK_SLOT_SCHEMA
+                if is_park
+                else (DEFAULT_HOSPITAL_SLOT_SCHEMA if is_hospital else DEFAULT_SLOT_SCHEMA)
+            )
+            default_slots = [dict(s) for s in fb_slots]
+
+        # Normalize chapters
+        chapters_src = (
+            pack_raw.get("chapters")
+            or pack_raw.get("outline")
+            or DEFAULT_CHAPTERS
+        )
+        chapters: List[Dict[str, Any]] = []
+        for idx, ch in enumerate(chapters_src, start=1):
+            if not isinstance(ch, dict):
+                continue
+            cid = str(ch.get("id") or f"ch{idx:02d}")
+            num = int(ch.get("num") or idx)
+            wave = int(ch.get("wave") or (1 if num in (2, 3, 4, 5) else (2 if num in (6, 7, 8, 9) else 3)))
+            chapters.append(
+                {
+                    "id": cid,
+                    "num": num,
+                    "title": str(ch.get("title") or ch.get("name") or f"第{num}章"),
+                    "wave": wave,
+                    "stage_label": str(
+                        ch.get("stage_label")
+                        or ch.get("stage")
+                        or ({1: "第一阶段 · 基础方案", 2: "第二阶段 · 评估测算", 3: "第三阶段 · 总纲收口"}.get(wave, ""))
+                    ),
+                    "required_clauses": list(ch.get("required_clauses") or ch.get("mandatory_clauses") or []),
+                    "subsection_groups": list(ch.get("subsection_groups") or []),
+                }
+            )
+        if not chapters:
+            chapters = list(DEFAULT_CHAPTERS)
+
+        # Normalize forbidden terms
+        forbidden_terms: List[Dict[str, str]] = []
+        f_list: Any = forbidden_raw
+        if isinstance(forbidden_raw, dict):
+            f_list = (
+                forbidden_raw.get("forbidden_terms")
+                or forbidden_raw.get("terms")
+                or forbidden_raw.get("items")
+                or []
+            )
+        if isinstance(f_list, list) and f_list:
+            for item in f_list:
+                if isinstance(item, str):
+                    forbidden_terms.append({"term": item, "reason": "行业违禁串词", "replacement": "教学用房"})
+                elif isinstance(item, dict) and item.get("term"):
+                    forbidden_terms.append(
+                        {
+                            "term": str(item["term"]),
+                            "reason": str(item.get("reason") or item.get("category") or "行业违禁串词"),
+                            "replacement": str(item.get("replacement") or item.get("suggest") or "教学用房"),
+                            "allow_context": list(item.get("allow_context") or []),
+                        }
+                    )
+        if not forbidden_terms:
+            fb_terms = (
+                DEFAULT_INDUSTRIAL_PARK_FORBIDDEN_TERMS
+                if is_park
+                else (DEFAULT_HOSPITAL_FORBIDDEN_TERMS if is_hospital else DEFAULT_FORBIDDEN_TERMS)
+            )
+            forbidden_terms = list(fb_terms)
+
+        # Normalize superseded standards & mandatory clauses
+        superseded: List[Dict[str, str]] = []
+        mandatory_clauses: List[Dict[str, Any]] = []
+        if isinstance(mandatory_raw, dict):
+            sup_src = (
+                mandatory_raw.get("superseded_standards")
+                or mandatory_raw.get("superseded")
+                or mandatory_raw.get("superseded_map")
+                or []
+            )
+            if isinstance(sup_src, dict):
+                for old_c, new_val in sup_src.items():
+                    if isinstance(new_val, dict):
+                        superseded.append(
+                            {
+                                "old_code": str(old_c),
+                                "new_code": str(new_val.get("new_code") or new_val.get("replaced_by") or ""),
+                                "new_title": str(new_val.get("new_title") or new_val.get("title") or ""),
+                                "reason": str(new_val.get("reason") or "已废止，须替换为现行全文强制规范"),
+                            }
+                        )
+                    else:
+                        superseded.append({"old_code": str(old_c), "new_code": str(new_val), "new_title": "", "reason": "已废止旧标准"})
+            elif isinstance(sup_src, list):
+                for s in sup_src:
+                    if isinstance(s, dict):
+                        old_c = s.get("old_code") or s.get("code") or s.get("superseded")
+                        new_c = s.get("new_code") or s.get("superseded_by") or s.get("replacement")
+                        if old_c and new_c:
+                            superseded.append(
+                                {
+                                    "old_code": str(old_c),
+                                    "aliases": list(s.get("aliases") or []),
+                                    "new_code": str(new_c),
+                                    "new_title": str(s.get("new_title") or s.get("title") or ""),
+                                    "reason": str(s.get("reason") or "旧标准已废止"),
+                                }
+                            )
+            mc_src = mandatory_raw.get("mandatory_clauses") or mandatory_raw.get("clauses") or mandatory_raw.get("standards") or []
+            if isinstance(mc_src, list):
+                for mc in mc_src:
+                    if isinstance(mc, dict):
+                        mandatory_clauses.append(mc)
+        # Ensure core superseded entries always present
+        known_old = {s["old_code"].upper().replace(" ", "") for s in superseded}
+        for ds in DEFAULT_SUPERSEDED_STANDARDS:
+            if ds["old_code"].upper().replace(" ", "") not in known_old:
+                superseded.append(dict(ds))
+
+        # Normalize review rubrics
+        rubrics: List[Dict[str, Any]] = []
+        r_list: Any = rubric_raw
+        if isinstance(rubric_raw, dict):
+            r_list = rubric_raw.get("rubrics") or rubric_raw.get("items") or rubric_raw.get("review_rubrics") or []
+        if isinstance(r_list, list) and r_list:
+            for idx, r in enumerate(r_list, start=1):
+                if isinstance(r, dict) and (r.get("question") or r.get("q")):
+                    scope = r.get("scope_chapters") or r.get("chapters") or "all"
+                    if isinstance(scope, list):
+                        scope = ",".join(str(x) for x in scope)
+                    rubrics.append(
+                        {
+                            "id": str(r.get("id") or f"rub_pack_{idx}"),
+                            "category": str(r.get("category") or "专家审校"),
+                            "question": str(r.get("question") or r.get("q")),
+                            "scope_chapters": str(scope),
+                            "status": str(r.get("status") or "pending"),
+                            "finding_detail": str(r.get("finding_detail") or r.get("finding") or ""),
+                            "suggested_patch_block_id": str(r.get("suggested_patch_block_id") or ""),
+                            "suggested_patch_html": str(r.get("suggested_patch_html") or ""),
+                            "is_team_pinned": 1 if r.get("is_team_pinned", True) else 0,
+                        }
+                    )
+        if not rubrics:
+            fb_rubs = (
+                DEFAULT_INDUSTRIAL_PARK_RUBRICS
+                if is_park
+                else (DEFAULT_HOSPITAL_RUBRICS if is_hospital else DEFAULT_REVIEW_RUBRICS)
+            )
+            rubrics = [dict(x) for x in fb_rubs]
+
+        # Normalize standards KB
+        kb_items: List[Dict[str, Any]] = []
+        s_list: Any = standards_raw
+        if isinstance(standards_raw, dict):
+            s_list = (
+                standards_raw.get("standards")
+                or standards_raw.get("refs")
+                or standards_raw.get("items")
+                or standards_raw.get("entries")
+                or []
+            )
+        if isinstance(s_list, list) and s_list:
+            for idx, it in enumerate(s_list, start=1):
+                if not isinstance(it, dict):
+                    continue
+                code = str(it.get("code") or it.get("std") or it.get("id") or f"STD-{idx}")
+                rid = str(it.get("id") or re.sub(r"[^A-Za-z0-9_\-]", "_", code))
+                rt = str(it.get("ref_type") or it.get("cat") or it.get("type") or "standard").lower()
+                if rt not in {"standard", "policy", "local", "uploaded", "web"}:
+                    rt = "standard"
+                clauses = it.get("clauses") or []
+                if not isinstance(clauses, list):
+                    clauses = []
+                summary = str(it.get("summary") or it.get("text") or "")
+                full_text = str(it.get("full_text") or "")
+                if not full_text:
+                    parts = [code, str(it.get("title") or ""), summary]
+                    for cl in clauses:
+                        if isinstance(cl, dict):
+                            parts.append(f"{cl.get('clause_no', '')} {cl.get('title', '')} {cl.get('text', '')} {cl.get('commentary', '')}")
+                    full_text = "\n".join(p for p in parts if p)
+                kb_items.append(
+                    {
+                        "id": rid,
+                        "ref_type": rt,
+                        "code": code,
+                        "title": str(it.get("title") or code),
+                        "status": str(it.get("status") or "current"),
+                        "superseded_by": str(it.get("superseded_by") or ""),
+                        "publisher": str(it.get("publisher") or ""),
+                        "pub_date": str(it.get("pub_date") or ""),
+                        "url": str(it.get("url") or ""),
+                        "adopted": int(it.get("adopted", 1 if str(it.get("status") or "current") == "current" and idx <= 12 else 0)),
+                        "aliases": list(it.get("aliases") or []),
+                        "clauses": clauses,
+                        "summary": summary,
+                        "full_text": full_text,
+                    }
+                )
+        # Merge pack-specific fallback standards ONLY when pack is edu-school OR pack KB is empty
+        fallback_kb = (
+            DEFAULT_INDUSTRIAL_PARK_STANDARDS_KB
+            if is_park
+            else (DEFAULT_HOSPITAL_STANDARDS_KB if is_hospital else DEFAULT_STANDARDS_KB)
+        )
+        if pack_id == "edu-school" or not kb_items:
+            existing_codes = {x["code"].upper().replace(" ", "") for x in kb_items}
+            existing_ids = {x["id"] for x in kb_items}
+            for ds in fallback_kb:
+                norm_code = ds["code"].upper().replace(" ", "")
+                if ds["id"] not in existing_ids and norm_code not in existing_codes:
+                    item = dict(ds)
+                    parts = [item["code"], item["title"], item.get("summary", "")]
+                    for cl in item.get("clauses", []):
+                        parts.append(f"{cl.get('clause_no', '')} {cl.get('title', '')} {cl.get('text', '')} {cl.get('commentary', '')}")
+                    item["full_text"] = "\n".join(p for p in parts if p)
+                    kb_items.append(item)
+
+        return {
+            "pack_id": pack_id,
+            "display_name": display_name,
+            "outline_standard": outline_standard,
+            "vitals_primary_slot": vitals_primary_slot,
+            "vitals_primary_unit": vitals_primary_unit,
+            "default_slots": default_slots,
+            "pack": pack_raw,
+            "chapters": chapters,
+            "mandatory_clauses": mandatory_clauses,
+            "superseded_standards": superseded,
+            "forbidden_terms": forbidden_terms,
+            "review_rubrics": rubrics,
+            "standards_kb": kb_items,
+            "liangma_demo": demo_raw,
+            "context_token_budget": int(pack_raw.get("context_token_budget") or 28000),
+        }
+
+    # ==================== PROJECT LIFECYCLE ====================
+
+    def ensure_demo_seeded(self) -> Dict[str, Any]:
+        projects = self.list_projects()
+        for p in projects:
+            if p.get("is_demo"):
+                return p
+        return self.seed_demo_project(project_id="liangma-demo")
+
+    def list_projects(self) -> List[Dict[str, Any]]:
+        with self._connect(self.config.meta_db_path) as conn:
+            rows = conn.execute(
+                "SELECT * FROM projects ORDER BY is_demo DESC, updated_at DESC"
+            ).fetchall()
+        result: List[Dict[str, Any]] = []
+        for r in rows:
+            p = dict(r)
+            p["is_demo"] = bool(p["is_demo"])
+            try:
+                p["stats"] = self.get_project_quick_stats(p["id"])
+            except Exception:
+                p["stats"] = {}
+            result.append(p)
+        return result
+
+    def get_project(self, project_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect(self.config.meta_db_path) as conn:
+            row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+        if not row:
+            return None
+        p = dict(row)
+        p["is_demo"] = bool(p["is_demo"])
+        p["stats"] = self.get_project_quick_stats(project_id)
+        return p
+
+    def get_project_quick_stats(self, project_id: str) -> Dict[str, Any]:
+        db_path = self.project_db_path(project_id)
+        if not db_path.exists():
+            return {}
+        with self._connect(db_path) as conn:
+            pending_blocks = conn.execute("SELECT COUNT(*) FROM document_blocks WHERE stage='pending'").fetchone()[0]
+            pending_diffs = conn.execute("SELECT COUNT(*) FROM file_intake_diffs WHERE decision='pending' AND diff_kind != 'UNCHANGED'").fetchone()[0]
+            open_lints = conn.execute("SELECT COUNT(*) FROM lint_findings WHERE status='open'").fetchone()[0]
+            slot_rows = conn.execute(
+                "SELECT slot_key, num_value, value FROM project_slots WHERE slot_key IN ('class_count','bed_count','site_area_mu','total_area','total_investment','dscr')"
+            ).fetchall()
+        slots_map = {r["slot_key"]: (format_slot_value(r["num_value"]) if r["num_value"] is not None else format_slot_value(r["value"])) for r in slot_rows}
+        return {
+            "pending_blocks": pending_blocks,
+            "pending_diffs": pending_diffs,
+            "open_lints": open_lints,
+            "class_count": slots_map.get("class_count"),
+            "bed_count": slots_map.get("bed_count"),
+            "site_area_mu": slots_map.get("site_area_mu"),
+            "dscr": slots_map.get("dscr"),
+            "total_area": slots_map.get("total_area"),
+            "total_investment": slots_map.get("total_investment"),
+        }
+
+    def create_project(
+        self,
+        name: str,
+        pack_id: str = "edu-school",
+        location: str = "北京市朝阳区",
+        project_id: Optional[str] = None,
+        is_demo: bool = False,
+        stage_summary: str = "新建空白项目 · 待导入提资文件",
+    ) -> Dict[str, Any]:
+        pid = project_id or make_id("proj")
+        now = utc_now()
+        with self._connect(self.config.meta_db_path) as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO projects (id, name, pack_id, location, stage_summary, created_at, updated_at, is_demo)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (pid, name, pack_id, location, stage_summary, now, now, 1 if is_demo else 0),
+            )
+        self.init_project_db(pid)
+        pack_data = self.load_pack(pack_id)
+
+        # 1. Seed pack-aware slot schema (all missing)
+        for s in pack_data["default_slots"]:
+            self.upsert_slot(
+                pid,
+                s["slot_key"],
+                group_name=s["group_name"],
+                label=s["label"],
+                value=None,
+                unit=s["unit"],
+                status="missing",
+                owner="ai",
+                locked=0,
+                source_file="",
+                source_page="",
+                source_quote="",
+                formula=s.get("formula", ""),
+                _touch=False,
+            )
+
+        # 2. Seed 304 outline 10 chapters with honest pending blank blocks (pack-aware primary slot)
+        primary_slot = pack_data.get("vitals_primary_slot") or "class_count"
+        for ch in pack_data["chapters"]:
+            cid = ch["id"]
+            self.upsert_block(
+                pid,
+                {
+                    "id": f"blk_{cid}_1",
+                    "chapter_id": cid,
+                    "seq": 1,
+                    "title": f"{ch['num']}.1 {ch['title']}（待提资与生成）",
+                    "stage": "pending",
+                    "owner": "ai",
+                    "locked": 0,
+                    "html_content": f"<p><strong>{ch['num']}.1 {ch['title']}（骨架留白）：</strong>尚未导入项目基础提资文件，相关工程规模与投资参数资料不足。请先在左侧上传立项/规划/方案提资文件完成差异裁决，或点击「AI 写本章」启动生成。</p>",
+                    "raw_summary_html": f"<p><strong>{ch['num']}.1 {ch['title']}：</strong>待提资与生成。</p>",
+                    "slot_keys": [primary_slot, "total_area", "total_investment"] if cid in ("ch01", "ch10") else [],
+                    "ref_ids": ch.get("required_clauses", []),
+                    "blank_meta": {
+                        "missing_slot": primary_slot if cid in ("ch01", "ch03", "ch05") else "",
+                        "required_file": "立项规划与方案提资文件",
+                        "impact_clauses": len(ch.get("required_clauses", [])),
+                        "reason": "新建空白项目，尚无本项目实测提资数据",
+                    },
+                    "_touch": False,
+                },
+            )
+
+        # 3. Seed team-pinned review rubrics from packs/edu-school/review_rubric.yaml
+        for r in pack_data["review_rubrics"]:
+            if r.get("is_team_pinned", 1):
+                self.upsert_rubric(
+                    pid,
+                    {
+                        "id": r["id"],
+                        "category": r["category"],
+                        "question": r["question"],
+                        "scope_chapters": r["scope_chapters"],
+                        "status": "pending",
+                        "finding_detail": "",
+                        "suggested_patch_block_id": "",
+                        "suggested_patch_html": "",
+                        "is_team_pinned": 1,
+                    },
+                )
+
+        # 4. Seed base ref_sources + FTS5 from standards_kb.json in a single transaction
+        self.bulk_upsert_refs(pid, pack_data["standards_kb"])
+
+        self.log_decision(pid, "create_project", "project", pid, {"name": name, "pack_id": pack_id}, actor="human")
+        return self.get_project(pid) or {"id": pid, "name": name}
+
+    def delete_project(self, project_id: str) -> bool:
+        with self._connect(self.config.meta_db_path) as conn:
+            cur = conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+            deleted = cur.rowcount > 0
+        db_key = str(self.project_db_path(project_id).resolve())
+        _WAL_INITIALIZED.discard(db_key)
+        _BLOCK_SCHEMA_MIGRATED.discard(db_key)
+        pdir = self.project_dir(project_id)
+        if pdir.exists():
+            shutil.rmtree(pdir, ignore_errors=True)
+        return deleted
+
+    def touch_project(self, project_id: str, stage_summary: Optional[str] = None) -> None:
+        now = utc_now()
+        with self._connect(self.config.meta_db_path) as conn:
+            if stage_summary is not None:
+                conn.execute(
+                    "UPDATE projects SET updated_at = ?, stage_summary = ? WHERE id = ?",
+                    (now, stage_summary, project_id),
+                )
+            else:
+                conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+
+    # ==================== EXPORT COVER & TYPOGRAPHY SETTINGS ====================
+
+    @staticmethod
+    def _normalize_export_settings(raw: Optional[Dict[str, Any]]) -> Dict[str, str]:
+        src = raw if isinstance(raw, dict) else {}
+        preset = str(src.get("typography_preset") or "gov_fangsong").strip()
+        if preset not in {"gov_fangsong", "modern_yahei"}:
+            preset = "gov_fangsong"
+        return {
+            "author_org": str(src.get("author_org") or "").strip(),
+            "client_org": str(src.get("client_org") or "").strip(),
+            "project_code": str(src.get("project_code") or "").strip(),
+            "report_date": str(src.get("report_date") or "").strip(),
+            "qualification_grade": str(src.get("qualification_grade") or "").strip(),
+            "typography_preset": preset,
+        }
+
+    def get_export_settings(self, project_id: str) -> Dict[str, str]:
+        with self._connect(self.config.meta_db_path) as conn:
+            row = conn.execute(
+                "SELECT export_settings_json FROM projects WHERE id = ?", (project_id,)
+            ).fetchone()
+        raw = _from_json(row["export_settings_json"], {}) if row else {}
+        return self._normalize_export_settings(raw)
+
+    def update_export_settings(self, project_id: str, settings: Dict[str, Any]) -> Dict[str, str]:
+        current = self.get_export_settings(project_id)
+        merged = dict(current)
+        for k in ("author_org", "client_org", "project_code", "report_date", "qualification_grade", "typography_preset"):
+            if k in settings and settings[k] is not None:
+                merged[k] = str(settings[k]).strip()
+        normalized = self._normalize_export_settings(merged)
+        now = utc_now()
+        with self._connect(self.config.meta_db_path) as conn:
+            conn.execute(
+                "UPDATE projects SET export_settings_json = ?, updated_at = ? WHERE id = ?",
+                (_to_json(normalized), now, project_id),
+            )
+        try:
+            self.log_decision(project_id, "update_export_settings", "project", project_id, normalized, actor="human")
+        except Exception:
+            pass
+        return normalized
+
+    def seed_demo_project(
+        self,
+        project_id: str = "liangma-demo",
+        name: Optional[str] = None,
+        is_demo: bool = True,
+    ) -> Dict[str, Any]:
+        """Seed or reset a full Liangma-J demo project from packs/edu-school/liangma_demo.json (+ fallback)."""
+        pack_data = self.load_pack("edu-school")
+        fallback_demo = _default_liangma_demo()
+        demo = pack_data.get("liangma_demo")
+        if not isinstance(demo, dict) or not demo:
+            demo = fallback_demo
+
+        proj_meta = demo.get("project") if isinstance(demo.get("project"), dict) else fallback_demo["project"]
+        proj_name = name or proj_meta.get("name") or "朝阳区将台乡亮马J新建学校项目（示范）"
+        location = proj_meta.get("location") or "北京市朝阳区将台乡1016-031地块"
+        stage_summary = proj_meta.get("stage_summary") or "可研报批审查稿（待核3处评审差异·1处地勘留白）"
+
+        # Clean existing project DB if resetting
+        _demo_key = str(self.project_db_path(project_id).resolve())
+        _WAL_INITIALIZED.discard(_demo_key)
+        _BLOCK_SCHEMA_MIGRATED.discard(_demo_key)
+        pdir = self.project_dir(project_id)
+        if pdir.exists():
+            shutil.rmtree(pdir, ignore_errors=True)
+
+        now = utc_now()
+        with self._connect(self.config.meta_db_path) as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO projects (id, name, pack_id, location, stage_summary, created_at, updated_at, is_demo)
+                VALUES (?, ?, 'edu-school', ?, ?, ?, ?, ?)
+                """,
+                (project_id, proj_name, location, stage_summary, now, now, 1 if is_demo else 0),
+            )
+        self.init_project_db(project_id)
+
+        # 1. Base slot schema first
+        for s in DEFAULT_SLOT_SCHEMA:
+            self.upsert_slot(
+                project_id,
+                s["slot_key"],
+                group_name=s["group_name"],
+                label=s["label"],
+                value=None,
+                unit=s["unit"],
+                status="missing",
+                owner="ai",
+                locked=0,
+                formula=s.get("formula", ""),
+            )
+
+        # Overlay demo slots (supports both list and dict formats from liangma_demo.json)
+        demo_slots = demo.get("slots") or fallback_demo["slots"]
+        if isinstance(demo_slots, dict):
+            for sk, sv in demo_slots.items():
+                if isinstance(sv, dict):
+                    val = sv.get("value", sv.get("val"))
+                    self.upsert_slot(
+                        project_id,
+                        sk,
+                        group_name=sv.get("group_name") or "核心参数",
+                        label=sv.get("label") or sk,
+                        value=val,
+                        unit=sv.get("unit") or "",
+                        status=sv.get("status") or ("missing" if val is None else "confirmed"),
+                        owner=sv.get("owner") or ("human" if sv.get("locked") else "ai"),
+                        locked=1 if sv.get("locked") else 0,
+                        source_file=sv.get("source_file") or sv.get("src") or "",
+                        source_page=sv.get("source_page") or "",
+                        source_quote=sv.get("source_quote") or sv.get("quote") or "",
+                        formula=sv.get("formula") or "",
+                    )
+        elif isinstance(demo_slots, list):
+            for sv in demo_slots:
+                if not isinstance(sv, dict) or not sv.get("slot_key"):
+                    continue
+                val = sv.get("value", sv.get("val"))
+                self.upsert_slot(
+                    project_id,
+                    sv["slot_key"],
+                    group_name=sv.get("group_name") or "核心参数",
+                    label=sv.get("label") or sv["slot_key"],
+                    value=val,
+                    unit=sv.get("unit") or "",
+                    status=sv.get("status") or ("missing" if val is None else "confirmed"),
+                    owner=sv.get("owner") or ("human" if sv.get("locked") else "ai"),
+                    locked=1 if sv.get("locked") else 0,
+                    source_file=sv.get("source_file") or sv.get("src") or "",
+                    source_page=sv.get("source_page") or "",
+                    source_quote=sv.get("source_quote") or sv.get("quote") or "",
+                    formula=sv.get("formula") or "",
+                )
+        # Ensure hvac_load_kw and renewable_energy_cost exist for Liangma-J demo
+        for key_fallback in ("hvac_load_kw", "renewable_energy_cost"):
+            cur = self.get_slot(project_id, key_fallback)
+            if not cur or cur.get("value") is None:
+                fb = next((x for x in fallback_demo["slots"] if x["slot_key"] == key_fallback), None)
+                if fb:
+                    self.upsert_slot(project_id, **{k: v for k, v in fb.items()})
+
+        # 2. Seed refs from standards_kb.json in a single transaction
+        self.bulk_upsert_refs(project_id, pack_data["standards_kb"])
+
+        # 3. Seed files and diffs
+        files_src = demo.get("files") or fallback_demo["files"]
+        diffs_src = list(demo.get("file_intake_diffs") or [])
+        if isinstance(files_src, list):
+            for fl in files_src:
+                if not isinstance(fl, dict):
+                    continue
+                fid = str(fl.get("id") or make_id("file"))
+                fname = str(fl.get("filename") or fl.get("name") or "未命名文件.pdf")
+                ext = str(fl.get("ext") or Path(fname).suffix or ".pdf")
+                self.insert_file(
+                    project_id,
+                    {
+                        "id": fid,
+                        "folder_cat": str(fl.get("folder_cat") or fl.get("folder") or "方案设计提资"),
+                        "filename": fname,
+                        "stored_path": str(fl.get("stored_path") or ""),
+                        "ext": ext,
+                        "size_bytes": int(fl.get("size_bytes") or 0),
+                        "page_count": int(fl.get("page_count") or 1),
+                        "sha256": str(fl.get("sha256") or ""),
+                        "status": str(fl.get("status") or "active"),
+                        "note": str(fl.get("note") or ""),
+                        "extracted_text": fl.get("extracted_text") or [],
+                    },
+                )
+                # Nested extracts compatibility
+                for ex in fl.get("extracts") or []:
+                    if isinstance(ex, dict):
+                        kind = str(ex.get("diff_kind") or ex.get("kind") or "CONFLICT").upper()
+                        if kind == "SAME":
+                            kind = "UNCHANGED"
+                        elif kind == "FILL":
+                            kind = "FILL_BLANK"
+                        diffs_src.append(
+                            {
+                                "id": str(ex.get("id") or make_id("diff")),
+                                "file_id": fid,
+                                "slot_key": str(ex.get("slot_key") or ex.get("key") or ""),
+                                "slot_label": str(ex.get("slot_label") or ex.get("label") or ""),
+                                "old_val": None if ex.get("old_val", ex.get("oldVal")) is None else str(ex.get("old_val", ex.get("oldVal"))),
+                                "old_file": str(ex.get("old_file") or ex.get("oldSrc") or ""),
+                                "new_val": None if ex.get("new_val", ex.get("newVal")) is None else str(ex.get("new_val", ex.get("newVal"))),
+                                "unit": str(ex.get("unit") or ""),
+                                "page": str(ex.get("page") or ""),
+                                "quote": str(ex.get("quote") or ""),
+                                "diff_kind": kind,
+                                "decision": str(ex.get("decision") or ("keep" if kind == "UNCHANGED" else "pending")),
+                            }
+                        )
+        if not diffs_src:
+            diffs_src = fallback_demo["file_intake_diffs"]
+        for d in diffs_src:
+            if isinstance(d, dict) and d.get("file_id") and d.get("slot_key"):
+                self.insert_file_diff(project_id, d)
+
+        # 4. Seed blocks (supports flat demo['blocks'] OR nested demo['chapters'][i]['blocks'])
+        blocks_src: List[Dict[str, Any]] = []
+        if isinstance(demo.get("blocks"), list) and demo["blocks"]:
+            blocks_src = demo["blocks"]
+        elif isinstance(demo.get("chapters"), list):
+            for ch in demo["chapters"]:
+                if isinstance(ch, dict) and isinstance(ch.get("blocks"), list):
+                    for idx, b in enumerate(ch["blocks"], start=1):
+                        if isinstance(b, dict):
+                            bc = dict(b)
+                            bc.setdefault("chapter_id", ch.get("id", "ch01"))
+                            bc.setdefault("seq", idx)
+                            blocks_src.append(bc)
+        if not blocks_src:
+            blocks_src = fallback_demo["blocks"]
+
+        # Normalize blocks and ensure every chapter ch01..ch10 has at least 1 block
+        covered_chapters = set()
+        for idx, b in enumerate(blocks_src, start=1):
+            if not isinstance(b, dict):
+                continue
+            cid = str(b.get("chapter_id") or "ch01")
+            covered_chapters.add(cid)
+            stage = str(b.get("stage") or "ready")
+            if stage in {"full", "core"}:
+                stage = "ready"
+            elif stage == "skel":
+                stage = "pending"
+            self.upsert_block(
+                project_id,
+                {
+                    "id": str(b.get("id") or f"blk_{cid}_{idx}"),
+                    "chapter_id": cid,
+                    "seq": int(b.get("seq") or idx),
+                    "title": str(b.get("title") or f"{cid} 段落 {idx}"),
+                    "stage": stage,
+                    "owner": str(b.get("owner") or ("human" if b.get("locked") else "ai")),
+                    "locked": 1 if b.get("locked") else 0,
+                    "html_content": str(b.get("html_content") or ""),
+                    "raw_summary_html": str(b.get("raw_summary_html") or ""),
+                    "is_collapsed": 1 if b.get("is_collapsed") else 0,
+                    "slot_keys": list(b.get("slot_keys") or []),
+                    "ref_ids": list(b.get("ref_ids") or []),
+                    "blank_meta": b.get("blank_meta"),
+                    "verdict": b.get("verdict"),
+                    "suggestion": b.get("suggestion"),
+                },
+            )
+        for ch in pack_data["chapters"]:
+            if ch["id"] not in covered_chapters:
+                fb_blks = [x for x in fallback_demo["blocks"] if x["chapter_id"] == ch["id"]]
+                for fb in fb_blks:
+                    self.upsert_block(project_id, fb)
+
+        # 5. Seed interface contracts
+        ifcs = demo.get("interface_contracts") or fallback_demo["interface_contracts"]
+        for ifc in ifcs:
+            if isinstance(ifc, dict):
+                self.upsert_interface(project_id, ifc)
+
+        # 6. Seed review rubrics from pack + demo
+        rubs = demo.get("review_rubrics") or pack_data["review_rubrics"]
+        for r in rubs:
+            if isinstance(r, dict):
+                self.upsert_rubric(project_id, r)
+        # Make sure team-pinned pack rubrics are also present
+        existing_q = {r["question"] for r in self.list_rubrics(project_id)}
+        for r in pack_data["review_rubrics"]:
+            if r.get("is_team_pinned") and r["question"] not in existing_q:
+                self.upsert_rubric(project_id, r)
+
+        # 7. Seed demo lint items & initial chat messages if provided in liangma_demo.json
+        if isinstance(demo.get("lint_demo_items"), list) and demo["lint_demo_items"]:
+            self.replace_lint_findings(project_id, demo["lint_demo_items"])
+        if isinstance(demo.get("initial_chat_messages"), list):
+            for msg in demo["initial_chat_messages"]:
+                if isinstance(msg, dict) and msg.get("content"):
+                    self.append_chat_message(
+                        project_id,
+                        role=str(msg.get("role") or "assistant"),
+                        content=str(msg["content"]),
+                        chapter_id=str(msg.get("chapter_id") or "ch05"),
+                    )
+
+        # 8. Run deterministic recalc so all derived slots & chips are 100% consistent!
+        from . import calc as calc_mod
+
+        calc_mod.recalc_project(self, project_id, create_suggestions_for_locked=False)
+        self.log_decision(project_id, "seed_demo", "project", project_id, {"name": proj_name}, actor="system")
+        return self.get_project(project_id) or {"id": project_id, "name": proj_name}
+
+    # ==================== SLOTS ====================
+
+    def _row_to_slot(self, row: sqlite3.Row) -> Dict[str, Any]:
+        d = dict(row)
+        num = d.pop("num_value", None)
+        if d["status"] == "missing" and d["value"] is None and num is None:
+            val: Any = None
+        elif num is not None:
+            val = format_slot_value(num)
+        else:
+            val = format_slot_value(d["value"])
+        d["value"] = val
+        d["locked"] = bool(d["locked"])
+        return d
+
+    def list_slots(self, project_id: str) -> List[Dict[str, Any]]:
+        with self._connect(self.project_db_path(project_id)) as conn:
+            rows = conn.execute("SELECT * FROM project_slots ORDER BY rowid ASC").fetchall()
+        return [self._row_to_slot(r) for r in rows]
+
+    def get_slot(self, project_id: str, slot_key: str) -> Optional[Dict[str, Any]]:
+        with self._connect(self.project_db_path(project_id)) as conn:
+            row = conn.execute("SELECT * FROM project_slots WHERE slot_key = ?", (slot_key,)).fetchone()
+        return self._row_to_slot(row) if row else None
+
+    def upsert_slot(self, project_id: str, slot_key: str, **fields: Any) -> Dict[str, Any]:
+        db_path = self.project_db_path(project_id)
+        with self._get_lock(db_path):
+            existing = self.get_slot(project_id, slot_key)
+            now = utc_now()
+            group_name = fields.get("group_name", existing["group_name"] if existing else "基础参数")
+            label = fields.get("label", existing["label"] if existing else slot_key)
+            unit = fields.get("unit", existing["unit"] if existing else "")
+            has_val = "value" in fields
+            val = fields["value"] if has_val else (existing["value"] if existing else None)
+            num_val = parse_numeric(val)
+            str_val = None if val is None else (str(format_slot_value(val)) if num_val is not None else str(val))
+            status = fields.get("status")
+            if status is None:
+                if val is None:
+                    status = "missing"
+                elif existing and existing["status"] == "derived" and not has_val:
+                    status = "derived"
+                else:
+                    status = "confirmed"
+            owner = fields.get("owner", existing["owner"] if existing else "ai")
+            locked = int(bool(fields.get("locked", existing["locked"] if existing else False)))
+            source_file = fields.get("source_file", existing["source_file"] if existing else "")
+            source_page = fields.get("source_page", existing["source_page"] if existing else "")
+            source_quote = fields.get("source_quote", existing["source_quote"] if existing else "")
+            formula = fields.get("formula", existing["formula"] if existing else "")
+
+            with self._connect(db_path) as conn:
+                conn.execute(
+                    """
+                    INSERT INTO project_slots (
+                        slot_key, group_name, label, value, num_value, unit, status, owner,
+                        locked, source_file, source_page, source_quote, formula, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(slot_key) DO UPDATE SET
+                        group_name=excluded.group_name,
+                        label=excluded.label,
+                        value=excluded.value,
+                        num_value=excluded.num_value,
+                        unit=excluded.unit,
+                        status=excluded.status,
+                        owner=excluded.owner,
+                        locked=excluded.locked,
+                        source_file=excluded.source_file,
+                        source_page=excluded.source_page,
+                        source_quote=excluded.source_quote,
+                        formula=excluded.formula,
+                        updated_at=excluded.updated_at
+                    """,
+                    (
+                        slot_key, group_name, label, str_val, num_val, unit, status, owner,
+                        locked, source_file, source_page, source_quote, formula, now,
+                    ),
+                )
+            saved = self.get_slot(project_id, slot_key) or {"slot_key": slot_key}
+        if fields.get("_touch", True):
+            self.touch_project(project_id)
+        return saved
+
+    def bulk_upsert_derived_slots(self, project_id: str, updates: List[Dict[str, Any]]) -> None:
+        """Persist derived slot values in a single SQLite transaction (<10ms)."""
+        if not updates:
+            return
+        db_path = self.project_db_path(project_id)
+        now = utc_now()
+        with self._connect(db_path) as conn:
+            for item in updates:
+                sk = item["slot_key"]
+                val = item.get("value")
+                num_val = parse_numeric(val)
+                str_val = None if val is None else (str(format_slot_value(val)) if num_val is not None else str(val))
+                status = item.get("status") or ("derived" if val is not None else "missing")
+                src = item.get("source_file") or ("calc.py 确定性计算" if val is not None else "资料不足（缺失传播）")
+                existing = conn.execute("SELECT group_name, label, unit, locked, formula FROM project_slots WHERE slot_key = ?", (sk,)).fetchone()
+                if existing:
+                    conn.execute(
+                        """
+                        UPDATE project_slots
+                        SET value=?, num_value=?, status=?, owner='ai', source_file=?, updated_at=?
+                        WHERE slot_key=?
+                        """,
+                        (str_val, num_val, status, src, now, sk),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        INSERT INTO project_slots (
+                            slot_key, group_name, label, value, num_value, unit, status, owner,
+                            locked, source_file, source_page, source_quote, formula, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'ai', 0, ?, '', '', '', ?)
+                        """,
+                        (sk, item.get("group_name", "派生指标"), item.get("label", sk), str_val, num_val, item.get("unit", ""), status, src, now),
+                    )
+
+    def bulk_update_block_html(self, project_id: str, updates: List[Tuple[str, str]]) -> None:
+        """Batch-update unlocked block html_content after chip refresh in a single SQLite transaction."""
+        if not updates:
+            return
+        db_path = self.project_db_path(project_id)
+        now = utc_now()
+        with self._connect(db_path) as conn:
+            for bid, new_html in updates:
+                conn.execute(
+                    "UPDATE document_blocks SET html_content=?, updated_at=? WHERE id=?",
+                    (new_html, now, bid),
+                )
+
+    def freeze_all_slots(self, project_id: str) -> int:
+        now = utc_now()
+        with self._connect(self.project_db_path(project_id)) as conn:
+            cur = conn.execute(
+                "UPDATE project_slots SET locked = 1, updated_at = ? WHERE value IS NOT NULL AND status != 'missing'",
+                (now,),
+            )
+            return cur.rowcount
+
+    # ==================== CHAPTERS & BLOCKS ====================
+
+    def _row_to_block(self, row: sqlite3.Row) -> Dict[str, Any]:
+        d = dict(row)
+        d["locked"] = bool(d["locked"])
+        d["is_collapsed"] = bool(d["is_collapsed"])
+        d["slot_keys"] = _from_json(d.pop("slot_keys_json", "[]"), [])
+        d["ref_ids"] = _from_json(d.pop("ref_ids_json", "[]"), [])
+        d["blank_meta"] = _from_json(d.pop("blank_meta_json", None), None)
+        d["verdict"] = _from_json(d.pop("verdict_json", None), None)
+        d["suggestion"] = _from_json(d.pop("suggestion_json", None), None)
+        return d
+
+    def list_chapters(self, project_id: str) -> List[Dict[str, Any]]:
+        proj = self.get_project(project_id)
+        pack_id = proj["pack_id"] if proj else "edu-school"
+        pack_data = self.load_pack(pack_id)
+        blocks = self.get_all_blocks(project_id)
+        by_ch: Dict[str, List[Dict[str, Any]]] = {}
+        for b in blocks:
+            by_ch.setdefault(b["chapter_id"], []).append(b)
+        result: List[Dict[str, Any]] = []
+        for ch in pack_data["chapters"]:
+            cid = ch["id"]
+            cblks = by_ch.get(cid, [])
+            pending = sum(1 for b in cblks if b["stage"] == "pending" or b.get("suggestion"))
+            ready = sum(1 for b in cblks if b["stage"] == "ready")
+            locked = sum(1 for b in cblks if b["locked"])
+            status = "pending" if (pending > 0 or not cblks) else "ready"
+            result.append(
+                {
+                    "id": cid,
+                    "num": ch["num"],
+                    "title": ch["title"],
+                    "wave": ch["wave"],
+                    "stage_label": ch["stage_label"],
+                    "required_clauses": ch.get("required_clauses", []),
+                    "total_blocks": len(cblks),
+                    "pending_blocks": pending,
+                    "ready_blocks": ready,
+                    "locked_blocks": locked,
+                    "status": status,
+                }
+            )
+        return result
+
+    def get_chapter_blocks(self, project_id: str, chapter_id: str) -> List[Dict[str, Any]]:
+        with self._connect(self.project_db_path(project_id)) as conn:
+            rows = conn.execute(
+                "SELECT * FROM document_blocks WHERE chapter_id = ? ORDER BY seq ASC, id ASC",
+                (chapter_id,),
+            ).fetchall()
+        return [self._row_to_block(r) for r in rows]
+
+    def get_all_blocks(self, project_id: str) -> List[Dict[str, Any]]:
+        with self._connect(self.project_db_path(project_id)) as conn:
+            rows = conn.execute(
+                "SELECT * FROM document_blocks ORDER BY chapter_id ASC, seq ASC, id ASC"
+            ).fetchall()
+        return [self._row_to_block(r) for r in rows]
+
+    def get_block(self, project_id: str, block_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect(self.project_db_path(project_id)) as conn:
+            row = conn.execute("SELECT * FROM document_blocks WHERE id = ?", (block_id,)).fetchone()
+        return self._row_to_block(row) if row else None
+
+    def upsert_block(self, project_id: str, block: Dict[str, Any]) -> Dict[str, Any]:
+        db_path = self.project_db_path(project_id)
+        bid = str(block.get("id") or make_id("blk"))
+        with self._get_lock(db_path):
+            existing = self.get_block(project_id, bid)
+            now = utc_now()
+            chapter_id = str(block.get("chapter_id", existing["chapter_id"] if existing else "ch01"))
+            if "seq" in block and block["seq"] is not None:
+                seq = int(block["seq"])
+            elif existing:
+                seq = existing["seq"]
+            else:
+                existing_ch = self.get_chapter_blocks(project_id, chapter_id)
+                seq = (max((b["seq"] for b in existing_ch), default=0)) + 1
+
+            title = str(block.get("title", existing["title"] if existing else f"{chapter_id} 段落 {seq}"))
+            stage = str(block.get("stage", existing["stage"] if existing else "pending"))
+            if stage not in {"pending", "ready"}:
+                stage = "ready" if stage in {"full", "core"} else "pending"
+            owner = str(block.get("owner", existing["owner"] if existing else "ai"))
+            locked = int(bool(block.get("locked", existing["locked"] if existing else False)))
+            html_content = str(block.get("html_content", existing["html_content"] if existing else ""))
+            raw_summary_html = str(block.get("raw_summary_html", existing["raw_summary_html"] if existing else ""))
+            is_collapsed = int(bool(block.get("is_collapsed", existing["is_collapsed"] if existing else False)))
+
+            # Expert Edit Rate baseline tracking:
+            # - AI writes/re-writes record ai_baseline_html
+            # - Human edits preserve existing ai_baseline_html (snapshotting pre-edit AI html if migrating an older DB)
+            existing_baseline = str((existing or {}).get("ai_baseline_html") or "")
+            if "ai_baseline_html" in block and block["ai_baseline_html"] is not None:
+                ai_baseline_html = str(block["ai_baseline_html"])
+            elif block.get("set_ai_baseline") or (owner == "ai" and ("html_content" in block or not existing)):
+                ai_baseline_html = html_content
+            else:
+                if existing_baseline:
+                    ai_baseline_html = existing_baseline
+                elif existing and existing.get("owner") == "ai" and existing.get("html_content"):
+                    ai_baseline_html = str(existing["html_content"])
+                else:
+                    ai_baseline_html = ""
+
+            slot_keys = block.get("slot_keys", existing["slot_keys"] if existing else [])
+            # Also auto-extract data-slot-key attributes from html_content so tracking never misses a chip
+            found_keys = re.findall(r'data-slot-key=["\']([a-zA-Z0-9_]+)["\']', html_content)
+            merged_keys = list(dict.fromkeys(list(slot_keys) + found_keys))
+
+            ref_ids = block.get("ref_ids", existing["ref_ids"] if existing else [])
+            found_refs = re.findall(r'data-ref-id=["\']([^"\']+)["\']', html_content)
+            merged_refs = list(dict.fromkeys(list(ref_ids) + found_refs))
+
+            blank_meta = block["blank_meta"] if "blank_meta" in block else (existing["blank_meta"] if existing else None)
+            verdict = block["verdict"] if "verdict" in block else (existing["verdict"] if existing else None)
+            suggestion = block["suggestion"] if "suggestion" in block else (existing["suggestion"] if existing else None)
+
+            with self._connect(db_path) as conn:
+                conn.execute(
+                    """
+                    INSERT INTO document_blocks (
+                        id, chapter_id, seq, title, stage, owner, locked, html_content, ai_baseline_html,
+                        raw_summary_html, is_collapsed, slot_keys_json, ref_ids_json,
+                        blank_meta_json, verdict_json, suggestion_json, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        chapter_id=excluded.chapter_id,
+                        seq=excluded.seq,
+                        title=excluded.title,
+                        stage=excluded.stage,
+                        owner=excluded.owner,
+                        locked=excluded.locked,
+                        html_content=excluded.html_content,
+                        ai_baseline_html=excluded.ai_baseline_html,
+                        raw_summary_html=excluded.raw_summary_html,
+                        is_collapsed=excluded.is_collapsed,
+                        slot_keys_json=excluded.slot_keys_json,
+                        ref_ids_json=excluded.ref_ids_json,
+                        blank_meta_json=excluded.blank_meta_json,
+                        verdict_json=excluded.verdict_json,
+                        suggestion_json=excluded.suggestion_json,
+                        updated_at=excluded.updated_at
+                    """,
+                    (
+                        bid, chapter_id, seq, title, stage, owner, locked, html_content, ai_baseline_html,
+                        raw_summary_html, is_collapsed, _to_json(merged_keys), _to_json(merged_refs),
+                        _to_json(blank_meta) if blank_meta is not None else None,
+                        _to_json(verdict) if verdict is not None else None,
+                        _to_json(suggestion) if suggestion is not None else None,
+                        now,
+                    ),
+                )
+            saved = self.get_block(project_id, bid) or {"id": bid}
+        # Touch meta_db OUTSIDE project_db lock to prevent lock-ordering deadlocks
+        if block.get("_touch", True):
+            self.touch_project(project_id)
+        return saved
+
+    def set_block_suggestion(self, project_id: str, block_id: str, suggestion: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        blk = self.get_block(project_id, block_id)
+        if not blk:
+            return None
+        now = utc_now()
+        with self._connect(self.project_db_path(project_id)) as conn:
+            conn.execute(
+                "UPDATE document_blocks SET suggestion_json = ?, updated_at = ? WHERE id = ?",
+                (_to_json(suggestion) if suggestion is not None else None, now, block_id),
+            )
+        return self.get_block(project_id, block_id)
+
+    def accept_block_suggestion(self, project_id: str, block_id: str) -> Optional[Dict[str, Any]]:
+        blk = self.get_block(project_id, block_id)
+        if not blk or not blk.get("suggestion"):
+            return blk
+        sug = blk["suggestion"]
+        proposed = sug.get("proposed_html") or sug.get("new_html") or sug.get("new_excerpt")
+        new_html = proposed if proposed else blk["html_content"]
+        updated = self.upsert_block(
+            project_id,
+            {
+                "id": block_id,
+                "owner": "human",
+                "html_content": new_html,
+                "stage": "ready",
+                "suggestion": None,
+            },
+        )
+        self.log_decision(project_id, "accept_suggestion", "block", block_id, {"suggestion_id": sug.get("id")}, actor="human")
+        return updated
+
+    def dismiss_block_suggestion(self, project_id: str, block_id: str) -> Optional[Dict[str, Any]]:
+        blk = self.get_block(project_id, block_id)
+        if not blk:
+            return None
+        updated = self.set_block_suggestion(project_id, block_id, None)
+        self.log_decision(project_id, "dismiss_suggestion", "block", block_id, {}, actor="human")
+        return updated
+
+    # ==================== FILES & DIFFS ====================
+
+    def insert_file(self, project_id: str, file_rec: Dict[str, Any]) -> Dict[str, Any]:
+        fid = str(file_rec.get("id") or make_id("file"))
+        now = str(file_rec.get("uploaded_at") or utc_now())
+        extracted = file_rec.get("extracted_text", [])
+        with self._connect(self.project_db_path(project_id)) as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO project_files (
+                    id, project_id, folder_cat, filename, stored_path, ext,
+                    size_bytes, page_count, sha256, status, note, uploaded_at, extracted_text_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    fid,
+                    project_id,
+                    str(file_rec.get("folder_cat") or "方案设计提资"),
+                    str(file_rec.get("filename") or "未命名文件"),
+                    str(file_rec.get("stored_path") or ""),
+                    str(file_rec.get("ext") or ""),
+                    int(file_rec.get("size_bytes") or 0),
+                    int(file_rec.get("page_count") or 0),
+                    str(file_rec.get("sha256") or ""),
+                    str(file_rec.get("status") or "active"),
+                    str(file_rec.get("note") or ""),
+                    now,
+                    _to_json(extracted),
+                ),
+            )
+        self.touch_project(project_id)
+        return self.get_file(project_id, fid) or {"id": fid}
+
+    def get_file(self, project_id: str, file_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect(self.project_db_path(project_id)) as conn:
+            row = conn.execute("SELECT * FROM project_files WHERE id = ?", (file_id,)).fetchone()
+            if not row:
+                return None
+            diffs = conn.execute("SELECT decision, diff_kind FROM file_intake_diffs WHERE file_id = ?", (file_id,)).fetchall()
+        d = dict(row)
+        d.pop("extracted_text_json", None)
+        d["diffs_count"] = len(diffs)
+        d["pending_diffs_count"] = sum(1 for r in diffs if r["decision"] == "pending" and r["diff_kind"] != "UNCHANGED")
+        return d
+
+    def list_files(self, project_id: str) -> List[Dict[str, Any]]:
+        with self._connect(self.project_db_path(project_id)) as conn:
+            rows = conn.execute("SELECT * FROM project_files ORDER BY uploaded_at DESC, rowid ASC").fetchall()
+            diff_rows = conn.execute("SELECT file_id, decision, diff_kind FROM file_intake_diffs").fetchall()
+        counts: Dict[str, Tuple[int, int]] = {}
+        for dr in diff_rows:
+            tot, pend = counts.get(dr["file_id"], (0, 0))
+            tot += 1
+            if dr["decision"] == "pending" and dr["diff_kind"] != "UNCHANGED":
+                pend += 1
+            counts[dr["file_id"]] = (tot, pend)
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            d.pop("extracted_text_json", None)
+            tot, pend = counts.get(d["id"], (0, 0))
+            d["diffs_count"] = tot
+            d["pending_diffs_count"] = pend
+            out.append(d)
+        return out
+
+    def update_file_status(self, project_id: str, file_id: str, status: Optional[str] = None, note: Optional[str] = None) -> None:
+        with self._connect(self.project_db_path(project_id)) as conn:
+            if status is not None and note is not None:
+                conn.execute("UPDATE project_files SET status = ?, note = ? WHERE id = ?", (status, note, file_id))
+            elif status is not None:
+                conn.execute("UPDATE project_files SET status = ? WHERE id = ?", (status, file_id))
+            elif note is not None:
+                conn.execute("UPDATE project_files SET note = ? WHERE id = ?", (note, file_id))
+
+    def insert_file_diff(self, project_id: str, diff: Dict[str, Any]) -> Dict[str, Any]:
+        did = str(diff.get("id") or make_id("diff"))
+        with self._connect(self.project_db_path(project_id)) as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO file_intake_diffs (
+                    id, file_id, slot_key, slot_label, old_val, old_file, new_val,
+                    unit, page, quote, diff_kind, decision, decided_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    did,
+                    str(diff["file_id"]),
+                    str(diff["slot_key"]),
+                    str(diff.get("slot_label") or diff["slot_key"]),
+                    None if diff.get("old_val") is None else str(diff["old_val"]),
+                    str(diff.get("old_file") or ""),
+                    None if diff.get("new_val") is None else str(diff["new_val"]),
+                    str(diff.get("unit") or ""),
+                    str(diff.get("page") or ""),
+                    str(diff.get("quote") or ""),
+                    str(diff.get("diff_kind") or "CONFLICT"),
+                    str(diff.get("decision") or "pending"),
+                    diff.get("decided_at"),
+                ),
+            )
+            row = conn.execute("SELECT * FROM file_intake_diffs WHERE id = ?", (did,)).fetchone()
+        return dict(row) if row else {"id": did}
+
+    def list_file_diffs(self, project_id: str, file_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        with self._connect(self.project_db_path(project_id)) as conn:
+            if file_id:
+                rows = conn.execute(
+                    "SELECT * FROM file_intake_diffs WHERE file_id = ? ORDER BY rowid ASC",
+                    (file_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM file_intake_diffs ORDER BY rowid ASC").fetchall()
+        return [dict(r) for r in rows]
+
+    def update_file_diff_decision(self, project_id: str, diff_id: str, decision: str) -> Optional[Dict[str, Any]]:
+        now = utc_now()
+        with self._connect(self.project_db_path(project_id)) as conn:
+            conn.execute(
+                "UPDATE file_intake_diffs SET decision = ?, decided_at = ? WHERE id = ?",
+                (decision, now, diff_id),
+            )
+            row = conn.execute("SELECT * FROM file_intake_diffs WHERE id = ?", (diff_id,)).fetchone()
+        return dict(row) if row else None
+
+    # ==================== REF SOURCES & FTS5 ====================
+
+    def _row_to_ref(self, row: sqlite3.Row) -> Dict[str, Any]:
+        d = dict(row)
+        d["adopted"] = bool(d["adopted"])
+        d["clauses"] = _from_json(d.pop("clauses_json", "[]"), [])
+        return d
+
+    def bulk_upsert_refs(self, project_id: str, refs: List[Dict[str, Any]]) -> int:
+        """Insert/update many ref_sources + ref_sources_fts entries in a single transaction."""
+        if not refs:
+            return 0
+        now = utc_now()
+        with self._connect(self.project_db_path(project_id)) as conn:
+            for ref in refs:
+                rid = str(ref.get("id") or make_id("ref"))
+                created = str(ref.get("created_at") or now)
+                code = str(ref.get("code") or rid)
+                title = str(ref.get("title") or code)
+                summary = str(ref.get("summary") or "")
+                clauses = ref.get("clauses") or []
+                full_text = str(ref.get("full_text") or "")
+                if not full_text:
+                    parts = [code, title, summary]
+                    for cl in clauses:
+                        if isinstance(cl, dict):
+                            parts.append(f"{cl.get('clause_no', '')} {cl.get('title', '')} {cl.get('text', '')} {cl.get('commentary', '')}")
+                    full_text = "\n".join(p for p in parts if p)
+                search_tokens = build_fts_tokens(f"{code} {title} {summary} {full_text}")
+                conn.execute(
+                    """
+                    INSERT INTO ref_sources (
+                        id, ref_type, code, title, status, superseded_by, publisher,
+                        pub_date, url, adopted, clauses_json, summary, full_text, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        ref_type=excluded.ref_type,
+                        code=excluded.code,
+                        title=excluded.title,
+                        status=excluded.status,
+                        superseded_by=excluded.superseded_by,
+                        publisher=excluded.publisher,
+                        pub_date=excluded.pub_date,
+                        url=excluded.url,
+                        adopted=excluded.adopted,
+                        clauses_json=excluded.clauses_json,
+                        summary=excluded.summary,
+                        full_text=excluded.full_text
+                    """,
+                    (
+                        rid,
+                        str(ref.get("ref_type") or "standard"),
+                        code,
+                        title,
+                        str(ref.get("status") or "current"),
+                        str(ref.get("superseded_by") or ""),
+                        str(ref.get("publisher") or ""),
+                        str(ref.get("pub_date") or ""),
+                        str(ref.get("url") or ""),
+                        int(bool(ref.get("adopted", False))),
+                        _to_json(clauses),
+                        summary,
+                        full_text,
+                        created,
+                    ),
+                )
+                conn.execute("DELETE FROM ref_sources_fts WHERE id = ?", (rid,))
+                conn.execute(
+                    "INSERT INTO ref_sources_fts (id, code, title, summary, full_text, search_tokens) VALUES (?, ?, ?, ?, ?, ?)",
+                    (rid, code, title, summary, full_text, search_tokens),
+                )
+        return len(refs)
+
+    def upsert_ref(self, project_id: str, ref: Dict[str, Any]) -> Dict[str, Any]:
+        rid = str(ref.get("id") or make_id("ref"))
+        now = str(ref.get("created_at") or utc_now())
+        code = str(ref.get("code") or rid)
+        title = str(ref.get("title") or code)
+        summary = str(ref.get("summary") or "")
+        clauses = ref.get("clauses") or []
+        full_text = str(ref.get("full_text") or "")
+        if not full_text:
+            parts = [code, title, summary]
+            for cl in clauses:
+                if isinstance(cl, dict):
+                    parts.append(f"{cl.get('clause_no', '')} {cl.get('title', '')} {cl.get('text', '')} {cl.get('commentary', '')}")
+            full_text = "\n".join(p for p in parts if p)
+        search_tokens = build_fts_tokens(f"{code} {title} {summary} {full_text}")
+
+        with self._connect(self.project_db_path(project_id)) as conn:
+            conn.execute(
+                """
+                INSERT INTO ref_sources (
+                    id, ref_type, code, title, status, superseded_by, publisher,
+                    pub_date, url, adopted, clauses_json, summary, full_text, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    ref_type=excluded.ref_type,
+                    code=excluded.code,
+                    title=excluded.title,
+                    status=excluded.status,
+                    superseded_by=excluded.superseded_by,
+                    publisher=excluded.publisher,
+                    pub_date=excluded.pub_date,
+                    url=excluded.url,
+                    adopted=excluded.adopted,
+                    clauses_json=excluded.clauses_json,
+                    summary=excluded.summary,
+                    full_text=excluded.full_text
+                """,
+                (
+                    rid,
+                    str(ref.get("ref_type") or "standard"),
+                    code,
+                    title,
+                    str(ref.get("status") or "current"),
+                    str(ref.get("superseded_by") or ""),
+                    str(ref.get("publisher") or ""),
+                    str(ref.get("pub_date") or ""),
+                    str(ref.get("url") or ""),
+                    int(bool(ref.get("adopted", False))),
+                    _to_json(clauses),
+                    summary,
+                    full_text,
+                    now,
+                ),
+            )
+            conn.execute("DELETE FROM ref_sources_fts WHERE id = ?", (rid,))
+            conn.execute(
+                "INSERT INTO ref_sources_fts (id, code, title, summary, full_text, search_tokens) VALUES (?, ?, ?, ?, ?, ?)",
+                (rid, code, title, summary, full_text, search_tokens),
+            )
+            row = conn.execute("SELECT * FROM ref_sources WHERE id = ?", (rid,)).fetchone()
+        return self._row_to_ref(row) if row else {"id": rid}
+
+    def get_ref(self, project_id: str, ref_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect(self.project_db_path(project_id)) as conn:
+            row = conn.execute("SELECT * FROM ref_sources WHERE id = ?", (ref_id,)).fetchone()
+        return self._row_to_ref(row) if row else None
+
+    def list_refs(
+        self,
+        project_id: str,
+        ref_type: Optional[str] = None,
+        adopted_only: bool = False,
+    ) -> List[Dict[str, Any]]:
+        sql = "SELECT * FROM ref_sources WHERE 1=1"
+        params: List[Any] = []
+        if ref_type and ref_type != "all":
+            sql += " AND ref_type = ?"
+            params.append(ref_type)
+        if adopted_only:
+            sql += " AND adopted = 1"
+        sql += " ORDER BY CASE ref_type WHEN 'uploaded' THEN 0 WHEN 'policy' THEN 1 WHEN 'standard' THEN 2 WHEN 'local' THEN 3 WHEN 'web' THEN 4 ELSE 5 END, adopted DESC, id ASC"
+        with self._connect(self.project_db_path(project_id)) as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [self._row_to_ref(r) for r in rows]
+
+    def search_refs(
+        self,
+        project_id: str,
+        query: str = "",
+        ref_type: Optional[str] = None,
+        adopted_only: bool = False,
+        limit: int = 30,
+    ) -> List[Dict[str, Any]]:
+        from . import ref_engine
+
+        return ref_engine.search_refs(
+            self,
+            project_id,
+            query=query,
+            ref_type=ref_type,
+            adopted_only=adopted_only,
+            limit=limit,
+        )
+
+    def set_ref_adopted(self, project_id: str, ref_id: str, adopted: bool) -> Optional[Dict[str, Any]]:
+        with self._connect(self.project_db_path(project_id)) as conn:
+            conn.execute("UPDATE ref_sources SET adopted = ? WHERE id = ?", (1 if adopted else 0, ref_id))
+            row = conn.execute("SELECT * FROM ref_sources WHERE id = ?", (ref_id,)).fetchone()
+        return self._row_to_ref(row) if row else None
+
+    # ==================== INTERFACES ====================
+
+    def list_interfaces(self, project_id: str) -> List[Dict[str, Any]]:
+        with self._connect(self.project_db_path(project_id)) as conn:
+            rows = conn.execute(
+                "SELECT * FROM interface_contracts ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, created_at DESC"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def upsert_interface(self, project_id: str, ifc: Dict[str, Any]) -> Dict[str, Any]:
+        iid = str(ifc.get("id") or make_id("ifc"))
+        now = str(ifc.get("created_at") or utc_now())
+        with self._connect(self.project_db_path(project_id)) as conn:
+            conn.execute(
+                """
+                INSERT INTO interface_contracts (
+                    id, from_discipline, from_chapter, to_discipline, to_chapter,
+                    param_key, old_val, new_val, impact_note, status, signed_by, signed_at, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    old_val=excluded.old_val,
+                    new_val=excluded.new_val,
+                    impact_note=excluded.impact_note,
+                    status=excluded.status,
+                    signed_by=excluded.signed_by,
+                    signed_at=excluded.signed_at
+                """,
+                (
+                    iid,
+                    str(ifc.get("from_discipline") or "暖通专业"),
+                    str(ifc.get("from_chapter") or "ch05"),
+                    str(ifc.get("to_discipline") or "电气专业"),
+                    str(ifc.get("to_chapter") or "ch05"),
+                    str(ifc.get("param_key") or ""),
+                    str(ifc.get("old_val") or ""),
+                    str(ifc.get("new_val") or ""),
+                    str(ifc.get("impact_note") or ""),
+                    str(ifc.get("status") or "pending"),
+                    str(ifc.get("signed_by") or ""),
+                    str(ifc.get("signed_at") or ""),
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM interface_contracts WHERE id = ?", (iid,)).fetchone()
+        return dict(row) if row else {"id": iid}
+
+    def sign_interface(self, project_id: str, interface_id: str, signed_by: str = "电气专业负责人", note: str = "") -> Optional[Dict[str, Any]]:
+        now = utc_now()
+        with self._connect(self.project_db_path(project_id)) as conn:
+            row = conn.execute("SELECT * FROM interface_contracts WHERE id = ?", (interface_id,)).fetchone()
+            if not row:
+                return None
+            impact_note = row["impact_note"]
+            if note:
+                impact_note = f"{impact_note} 【签认备注：{note}】"
+            conn.execute(
+                "UPDATE interface_contracts SET status='signed', signed_by=?, signed_at=?, impact_note=? WHERE id=?",
+                (signed_by, now, impact_note, interface_id),
+            )
+            updated = conn.execute("SELECT * FROM interface_contracts WHERE id = ?", (interface_id,)).fetchone()
+        self.log_decision(project_id, "sign_interface", "interface", interface_id, {"signed_by": signed_by}, actor="human")
+        return dict(updated) if updated else None
+
+    # ==================== REVIEW RUBRICS ====================
+
+    def _row_to_rubric(self, row: sqlite3.Row) -> Dict[str, Any]:
+        d = dict(row)
+        d["is_team_pinned"] = bool(d["is_team_pinned"])
+        return d
+
+    def list_rubrics(self, project_id: str) -> List[Dict[str, Any]]:
+        with self._connect(self.project_db_path(project_id)) as conn:
+            rows = conn.execute(
+                "SELECT * FROM review_rubrics ORDER BY is_team_pinned DESC, created_at DESC"
+            ).fetchall()
+        return [self._row_to_rubric(r) for r in rows]
+
+    def get_rubric(self, project_id: str, rubric_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect(self.project_db_path(project_id)) as conn:
+            row = conn.execute("SELECT * FROM review_rubrics WHERE id = ?", (rubric_id,)).fetchone()
+        return self._row_to_rubric(row) if row else None
+
+    def upsert_rubric(self, project_id: str, rubric: Dict[str, Any]) -> Dict[str, Any]:
+        rid = str(rubric.get("id") or make_id("rub"))
+        now = utc_now()
+        created = str(rubric.get("created_at") or now)
+        raw_scope = rubric.get("scope_chapters")
+        if isinstance(raw_scope, (list, tuple)):
+            scope_str = ",".join(str(x).strip() for x in raw_scope if str(x).strip()) or "all"
+        else:
+            scope_str = str(raw_scope or "all").strip() or "all"
+        with self._connect(self.project_db_path(project_id)) as conn:
+            conn.execute(
+                """
+                INSERT INTO review_rubrics (
+                    id, category, question, scope_chapters, status, finding_detail,
+                    suggested_patch_block_id, suggested_patch_html, is_team_pinned, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    category=excluded.category,
+                    question=excluded.question,
+                    scope_chapters=excluded.scope_chapters,
+                    status=excluded.status,
+                    finding_detail=excluded.finding_detail,
+                    suggested_patch_block_id=excluded.suggested_patch_block_id,
+                    suggested_patch_html=excluded.suggested_patch_html,
+                    is_team_pinned=excluded.is_team_pinned,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    rid,
+                    str(rubric.get("category") or "专家审校"),
+                    str(rubric.get("question") or ""),
+                    scope_str,
+                    str(rubric.get("status") or "pending"),
+                    str(rubric.get("finding_detail") or ""),
+                    str(rubric.get("suggested_patch_block_id") or ""),
+                    str(rubric.get("suggested_patch_html") or ""),
+                    int(bool(rubric.get("is_team_pinned", False))),
+                    created,
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM review_rubrics WHERE id = ?", (rid,)).fetchone()
+        return self._row_to_rubric(row) if row else {"id": rid}
+
+    def update_rubric(self, project_id: str, rubric_id: str, **fields: Any) -> Optional[Dict[str, Any]]:
+        existing = self.get_rubric(project_id, rubric_id)
+        if not existing:
+            return None
+        merged = dict(existing)
+        merged.update(fields)
+        return self.upsert_rubric(project_id, merged)
+
+    def sync_rubric_to_pack_yaml(self, project_id: str, rubric: Dict[str, Any], pinned: bool) -> bool:
+        """Persist a team-pinned rubric item into packs/<pack_id>/review_rubric.yaml (atomic write)."""
+        proj = self.get_project(project_id)
+        pack_id = proj["pack_id"] if proj else "edu-school"
+        pdir = self.config.writable_pack_dir(pack_id)
+        yaml_path = pdir / "review_rubric.yaml"
+
+        raw = self._read_yaml(yaml_path)
+        wrap_key: Optional[str] = None
+        if isinstance(raw, dict):
+            for k in ("rubrics", "items", "review_rubrics"):
+                if isinstance(raw.get(k), list):
+                    wrap_key = k
+                    items = list(raw[k])
+                    break
+            else:
+                wrap_key = "rubrics"
+                items = []
+        elif isinstance(raw, list):
+            items = list(raw)
+        else:
+            wrap_key = "rubrics"
+            items = [dict(x) for x in DEFAULT_REVIEW_RUBRICS]
+
+        q_text = rubric["question"].strip()
+        rid = rubric["id"]
+        # Remove existing matching entry
+        filtered = [
+            it for it in items
+            if not (isinstance(it, dict) and (it.get("id") == rid or str(it.get("question") or it.get("q") or "").strip() == q_text))
+        ]
+        if pinned:
+            filtered.append(
+                {
+                    "id": rid,
+                    "category": rubric.get("category") or "专家审校",
+                    "question": q_text,
+                    "scope_chapters": rubric.get("scope_chapters") or "all",
+                    "is_team_pinned": True,
+                }
+            )
+        out_obj: Any
+        if wrap_key and isinstance(raw, dict):
+            out_obj = dict(raw)
+            out_obj[wrap_key] = filtered
+        elif wrap_key:
+            out_obj = {wrap_key: filtered}
+        else:
+            out_obj = filtered
+
+        tmp_path = yaml_path.with_suffix(".yaml.tmp")
+        with tmp_path.open("w", encoding="utf-8") as f:
+            yaml.safe_dump(out_obj, f, allow_unicode=True, sort_keys=False)
+        tmp_path.replace(yaml_path)
+        return True
+
+    # ==================== LINT FINDINGS ====================
+
+    def replace_lint_findings(self, project_id: str, findings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        now = utc_now()
+        with self._connect(self.project_db_path(project_id)) as conn:
+            conn.execute("DELETE FROM lint_findings")
+            for f in findings:
+                conn.execute(
+                    """
+                    INSERT INTO lint_findings (
+                        id, rule_id, severity, chapter_id, block_id, title, detail,
+                        matched_text, fix_action, auto_fixable, status, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(f.get("id") or make_id("lint")),
+                        str(f.get("rule_id") or "V1"),
+                        str(f.get("severity") or "error"),
+                        str(f.get("chapter_id") or ""),
+                        str(f.get("block_id") or ""),
+                        str(f.get("title") or ""),
+                        str(f.get("detail") or ""),
+                        str(f.get("matched_text") or ""),
+                        str(f.get("fix_action") or ""),
+                        int(bool(f.get("auto_fixable", False))),
+                        str(f.get("status") or "open"),
+                        now,
+                    ),
+                )
+            rows = conn.execute("SELECT * FROM lint_findings ORDER BY rule_id ASC, rowid ASC").fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["auto_fixable"] = bool(d["auto_fixable"])
+            out.append(d)
+        return out
+
+    def list_lint_findings(self, project_id: str) -> List[Dict[str, Any]]:
+        with self._connect(self.project_db_path(project_id)) as conn:
+            rows = conn.execute("SELECT * FROM lint_findings ORDER BY rule_id ASC, rowid ASC").fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["auto_fixable"] = bool(d["auto_fixable"])
+            out.append(d)
+        return out
+
+    # ==================== WAVE JOBS, BLIND REVIEWS, CHAT, DECISIONS ====================
+
+    def create_wave_job(self, project_id: str, chapters_state: List[Dict[str, Any]]) -> Dict[str, Any]:
+        jid = make_id("wave")
+        now = utc_now()
+        with self._connect(self.project_db_path(project_id)) as conn:
+            conn.execute(
+                """
+                INSERT INTO wave_jobs (id, status, current_wave, chapters_json, logs_json, started_at, finished_at, updated_at)
+                VALUES (?, 'running', 1, ?, ?, ?, NULL, ?)
+                """,
+                (jid, _to_json(chapters_state), _to_json([f"[{now}] 启动 Wave 1→2→3 编排任务"]), now, now),
+            )
+        return self.get_latest_wave_job(project_id) or {"id": jid}
+
+    def update_wave_job(self, project_id: str, job_id: str, **fields: Any) -> Optional[Dict[str, Any]]:
+        now = utc_now()
+        with self._connect(self.project_db_path(project_id)) as conn:
+            row = conn.execute("SELECT * FROM wave_jobs WHERE id = ?", (job_id,)).fetchone()
+            if not row:
+                return None
+            status = fields.get("status", row["status"])
+            current_wave = fields.get("current_wave", row["current_wave"])
+            chapters_json = _to_json(fields["chapters"]) if "chapters" in fields else row["chapters_json"]
+            logs = _from_json(row["logs_json"], [])
+            if "append_log" in fields and fields["append_log"]:
+                logs.append(str(fields["append_log"]))
+            if "logs" in fields and isinstance(fields["logs"], list):
+                logs = fields["logs"]
+            finished_at = fields.get("finished_at", row["finished_at"])
+            conn.execute(
+                """
+                UPDATE wave_jobs
+                SET status=?, current_wave=?, chapters_json=?, logs_json=?, finished_at=?, updated_at=?
+                WHERE id=?
+                """,
+                (status, current_wave, chapters_json, _to_json(logs), finished_at, now, job_id),
+            )
+            updated = conn.execute("SELECT * FROM wave_jobs WHERE id = ?", (job_id,)).fetchone()
+        if not updated:
+            return None
+        d = dict(updated)
+        d["chapters"] = _from_json(d.pop("chapters_json", "[]"), [])
+        d["logs"] = _from_json(d.pop("logs_json", "[]"), [])
+        return d
+
+    def get_latest_wave_job(self, project_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect(self.project_db_path(project_id)) as conn:
+            row = conn.execute("SELECT * FROM wave_jobs ORDER BY updated_at DESC LIMIT 1").fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d["chapters"] = _from_json(d.pop("chapters_json", "[]"), [])
+        d["logs"] = _from_json(d.pop("logs_json", "[]"), [])
+        return d
+
+    def save_blind_review(self, project_id: str, review: Dict[str, Any]) -> Dict[str, Any]:
+        rid = str(review.get("id") or make_id("br"))
+        now = utc_now()
+        with self._connect(self.project_db_path(project_id)) as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO blind_reviews (id, chapter_id, model, summary, items_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rid,
+                    str(review.get("chapter_id") or ""),
+                    str(review.get("model") or "deepseek-reasoner"),
+                    str(review.get("summary") or ""),
+                    _to_json(review.get("items") or []),
+                    now,
+                ),
+            )
+        return self.get_latest_blind_review(project_id) or review
+
+    def get_latest_blind_review(self, project_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect(self.project_db_path(project_id)) as conn:
+            row = conn.execute("SELECT * FROM blind_reviews ORDER BY created_at DESC LIMIT 1").fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d["items"] = _from_json(d.pop("items_json", "[]"), [])
+        return d
+
+    def append_chat_message(
+        self,
+        project_id: str,
+        role: str,
+        content: str,
+        chapter_id: str = "",
+        block_id: str = "",
+        meta: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        now = utc_now()
+        with self._connect(self.project_db_path(project_id)) as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO chat_messages (role, content, chapter_id, block_id, meta_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (role, content, chapter_id or "", block_id or "", _to_json(meta or {}), now),
+            )
+            mid = cur.lastrowid
+        return {"id": mid, "role": role, "content": content, "chapter_id": chapter_id, "block_id": block_id, "meta": meta or {}, "created_at": now}
+
+    def list_chat_messages(self, project_id: str, limit: int = 50) -> List[Dict[str, Any]]:
+        with self._connect(self.project_db_path(project_id)) as conn:
+            rows = conn.execute(
+                "SELECT * FROM chat_messages ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        out = []
+        for r in reversed(rows):
+            d = dict(r)
+            d["meta"] = _from_json(d.pop("meta_json", "{}"), {})
+            out.append(d)
+        return out
+
+    def log_decision(
+        self,
+        project_id: str,
+        action: str,
+        entity_type: str,
+        entity_id: str,
+        detail: Dict[str, Any],
+        actor: str = "human",
+    ) -> None:
+        now = utc_now()
+        with self._connect(self.project_db_path(project_id)) as conn:
+            conn.execute(
+                """
+                INSERT INTO decisions (action, entity_type, entity_id, detail_json, actor, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (action, entity_type, entity_id, _to_json(detail), actor, now),
+            )
+
+    def list_decisions(self, project_id: str, limit: int = 50) -> List[Dict[str, Any]]:
+        with self._connect(self.project_db_path(project_id)) as conn:
+            rows = conn.execute("SELECT * FROM decisions ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["detail"] = _from_json(d.pop("detail_json", "{}"), {})
+            out.append(d)
+        return out
+
+    # ==================== VERSION SNAPSHOTS, DIFF & ROLLBACK ====================
+
+    @staticmethod
+    def _strip_plain_len(html: str) -> int:
+        txt = re.sub(r"<[^>]+>", "", html or "")
+        txt = re.sub(r"\s+", "", txt)
+        return len(txt)
+
+    def create_snapshot(
+        self,
+        project_id: str,
+        label: str = "",
+        trigger_type: str = "manual",
+        vitals: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Capture a full atomic version snapshot of slots, document_blocks, interface_contracts & vitals."""
+        trig = str(trigger_type or "manual").strip()
+        if trig not in {"manual", "auto_wave", "auto_diff", "pre_restore"}:
+            trig = "manual"
+        now = utc_now()
+        sid = make_id("snap")
+        clean_label = str(label or "").strip()
+        if not clean_label:
+            prefix = {
+                "manual": "手动快照",
+                "auto_wave": "波次生成自动快照",
+                "auto_diff": "提资采纳前自动备份",
+                "pre_restore": "回滚前自动备份",
+            }.get(trig, "版本快照")
+            clean_label = f"{prefix} {now[11:19]}"
+
+        slots = self.list_slots(project_id)
+        blocks = self.get_all_blocks(project_id)
+        interfaces = self.list_interfaces(project_id)
+
+        if vitals is None:
+            proj = self.get_project(project_id)
+            pack_id = (proj.get("pack_id") if proj else None) or "edu-school"
+            smap = {s["slot_key"]: s for s in slots}
+            def _sv(k: str) -> Any:
+                s = smap.get(k)
+                return None if (not s or s.get("status") == "missing") else s.get("value")
+            if pack_id == "industrial-park":
+                ps = f"{_sv('site_area_mu')} 亩" if _sv("site_area_mu") is not None else "待补 亩"
+            elif pack_id == "hospital":
+                ps = f"{_sv('bed_count')} 床" if _sv("bed_count") is not None else "待补 床"
+            else:
+                ps = f"{_sv('class_count')} 班" if _sv("class_count") is not None else "待补 班"
+            vitals_obj: Dict[str, Any] = {
+                "pack_id": pack_id,
+                "primary_scale_label": ps,
+                "total_area": _sv("total_area"),
+                "total_investment": _sv("total_investment"),
+                "dscr": _sv("dscr"),
+            }
+        else:
+            vitals_obj = dict(vitals)
+
+        total_chars = sum(self._strip_plain_len(b.get("html_content") or "") for b in blocks)
+        summary = {
+            "slot_count": len(slots),
+            "confirmed_slots": sum(1 for s in slots if s.get("status") in {"confirmed", "derived"}),
+            "block_count": len(blocks),
+            "ready_blocks": sum(1 for b in blocks if b.get("stage") == "ready"),
+            "locked_blocks": sum(1 for b in blocks if b.get("locked")),
+            "total_chars": total_chars,
+            "interface_count": len(interfaces),
+            "primary_scale_label": vitals_obj.get("primary_scale_label") or "",
+            "total_investment": vitals_obj.get("total_investment"),
+        }
+        payload = {
+            "slots": slots,
+            "blocks": blocks,
+            "interfaces": interfaces,
+            "vitals": vitals_obj,
+        }
+
+        with self._connect(self.project_db_path(project_id)) as conn:
+            conn.execute(
+                """
+                INSERT INTO project_snapshots (id, label, trigger_type, summary_json, payload_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (sid, clean_label, trig, _to_json(summary), _to_json(payload), now),
+            )
+        return {
+            "id": sid,
+            "label": clean_label,
+            "trigger_type": trig,
+            "summary": summary,
+            "created_at": now,
+        }
+
+    def list_snapshots(self, project_id: str, limit: int = 50) -> List[Dict[str, Any]]:
+        with self._connect(self.project_db_path(project_id)) as conn:
+            rows = conn.execute(
+                "SELECT id, label, trigger_type, summary_json, created_at FROM project_snapshots ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            out.append(
+                {
+                    "id": r["id"],
+                    "label": r["label"],
+                    "trigger_type": r["trigger_type"],
+                    "summary": _from_json(r["summary_json"], {}),
+                    "created_at": r["created_at"],
+                }
+            )
+        return out
+
+    def get_snapshot(self, project_id: str, snapshot_id: str, include_payload: bool = True) -> Optional[Dict[str, Any]]:
+        with self._connect(self.project_db_path(project_id)) as conn:
+            row = conn.execute(
+                "SELECT * FROM project_snapshots WHERE id = ?", (snapshot_id,)
+            ).fetchone()
+        if not row:
+            return None
+        res: Dict[str, Any] = {
+            "id": row["id"],
+            "label": row["label"],
+            "trigger_type": row["trigger_type"],
+            "summary": _from_json(row["summary_json"], {}),
+            "created_at": row["created_at"],
+        }
+        if include_payload:
+            res["payload"] = _from_json(row["payload_json"], {})
+        return res
+
+    def diff_snapshot(self, project_id: str, snapshot_id: str) -> Dict[str, Any]:
+        """Compare a stored snapshot against the live project slots and document blocks."""
+        snap = self.get_snapshot(project_id, snapshot_id, include_payload=True)
+        if not snap:
+            raise KeyError(f"Snapshot not found: {snapshot_id}")
+        payload = snap.get("payload") or {}
+        snap_slots = {s["slot_key"]: s for s in (payload.get("slots") or []) if isinstance(s, dict) and s.get("slot_key")}
+        cur_slots = {s["slot_key"]: s for s in self.list_slots(project_id)}
+
+        slot_diffs: List[Dict[str, Any]] = []
+        for sk in sorted(set(snap_slots.keys()) | set(cur_slots.keys())):
+            ss = snap_slots.get(sk)
+            cs = cur_slots.get(sk)
+            s_val = None if (not ss or ss.get("status") == "missing") else ss.get("value")
+            c_val = None if (not cs or cs.get("status") == "missing") else cs.get("value")
+            if s_val != c_val:
+                ref_s = cs or ss or {}
+                slot_diffs.append(
+                    {
+                        "slot_key": sk,
+                        "label": ref_s.get("label") or sk,
+                        "unit": ref_s.get("unit") or "",
+                        "snap_val": s_val,
+                        "current_val": c_val,
+                    }
+                )
+
+        snap_blocks = {b["id"]: b for b in (payload.get("blocks") or []) if isinstance(b, dict) and b.get("id")}
+        cur_blocks = {b["id"]: b for b in self.get_all_blocks(project_id)}
+
+        block_diffs: List[Dict[str, Any]] = []
+        added_cnt = 0
+        removed_cnt = 0
+        modified_cnt = 0
+        for bid in sorted(set(snap_blocks.keys()) | set(cur_blocks.keys())):
+            sb = snap_blocks.get(bid)
+            cb = cur_blocks.get(bid)
+            if sb is None and cb is not None:
+                added_cnt += 1
+                block_diffs.append(
+                    {
+                        "block_id": bid,
+                        "chapter_id": cb.get("chapter_id") or "",
+                        "title": cb.get("title") or bid,
+                        "status": "added",
+                        "snap_chars": 0,
+                        "current_chars": self._strip_plain_len(cb.get("html_content") or ""),
+                    }
+                )
+            elif sb is not None and cb is None:
+                removed_cnt += 1
+                block_diffs.append(
+                    {
+                        "block_id": bid,
+                        "chapter_id": sb.get("chapter_id") or "",
+                        "title": sb.get("title") or bid,
+                        "status": "removed",
+                        "snap_chars": self._strip_plain_len(sb.get("html_content") or ""),
+                        "current_chars": 0,
+                    }
+                )
+            elif sb is not None and cb is not None:
+                changed = (
+                    (sb.get("html_content") or "") != (cb.get("html_content") or "")
+                    or (sb.get("title") or "") != (cb.get("title") or "")
+                    or bool(sb.get("locked")) != bool(cb.get("locked"))
+                    or (sb.get("stage") or "") != (cb.get("stage") or "")
+                )
+                if changed:
+                    modified_cnt += 1
+                    block_diffs.append(
+                        {
+                            "block_id": bid,
+                            "chapter_id": cb.get("chapter_id") or sb.get("chapter_id") or "",
+                            "title": cb.get("title") or sb.get("title") or bid,
+                            "status": "modified",
+                            "snap_chars": self._strip_plain_len(sb.get("html_content") or ""),
+                            "current_chars": self._strip_plain_len(cb.get("html_content") or ""),
+                        }
+                    )
+
+        block_diffs.sort(key=lambda x: (x["chapter_id"], x["block_id"]))
+        snap_meta = {k: v for k, v in snap.items() if k != "payload"}
+        return {
+            "snapshot": snap_meta,
+            "slot_diffs": slot_diffs,
+            "block_diffs": block_diffs,
+            "summary": {
+                "slot_diff_count": len(slot_diffs),
+                "block_diff_count": len(block_diffs),
+                "added_blocks": added_cnt,
+                "removed_blocks": removed_cnt,
+                "modified_blocks": modified_cnt,
+            },
+        }
+
+    def restore_snapshot(self, project_id: str, snapshot_id: str) -> Dict[str, Any]:
+        """Auto-save a `pre_restore` safety snapshot, then atomically restore slots, blocks & interfaces."""
+        snap = self.get_snapshot(project_id, snapshot_id, include_payload=True)
+        if not snap:
+            raise KeyError(f"Snapshot not found: {snapshot_id}")
+
+        safety = self.create_snapshot(
+            project_id,
+            label=f"回滚前自动备份（恢复至 {snap['label']}）",
+            trigger_type="pre_restore",
+        )
+
+        payload = snap.get("payload") or {}
+        slots = payload.get("slots") or []
+        blocks = payload.get("blocks") or []
+        interfaces = payload.get("interfaces") or []
+        now = utc_now()
+        db_path = self.project_db_path(project_id)
+
+        with self._get_lock(db_path):
+            with self._connect(db_path) as conn:
+                conn.execute("DELETE FROM project_slots")
+                for s in slots:
+                    val = s.get("value")
+                    num_val = parse_numeric(val)
+                    val_str = None if val is None else str(val)
+                    conn.execute(
+                        """
+                        INSERT INTO project_slots (
+                            slot_key, group_name, label, value, num_value, unit, status, owner, locked,
+                            source_file, source_page, source_quote, formula, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            str(s["slot_key"]),
+                            str(s.get("group_name") or "基础参数"),
+                            str(s.get("label") or s["slot_key"]),
+                            val_str,
+                            num_val,
+                            str(s.get("unit") or ""),
+                            str(s.get("status") or ("missing" if val is None else "confirmed")),
+                            str(s.get("owner") or "ai"),
+                            1 if s.get("locked") else 0,
+                            str(s.get("source_file") or ""),
+                            str(s.get("source_page") or ""),
+                            str(s.get("source_quote") or ""),
+                            str(s.get("formula") or ""),
+                            str(s.get("updated_at") or now),
+                        ),
+                    )
+
+                conn.execute("DELETE FROM document_blocks")
+                for b in blocks:
+                    conn.execute(
+                        """
+                        INSERT INTO document_blocks (
+                            id, chapter_id, seq, title, stage, owner, locked, html_content, ai_baseline_html,
+                            raw_summary_html, is_collapsed, slot_keys_json, ref_ids_json,
+                            blank_meta_json, verdict_json, suggestion_json, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            str(b["id"]),
+                            str(b.get("chapter_id") or "ch01"),
+                            int(b.get("seq") or 1),
+                            str(b.get("title") or ""),
+                            str(b.get("stage") or "pending"),
+                            str(b.get("owner") or "ai"),
+                            1 if b.get("locked") else 0,
+                            str(b.get("html_content") or ""),
+                            str(b.get("ai_baseline_html") or ""),
+                            str(b.get("raw_summary_html") or ""),
+                            1 if b.get("is_collapsed") else 0,
+                            _to_json(b.get("slot_keys") or []),
+                            _to_json(b.get("ref_ids") or []),
+                            _to_json(b["blank_meta"]) if b.get("blank_meta") is not None else None,
+                            _to_json(b["verdict"]) if b.get("verdict") is not None else None,
+                            _to_json(b["suggestion"]) if b.get("suggestion") is not None else None,
+                            str(b.get("updated_at") or now),
+                        ),
+                    )
+
+                conn.execute("DELETE FROM interface_contracts")
+                for ifc in interfaces:
+                    conn.execute(
+                        """
+                        INSERT INTO interface_contracts (
+                            id, from_discipline, from_chapter, to_discipline, to_chapter,
+                            param_key, old_val, new_val, impact_note, status, signed_by, signed_at, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            str(ifc["id"]),
+                            str(ifc.get("from_discipline") or ""),
+                            str(ifc.get("from_chapter") or "ch05"),
+                            str(ifc.get("to_discipline") or ""),
+                            str(ifc.get("to_chapter") or "ch05"),
+                            str(ifc.get("param_key") or ""),
+                            str(ifc.get("old_val") or ""),
+                            str(ifc.get("new_val") or ""),
+                            str(ifc.get("impact_note") or ""),
+                            str(ifc.get("status") or "pending"),
+                            str(ifc.get("signed_by") or ""),
+                            str(ifc.get("signed_at") or ""),
+                            str(ifc.get("created_at") or now),
+                        ),
+                    )
+
+        self.touch_project(project_id)
+        self.log_decision(
+            project_id,
+            "restore_snapshot",
+            "snapshot",
+            snapshot_id,
+            {"label": snap["label"], "safety_snapshot_id": safety["id"]},
+            actor="human",
+        )
+        snap_meta = {k: v for k, v in snap.items() if k != "payload"}
+        return {
+            "restored_snapshot_id": snapshot_id,
+            "safety_snapshot_id": safety["id"],
+            "snapshot": snap_meta,
+            "safety_snapshot": safety,
+        }

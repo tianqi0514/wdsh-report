@@ -1,0 +1,77 @@
+{
+  "schema_version": "STANDARD_JSONL_RUNTIME_V1",
+  "architecture": "SOURCE_SEPARATED_ONTOLOGY",
+  "pack_id": "FAGAI-2023-304",
+  "ref_id": "304-2023",
+  "metadata": {
+    "standard_code": "发改投资规〔2023〕304号",
+    "aliases": [
+      "304-2023",
+      "304号文",
+      "304号大纲",
+      "发改投资规2023_304号",
+      "发改投资规[2023]304号",
+      "政府投资项目可行性研究报告编写通用大纲"
+    ],
+    "title": "政府投资项目可行性研究报告编写通用大纲（2023年版）",
+    "category": "national_law_policy",
+    "publisher": "国家发展改革委",
+    "effective_date": "2023-05-01",
+    "status": "CURRENT",
+    "region": "全国",
+    "review_status": "VERIFIED_FOR_FEASIBILITY_RUNTIME"
+  },
+  "retrieval_contract": {
+    "exact_keys": [
+      "standard_code",
+      "clause_no",
+      "source_part",
+      "object_id"
+    ],
+    "required_expansion_edges": [
+      "DERIVED_FROM",
+      "EXPLAINS",
+      "CONDITIONAL_ON",
+      "HAS_EXCEPTION",
+      "USES_TABLE",
+      "USES_FORMULA",
+      "SUPPORTS_REPORT_SECTION"
+    ],
+    "quote_policy": "正式引文必须经对照回到 sources.jsonl 原文、pdf_pages 与证据行并复核；检索文本不得直接作为已核正式引文，不得直接返回 rules.jsonl.summary 代替原文。",
+    "outcomes": [
+      "符合",
+      "不符合",
+      "资料不足",
+      "不适用",
+      "冲突",
+      "需人工复核"
+    ]
+  },
+  "report_contract": {
+    "supported_tasks": [
+      "引用标准",
+      "按标准写内容",
+      "按标准计算",
+      "按标准分析",
+      "写入计算分析结果"
+    ],
+    "prohibitions": [
+      "不得将 OCR 检索文本或摘要当作已核正式引文",
+      "不得缺资料自动判不符合（缺失实测或批复资料必须标注资料不足并诚实留白）",
+      "不得混用已废止标准版本或擅自补造规范公式"
+    ]
+  },
+  "runtime_contract": {
+    "database": "DERIVED_NOT_STORED",
+    "primary_text_layer": "sources.jsonl",
+    "graph_edge_layer": "relations.jsonl"
+  },
+  "counts": {
+    "mind_map": 8,
+    "sources": 10,
+    "rules": 4,
+    "tables": 1,
+    "formulas": 1,
+    "relations": 22
+  }
+}

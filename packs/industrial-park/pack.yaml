@@ -1,0 +1,1443 @@
+pack_id: industrial-park
+display_name: 产业园区及标准厂房基础设施可行性研究报告
+version: "0.5.0"
+outline_standard: 发改投资规〔2023〕304号
+vitals_primary_slot: site_area_mu
+vitals_primary_unit: 亩
+context_token_budget: 28000
+
+files:
+  mandatory_official: mandatory_official.yaml
+  forbidden_terms: industry_forbidden_terms.yaml
+  review_rubric: review_rubric.yaml
+  standards_kb: standards_kb.json
+
+default_folder_categories:
+  - 01_立项与规划条件
+  - 02_发改财政与专项债材料
+  - 03_地勘、环评与能评报告
+  - 04_参考历史报告（禁串数）
+
+default_slots:
+  - slot_key: site_area_mu
+    group_name: 用地与规模
+    label: 规划净用地面积（亩）
+    unit: 亩
+    formula: ""
+  - slot_key: site_area
+    group_name: 用地与规模
+    label: 规划净用地面积（m²）
+    unit: m²
+    formula: "site_area_mu × 666.67"
+    derived: true
+  - slot_key: above_ground_area
+    group_name: 用地与规模
+    label: 地上建筑面积
+    unit: m²
+    formula: ""
+  - slot_key: underground_area
+    group_name: 用地与规模
+    label: 地下建筑面积
+    unit: m²
+    formula: ""
+  - slot_key: total_area
+    group_name: 用地与规模
+    label: 总建筑面积
+    unit: m²
+    formula: "above_ground_area + underground_area"
+    derived: true
+  - slot_key: factory_area
+    group_name: 用地与规模
+    label: 标准厂房建筑面积
+    unit: m²
+    formula: ""
+  - slot_key: rd_office_area
+    group_name: 用地与规模
+    label: 研发办公建筑面积
+    unit: m²
+    formula: ""
+  - slot_key: support_area
+    group_name: 用地与规模
+    label: 园区配套服务面积
+    unit: m²
+    formula: ""
+  - slot_key: leasable_area
+    group_name: 用地与规模
+    label: 可出租经营面积
+    unit: m²
+    formula: "factory_area + rd_office_area"
+    derived: true
+  - slot_key: admin_land_ratio_pct
+    group_name: 控制指标
+    label: 行政办公及生活服务设施用地占比
+    unit: "%"
+    formula: ""
+  - slot_key: far
+    group_name: 控制指标
+    label: 容积率
+    unit: ""
+    formula: "above_ground_area / site_area"
+    derived: true
+  - slot_key: building_density
+    group_name: 控制指标
+    label: 建筑密度
+    unit: "%"
+    formula: ""
+  - slot_key: green_rate
+    group_name: 控制指标
+    label: 绿地率
+    unit: "%"
+    formula: ""
+  - slot_key: investment_intensity
+    group_name: 控制指标
+    label: 固定资产投资强度
+    unit: 万元/亩
+    formula: "total_investment / site_area_mu"
+    derived: true
+  - slot_key: building_floors
+    group_name: 工程参数
+    label: 标准厂房地上层数
+    unit: 层
+    formula: ""
+  - slot_key: building_height
+    group_name: 工程参数
+    label: 建筑控制高度
+    unit: m
+    formula: ""
+  - slot_key: parking_spaces
+    group_name: 工程参数
+    label: 机动车停车位
+    unit: 个
+    formula: ""
+  - slot_key: seismic_intensity
+    group_name: 地勘与安全
+    label: 抗震设防烈度
+    unit: 度
+    formula: ""
+  - slot_key: green_star
+    group_name: 地勘与安全
+    label: 绿色建筑星级
+    unit: ""
+    formula: ""
+  - slot_key: geotech_bearing
+    group_name: 地勘与安全
+    label: 地基承载力特征值
+    unit: kPa
+    formula: ""
+  - slot_key: duration_months
+    group_name: 地勘与安全
+    label: 建设工期
+    unit: 个月
+    formula: ""
+  - slot_key: eng_cost
+    group_name: 投资估算
+    label: 建筑安装工程费
+    unit: 万元
+    formula: ""
+  - slot_key: infra_cost
+    group_name: 投资估算
+    label: 园区市政管网配套费
+    unit: 万元
+    formula: ""
+  - slot_key: other_cost
+    group_name: 投资估算
+    label: 工程建设其他费
+    unit: 万元
+    formula: ""
+  - slot_key: contingency_cost
+    group_name: 投资估算
+    label: 基本预备费(5%)
+    unit: 万元
+    formula: "(eng_cost + infra_cost + other_cost) × 5%"
+    derived: true
+  - slot_key: total_investment
+    group_name: 投资估算
+    label: 估算总投资
+    unit: 万元
+    formula: "eng_cost + infra_cost + other_cost + contingency_cost"
+    derived: true
+  - slot_key: special_bond_amount
+    group_name: 专项债与财务
+    label: 拟发行地方政府专项债券额度
+    unit: 万元
+    formula: ""
+  - slot_key: bond_interest_rate_pct
+    group_name: 专项债与财务
+    label: 专项债发行利率
+    unit: "%"
+    formula: ""
+  - slot_key: bond_term_years
+    group_name: 专项债与财务
+    label: 专项债期限
+    unit: 年
+    formula: ""
+  - slot_key: annual_rent_revenue
+    group_name: 专项债与财务
+    label: 达产年厂房及研发租金收入
+    unit: 万元/年
+    formula: ""
+  - slot_key: annual_service_revenue
+    group_name: 专项债与财务
+    label: 达产年物业停车及配套服务收入
+    unit: 万元/年
+    formula: ""
+  - slot_key: annual_operating_cost
+    group_name: 专项债与财务
+    label: 达产年运营维护成本
+    unit: 万元/年
+    formula: ""
+  - slot_key: occupancy_rate_pct
+    group_name: 专项债与财务
+    label: 稳态出租率
+    unit: "%"
+    formula: ""
+  - slot_key: dscr
+    group_name: 专项债与财务
+    label: 专项债本息覆盖倍数(DSCR)
+    unit: 倍
+    formula: "专项债存续期可用净现金流 ÷ 债券还本付息总额"
+    derived: true
+
+default_standards:
+  - ref_id: "304-2023"
+    code: 发改投资规〔2023〕304号
+    title: 政府投资项目可行性研究报告编写通用大纲（2023年版）
+    ref_type: policy
+    mandatory: true
+  - ref_id: GWY-712
+    code: 国务院令第712号
+    title: 政府投资条例
+    ref_type: policy
+    mandatory: true
+  - ref_id: ZRZF-2023-72
+    code: 自然资发〔2023〕72号
+    title: 工业项目建设用地控制指标
+    ref_type: policy
+    mandatory: true
+    mandatory_file: mandatory_official.yaml
+  - ref_id: CY-2020-94
+    code: 财预〔2020〕94号
+    title: 关于加快地方政府专项债券发行使用有关工作的通知（收益融资自求平衡）
+    ref_type: policy
+    mandatory: true
+  - ref_id: CY-2021-61
+    code: 财预〔2021〕61号
+    title: 地方政府专项债券项目资金绩效管理办法
+    ref_type: policy
+    mandatory: true
+  - ref_id: GF-2019-26
+    code: 国发〔2019〕26号
+    title: 国务院关于加强固定资产投资项目资本金管理的通知
+    ref_type: policy
+    mandatory: true
+  - ref_id: GBF-2024-52
+    code: 国办发〔2024〕52号
+    title: 国务院办公厅关于优化完善地方政府专项债券管理机制的意见
+    ref_type: policy
+    mandatory: false
+  - ref_id: GB55037
+    code: GB 55037-2022
+    title: 建筑防火通用规范（全文强制）
+    ref_type: standard
+    mandatory: true
+  - ref_id: GB55036
+    code: GB 55036-2022
+    title: 消防设施通用规范（全文强制）
+    ref_type: standard
+    mandatory: true
+  - ref_id: GB55001
+    code: GB 55001-2021
+    title: 工程结构通用规范（全文强制）
+    ref_type: standard
+    mandatory: true
+  - ref_id: GB55002
+    code: GB 55002-2021
+    title: 建筑与市政工程抗震通用规范（全文强制）
+    ref_type: standard
+    mandatory: true
+  - ref_id: GB55003
+    code: GB 55003-2021
+    title: 建筑与市政地基基础通用规范（全文强制）
+    ref_type: standard
+    mandatory: true
+  - ref_id: GB55019
+    code: GB 55019-2021
+    title: 建筑与市政工程无障碍通用规范（全文强制）
+    ref_type: standard
+    mandatory: true
+  - ref_id: GB55020
+    code: GB 55020-2021
+    title: 建筑给水排水与节水通用规范（全文强制）
+    ref_type: standard
+    mandatory: true
+  - ref_id: GB55024
+    code: GB 55024-2022
+    title: 建筑电气与智能化通用规范（全文强制）
+    ref_type: standard
+    mandatory: true
+  - ref_id: GB55030
+    code: GB 55030-2022
+    title: 建筑与市政工程防水通用规范（全文强制）
+    ref_type: standard
+    mandatory: true
+  - ref_id: GB55015
+    code: GB 55015-2021
+    title: 建筑节能与可再生能源利用通用规范（全文强制）
+    ref_type: standard
+    mandatory: true
+  - ref_id: GWY-736
+    code: 国务院令第736号
+    title: 排污许可管理条例
+    ref_type: policy
+    mandatory: true
+  - ref_id: EIA-LAW
+    code: 中华人民共和国环境影响评价法
+    title: 中华人民共和国环境影响评价法（2018年修正）
+    ref_type: policy
+    mandatory: true
+  - ref_id: NDRC-16
+    code: 国家发展改革委令第16号
+    title: 必须招标的工程项目规定
+    ref_type: policy
+    mandatory: true
+  - ref_id: GB50187
+    code: GB 50187-2012
+    title: 工业企业总平面设计规范
+    ref_type: standard
+    mandatory: false
+  - ref_id: GBT50878
+    code: GB/T 50878-2013
+    title: 绿色工业建筑评价标准
+    ref_type: standard
+    mandatory: false
+  - ref_id: GB50797
+    code: GB 50797-2012
+    title: 光伏发电站设计规范
+    ref_type: standard
+    mandatory: false
+  - ref_id: GB8978
+    code: GB 8978-1996
+    title: 污水综合排放标准
+    ref_type: standard
+    mandatory: true
+  - ref_id: GB12348
+    code: GB 12348-2008
+    title: 工业企业厂界环境噪声排放标准
+    ref_type: standard
+    mandatory: true
+  - ref_id: GB18597
+    code: GB 18597-2023
+    title: 危险废物贮存污染控制标准
+    ref_type: standard
+    mandatory: true
+  - ref_id: DB11-685
+    code: DB11/685-2021
+    title: 雨水控制与利用工程设计规范（海绵城市 · 北京地标）
+    ref_type: local
+    mandatory: true
+  - ref_id: DB11-1813
+    code: DB11/T 1813-2020
+    title: 公共建筑机动车停车配建指标（北京市地方标准）
+    ref_type: local
+    mandatory: false
+  - ref_id: CECA-GC-1
+    code: CECA/GC 1-2015
+    title: 建设项目投资估算编审规程
+    ref_type: standard
+    mandatory: true
+  - ref_id: FG-1325
+    code: 发改投资〔2006〕1325号
+    title: 建设项目经济评价方法与参数（第三版）
+    ref_type: policy
+    mandatory: true
+  - ref_id: CJ-504
+    code: 财建〔2016〕504号
+    title: 基本建设项目建设成本管理规定
+    ref_type: policy
+    mandatory: true
+  - ref_id: FG-299
+    code: 发改价格〔2015〕299号
+    title: 关于进一步放开建设项目专业服务价格的通知
+    ref_type: policy
+    mandatory: true
+  - ref_id: FG-2492
+    code: 发改投资〔2012〕2492号
+    title: 重大固定资产投资项目社会稳定风险评估暂行办法
+    ref_type: policy
+    mandatory: true
+
+waves:
+  - wave: 1
+    name: 基础方案层
+    stage_label: 第一阶段 · 基础方案
+    depends_on_waves: []
+    chapters:
+      - ch02
+      - ch03
+      - ch04
+      - ch05
+    post_wave_hook: sync_facts_and_recalc
+  - wave: 2
+    name: 测算与评估层
+    stage_label: 第二阶段 · 评估测算
+    depends_on_waves:
+      - 1
+    chapters:
+      - ch06
+      - ch07
+      - ch08
+      - ch09
+    post_wave_hook: sync_facts_and_recalc
+  - wave: 3
+    name: 总纲收口层
+    stage_label: 第三阶段 · 总纲收口
+    depends_on_waves:
+      - 1
+      - 2
+    chapters:
+      - ch01
+      - ch10
+    post_wave_hook: final_consistency_lint
+
+subsection_groups:
+  ch01:
+    - id: ch01_park_group_a
+      group: A
+      name: 产业园区项目概况、亩均控制指标与专项债平衡总览
+      subsections:
+        - 1.1 项目建设背景、用地规模与标准厂房功能布局概况
+        - 1.2 工业用地控制指标对标（容积率/投资强度/7%配套红线）与投资估算摘要
+        - 1.3 地方政府专项债券收益融资自求平衡(DSCR)与综合可行性结论
+      target_chars: 2800
+      required_slots: [site_area_mu, site_area, total_area, factory_area, rd_office_area, far, admin_land_ratio_pct, investment_intensity, total_investment, special_bond_amount, dscr, duration_months]
+      required_clauses:
+        - 发改投资规〔2023〕304号#总纲
+        - 国务院令第712号#第9条
+        - 自然资发〔2023〕72号#控制指标
+        - 自然资发〔2023〕72号#7%红线
+        - 财预〔2020〕94号#收益融资平衡
+        - 国发〔2019〕26号#资本金比例
+      schedule_tables: [T1, T3, T4]
+      guidance: 提炼全篇核心数据形成主要技术经济指标总表，严格与第3章面积规模、第5章工程参数、第7章投资估算及专项债DSCR/FIRR/FNPV精确闭合，突出自然资发〔2023〕72号与财预〔2020〕94号合规结论。
+
+  ch02:
+    - id: ch02_park_group_a
+      group: A
+      name: 区域产业发展规划背景、专项债政策契合度与建设必要性
+      subsections:
+        - 2.1 国家与北京市高精尖产业发展规划及专项债投向政策契合度
+        - 2.2 区域产业升级瓶颈与高标准工业厂房基础设施供给短板
+        - 2.3 项目建设必要性、产业链集聚效应与地方财政可持续带动意义
+      target_chars: 2800
+      required_slots: [site_area_mu, total_area, factory_area, rd_office_area, special_bond_amount]
+      required_clauses:
+        - 发改投资规〔2023〕304号#总纲
+        - 国务院令第712号#第9条
+        - 财预〔2020〕94号#收益融资平衡
+        - 国办发〔2024〕52号#投向与审核
+      schedule_tables: []
+      guidance: 紧扣发改投资规〔2023〕304号与国办发〔2024〕52号专项债投向负面清单管理要求，论证项目补齐区域高标准制造业厂房与研发配套短板的紧迫性，附政策契合与建设必要性对照表，严禁无来源编造区域产值税收数据。
+
+  ch03:
+    - id: ch03_park_group_a
+      group: A
+      name: 产业定位与标准厂房市场需求预测
+      subsections:
+        - 3.1 区域主导产业定位与标准厂房租赁需求预测
+        - 3.2 招商目标业态、产业链集聚与入驻准入门槛
+      target_chars: 2800
+      required_slots: [site_area_mu, factory_area, rd_office_area, leasable_area, occupancy_rate_pct]
+      required_clauses:
+        - 自然资发〔2023〕72号#控制指标
+        - 发改投资规〔2023〕304号#总纲
+      schedule_tables: [T1]
+      guidance: 围绕区域主导产业（智能制造/生物医药/新一代信息技术等）论证标准厂房与研发办公市场需求、租金对标与达产期出租率爬坡节奏。
+    - id: ch03_park_group_b
+      group: B
+      name: 建设规模与亩均控制指标对标
+      subsections:
+        - 3.3 建设规模、功能面积分配与工业用地控制指标对标
+        - 3.4 园区产出指标、税收亩产贡献与缺口清单
+      target_chars: 2800
+      required_slots: [site_area_mu, site_area, above_ground_area, underground_area, total_area, factory_area, rd_office_area, support_area, admin_land_ratio_pct, far, investment_intensity]
+      required_clauses:
+        - 自然资发〔2023〕72号#控制指标
+        - 自然资发〔2023〕72号#7%红线
+      schedule_tables: [T2]
+      guidance: 严格对齐表3-1园区建筑功能面积分配表与自然资发〔2023〕72号（容积率下限、行政办公及生活服务设施用地占比≤7%、固定资产投资强度万元/亩），核验面积精确闭合。
+
+  ch04:
+    - id: ch04_park_group_a
+      group: A
+      name: 园区区位交通、用地合规性与7%配套红线复核
+      subsections:
+        - 4.1 园区区位交通、产业协同与国土空间规划用地合规性分析
+        - 4.2 规划控制指标（容积率/建筑密度/绿地率）与7%行政办公配套红线复核
+      target_chars: 2600
+      required_slots: [site_area_mu, site_area, far, building_density, green_rate, admin_land_ratio_pct]
+      required_clauses:
+        - 自然资发〔2023〕72号#控制指标
+        - 自然资发〔2023〕72号#7%红线
+        - GB 50187-2012#5.1.1
+      schedule_tables: [T1]
+      guidance: 详述选址地块对外货运交通衔接、土地权属及工业用地性质合规性，逐项对标自然资发〔2023〕72号容积率、建筑系数、绿地率与行政办公及生活服务设施用地占比≤7%红线。
+    - id: ch04_park_group_b
+      group: B
+      name: 工程地质抗震条件与市政环保要素保障
+      subsections:
+        - 4.3 工程地质、抗震设防与水文气象条件（含地勘缺口核查）
+        - 4.4 市政给排水、10kV双回路供电、燃气通信及环评能评前置要素保障
+      target_chars: 2600
+      required_slots: [geotech_bearing, seismic_intensity, site_area_mu, total_area]
+      required_clauses:
+        - GB 55003-2021#2.1.1
+        - GB 55002-2021#2.1.1
+        - 中华人民共和国环境影响评价法#第16条
+      schedule_tables: []
+      guidance: 严守V3缺口诚实性：若尚未取得正式岩土工程勘察报告（geotech_bearing缺失），必须诚实留白并明确初设前补勘要求，禁止编造地基承载力；全面梳理水电气热通信市政接入与环评能评要素保障清单。
+
+  ch05:
+    - id: ch05_park_group_a
+      group: A
+      name: 总图物流与丙类标准厂房建筑结构方案
+      subsections:
+        - 5.1 总平面功能分区、货运物流流线与丙类厂房建筑设计
+        - 5.2 大跨度重荷载厂房结构体系与抗震设防方案
+      target_chars: 3400
+      required_slots: [site_area_mu, site_area, above_ground_area, underground_area, total_area, factory_area, building_floors, building_height, building_density, green_rate, seismic_intensity, geotech_bearing]
+      required_clauses:
+        - 自然资发〔2023〕72号#7%红线
+        - GB 55037-2022#2.1.1
+        - GB 55001-2021#2.1.1
+        - GB 55002-2021#2.1.1
+        - GB 55003-2021#2.1.1
+        - GB 50187-2012#5.1.1
+      schedule_tables: [T1, T2]
+      guidance: 详述生产区/研发办公区/装卸货车流线分离、丙类多层标准厂房层高与柱网（首层≥7.2m、楼面活荷载≥15–20kN/m²及工业货梯配置）、防火间距与大跨度混凝土/钢结构抗震体系。
+    - id: ch05_park_group_b
+      group: B
+      name: 机电供配电、丙类消防、环保废水与海绵城市
+      subsections:
+        - 5.3 给排水、雨污分流、海绵城市与工业废水预处理
+        - 5.4 丙类厂房消防给水、自动喷淋、防排烟与电气供配电
+        - 5.5 工业园区屋顶分布式光伏、节能降碳与环保排污准入
+      target_chars: 3600
+      required_slots: [total_area, factory_area, parking_spaces]
+      required_clauses:
+        - GB 55020-2021#3.1.1
+        - DB11/685-2021#4.2.3
+        - GB 55037-2022#2.1.1
+        - GB 55036-2022#3.0.1
+        - GB 55024-2022#3.1.1
+        - GB 55015-2021#2.0.1
+        - GB 50797-2012#6.1.1
+        - 国务院令第736号#第2条
+      schedule_tables: []
+      guidance: 详述丙类厂房防火分区与自动喷水灭火系统、园区工业用电负荷密度与10kV双回路配电扩容预留、雨污分流及工业废水纳管预处理、屋顶分布式光伏承载与能源双控要求。
+    - id: ch05_park_group_c
+      group: C
+      name: 智慧园区、防水绿建、市政管网与建设工期
+      subsections:
+        - 5.6 智慧园区数字化平台、绿色工业建筑与一级防水
+        - 5.7 园区道路管网综合配套、无障碍停车与分阶段建设工期
+      target_chars: 2800
+      required_slots: [above_ground_area, underground_area, total_area, infra_cost, green_star, parking_spaces, duration_months]
+      required_clauses:
+        - GB 55030-2022#2.0.1
+        - GB 55015-2021#2.0.1
+        - GB 55019-2021#2.1.1
+        - GB/T 50878-2013#3.1.1
+        - DB11/T 1813-2020#4.2.5
+      schedule_tables: [T1]
+      guidance: 详述智慧能源/安防/招商运营数字化平台、绿色工业建筑与屋面光伏协同防水（≥20年）、园区道路给排水供电燃气通信管网配套、无障碍与新能源充电车位配置及分期施工进度计划。
+
+  ch06:
+    - id: ch06_park_group_a
+      group: A
+      name: 园区招商运营模式、组织架构与专项债绩效管理
+      subsections:
+        - 6.1 园区市场化招商运营模式、管理机构设置与运营定员方案
+        - 6.2 产业服务体系、租金定价机制、出租率爬坡与专项债资金绩效管理
+      target_chars: 2800
+      required_slots: [leasable_area, occupancy_rate_pct, annual_rent_revenue, annual_service_revenue, annual_operating_cost]
+      required_clauses:
+        - 发改投资规〔2023〕304号#总纲
+        - 财预〔2021〕61号#绩效管理
+      schedule_tables: [T4]
+      guidance: 详述国资平台主导+专业园区运营商协同管理机制、岗位定员配置、分年度招商蓄客与出租率爬坡节奏（如第1年75%→第2年85%→第3年稳态），构建财预〔2021〕61号专项债全生命周期绩效指标体系表。
+    - id: ch06_park_group_b
+      group: B
+      name: 智慧物业运维、安全生产应急与依法招标方案
+      subsections:
+        - 6.3 智慧园区物业设施运维、丙类厂房消防安全统一协调管理与应急预案
+        - 6.4 工程勘察设计、施工、机电光伏设备及监理依法公开招标实施方案
+      target_chars: 2800
+      required_slots: [total_area, parking_spaces, duration_months]
+      required_clauses:
+        - 国家发展改革委令第16号#第5条
+        - GB 55037-2022#2.1.1
+        - GB/T 50500-2024#总则
+      schedule_tables: []
+      guidance: 明确出租方与入驻制造企业安全生产/消防管理协议、工业废水与危废日常巡检机制、智慧能耗运维系统，并按国家发展改革委令第16号（施工≥400万、设备≥200万、服务≥100万）输出完整的招标基本情况表。
+
+  ch07:
+    - id: ch07_park_group_a
+      group: A
+      name: 投资估算、市政配套单列与二类费测算
+      subsections:
+        - 7.1 投资估算编制依据、厂房建安费与园区市政管网配套费明细
+        - 7.2 工程建设其他费与5%基本预备费测算
+      target_chars: 3000
+      required_slots: [site_area_mu, total_area, eng_cost, infra_cost, other_cost, contingency_cost, total_investment, investment_intensity]
+      required_clauses:
+        - 发改投资规〔2023〕304号#总纲
+        - CECA/GC 1-2015#3.1.1
+        - 财建〔2016〕504号#核心规定
+        - 发改价格〔2015〕299号#全文
+        - 自然资发〔2023〕72号#控制指标
+      schedule_tables: [T3]
+      guidance: 严格对齐表7-1建设投资估算总表，清晰单列标准厂房/研发建安工程费、园区市政管网配套费、工程建设其他费（注明专业服务费按发改价格〔2015〕299号实行市场调节价）与5%基本预备费，核验亩均固定资产投资强度达标。
+    - id: ch07_park_group_b
+      group: B
+      name: 专项债发行方案、收益融资自求平衡(DSCR)与敏感性
+      subsections:
+        - 7.3 资金筹措方案（资本金合规比例）与地方政府专项债券发行还本付息计划
+        - 7.4 全投资现金流量、本息覆盖倍数(DSCR≥1.2)与出租率敏感性分析
+      target_chars: 3200
+      required_slots: [total_investment, special_bond_amount, bond_interest_rate_pct, bond_term_years, annual_rent_revenue, annual_service_revenue, annual_operating_cost, occupancy_rate_pct, dscr, duration_months]
+      required_clauses:
+        - 财预〔2020〕94号#收益融资平衡
+        - 财预〔2021〕61号#绩效管理
+        - 国发〔2019〕26号#资本金比例
+        - 发改投资〔2006〕1325号#7.1
+        - 国务院令第712号#第23条
+      schedule_tables: [T4, T5]
+      guidance: 严格对齐表7-2分年资金筹措与专项债平衡表、表7-3全投资现金流与专项债本息覆盖倍数测算表，核验资本金比例合规（国发〔2019〕26号），直接引用 calc.py 计算的 DSCR、FIRR、FNPV 与投资回收期，开展出租率/租金/投资下行压力测试。
+
+  ch08:
+    - id: ch08_park_group_a
+      group: A
+      name: 园区能耗双控、屋顶光伏低碳与生态环境影响评价
+      subsections:
+        - 8.1 园区建筑节能、屋顶分布式光伏发电与能耗双控碳排放评估
+        - 8.2 生态环境影响分析（雨污分流废水纳管、厂界噪声、危废暂存与排污许可准入）
+      target_chars: 2800
+      required_slots: [site_area_mu, total_area, factory_area, green_star]
+      required_clauses:
+        - GB 55015-2021#2.0.1
+        - GB 55020-2021#3.1.1
+        - GB/T 50878-2013#3.1.1
+        - GB 50797-2012#6.1.1
+        - 国务院令第736号#第2条
+        - 中华人民共和国环境影响评价法#第16条
+        - GB 8978-1996#4.1
+        - GB 12348-2008#4.1
+        - GB 18597-2023#6.1
+      schedule_tables: []
+      guidance: 围绕绿色工业建筑节能、标准厂房屋顶分布式光伏装机减碳、园区能耗双控准入、施工期与运营期污水纳管(GB 8978-1996)、3类声功能区厂界噪声(GB 12348-2008)、危废贮存(GB 18597-2023)与入驻企业排污许可(国务院令第736号)给出量化环保节能评估表。
+    - id: ch08_park_group_b
+      group: B
+      name: 区域产业经济带动效益与社会影响评价
+      subsections:
+        - 8.3 区域高精尖产业链集聚、就业岗位创造与亩均税收经济效益
+        - 8.4 社会适应性、货运交通组织与周边社区和谐影响及稳评要点
+      target_chars: 2600
+      required_slots: [site_area_mu, total_area, leasable_area, investment_intensity]
+      required_clauses:
+        - 发改投资〔2012〕2492号#核心条款
+        - 发改投资规〔2023〕304号#总纲
+      schedule_tables: [T1]
+      guidance: 从产业集群培育、就业吸纳、地方可持续税收及周边居民交通环境互适性维度开展定性与定量结合的社会经济影响评估，明确货运降噪分流与利益相关方沟通机制。
+
+  ch09:
+    - id: ch09_park_group_a
+      group: A
+      name: 招商出租率下行、专项债偿债与造价工期风险
+      subsections:
+        - 9.1 招商出租率与租金下行风险及专项债DSCR本息覆盖压力测试
+        - 9.2 建设投资超支、工期延误与地勘前置审批不确定性风险
+      target_chars: 2600
+      required_slots: [total_investment, special_bond_amount, occupancy_rate_pct, dscr, duration_months, geotech_bearing]
+      required_clauses:
+        - 发改投资规〔2023〕304号#总纲
+        - 财预〔2020〕94号#收益融资平衡
+        - 财预〔2021〕61号#绩效管理
+      schedule_tables: [T5]
+      guidance: 承接第7章表7-3敏感性测算，重点评估出租率下降10%–15%、租金不及预期、大宗建材涨价及地勘滞后对专项债DSCR与工期的影响，制定招商蓄客、限额设计与偿债备付金缓释措施。
+    - id: ch09_park_group_b
+      group: B
+      name: 入驻产业环保准入、社会稳定风险与全周期防控矩阵
+      subsections:
+        - 9.3 入驻企业环保排污许可、危废处置与能耗双控合规风险
+        - 9.4 重大项目社会稳定风险评估(稳评)与全生命周期风险防控矩阵
+      target_chars: 2600
+      required_slots: [factory_area, special_bond_amount, dscr]
+      required_clauses:
+        - 国务院令第736号#第2条
+        - 中华人民共和国环境影响评价法#第16条
+        - 发改投资〔2012〕2492号#核心条款
+      schedule_tables: []
+      guidance: 识别入驻高耗能高排污企业准入失控风险与施工期/运营期社区稳评风险，输出包含风险类别、发生概率、影响程度、责任主体与闭环缓释措施的全周期风险管控矩阵表。
+
+  ch10:
+    - id: ch10_park_group_a
+      group: A
+      name: 综合研究结论、前置审批缺口清单与实施建议
+      subsections:
+        - 10.1 技术方案、亩均控制指标与专项债收益融资自求平衡综合结论
+        - 10.2 前置审批要件与缺失资料办理清单（地勘/环评/能评/专项债两案一书）
+        - 10.3 下阶段初步设计限额控制、提前招商蓄客与运营绩效管控建议
+      target_chars: 2800
+      required_slots: [site_area_mu, total_area, far, admin_land_ratio_pct, investment_intensity, total_investment, special_bond_amount, dscr, duration_months, geotech_bearing]
+      required_clauses:
+        - 发改投资规〔2023〕304号#总纲
+        - 国务院令第712号#第9条
+        - 国务院令第712号#第23条
+        - 财预〔2020〕94号#收益融资平衡
+        - 国发〔2019〕26号#资本金比例
+      schedule_tables: [T1, T3, T4]
+      guidance: 形成清晰可批复的可行性综合结论，如实列示当前尚未取得的前置资料（如正式岩土工程勘察报告、环评批复、能评审查、专项债“两案一书”）办理清单表，严禁在缺口未补齐时写成“全部前置审批已办结”，并提出限额初设与提前招商操作建议。
+
+chapters:
+  - id: ch01
+    slug: ch01_overview
+    num: 1
+    title: 概述
+    wave: 3
+    stage_label: 第三阶段 · 总纲收口
+    skill: 1212zz-ch01-overview
+    context_token_budget: 28000
+    sections:
+      - 1.1 项目建设背景、用地规模与标准厂房功能布局概况
+      - 1.2 工业用地控制指标对标（容积率/投资强度/7%配套红线）与投资估算摘要
+      - 1.3 地方政府专项债券收益融资自求平衡(DSCR)与综合可行性结论
+    required_clauses:
+      - 发改投资规〔2023〕304号#总纲
+      - 国务院令第712号#第9条
+      - 自然资发〔2023〕72号#控制指标
+      - 自然资发〔2023〕72号#7%红线
+      - 财预〔2020〕94号#收益融资平衡
+      - 国发〔2019〕26号#资本金比例
+    required_slots:
+      - site_area_mu
+      - site_area
+      - total_area
+      - factory_area
+      - rd_office_area
+      - far
+      - admin_land_ratio_pct
+      - investment_intensity
+      - total_investment
+      - special_bond_amount
+      - dscr
+      - duration_months
+    subsection_groups:
+      - id: ch01_park_group_a
+        group: A
+        name: 产业园区项目概况、亩均控制指标与专项债平衡总览
+        subsections:
+          - 1.1 项目建设背景、用地规模与标准厂房功能布局概况
+          - 1.2 工业用地控制指标对标（容积率/投资强度/7%配套红线）与投资估算摘要
+          - 1.3 地方政府专项债券收益融资自求平衡(DSCR)与综合可行性结论
+        target_chars: 2800
+        required_slots: [site_area_mu, site_area, total_area, factory_area, rd_office_area, far, admin_land_ratio_pct, investment_intensity, total_investment, special_bond_amount, dscr, duration_months]
+        required_clauses: ["发改投资规〔2023〕304号#总纲", "国务院令第712号#第9条", "自然资发〔2023〕72号#控制指标", "自然资发〔2023〕72号#7%红线", "财预〔2020〕94号#收益融资平衡", "国发〔2019〕26号#资本金比例"]
+        schedule_tables: [T1, T3, T4]
+        guidance: 提炼全篇核心数据形成主要技术经济指标总表，严格与第3章面积规模、第5章工程参数、第7章投资估算及专项债DSCR/FIRR/FNPV精确闭合，突出自然资发〔2023〕72号与财预〔2020〕94号合规结论。
+    default_blocks:
+      - title: 1.1 产业园区项目概况、亩均控制指标与专项债平衡摘要
+        required_slot_keys: [site_area_mu, total_area, far, admin_land_ratio_pct, investment_intensity, total_investment, special_bond_amount, dscr]
+        ref_ids: ["304-2023", "GWY-712", "ZRZF-2023-72", "CY-2020-94", "GF-2019-26"]
+    never_do:
+      - 禁止混入教育学校或医疗卫生等跨行业模板用词与非产业园区评价指标
+      - 禁止总投资、亩均投资强度或 DSCR 与第3、7章口径不一致
+
+  - id: ch02
+    slug: ch02_background
+    num: 2
+    title: 项目背景和建设必要性
+    wave: 1
+    stage_label: 第一阶段 · 基础方案
+    skill: 1212zz-ch02-background
+    context_token_budget: 28000
+    sections:
+      - 2.1 国家与北京市高精尖产业发展规划及专项债投向政策契合度
+      - 2.2 区域产业升级瓶颈与高标准工业厂房基础设施供给短板
+      - 2.3 项目建设必要性、产业链集聚效应与地方财政可持续带动意义
+    required_clauses:
+      - 发改投资规〔2023〕304号#总纲
+      - 国务院令第712号#第9条
+      - 财预〔2020〕94号#收益融资平衡
+      - 国办发〔2024〕52号#投向与审核
+    required_slots:
+      - site_area_mu
+      - total_area
+      - factory_area
+      - rd_office_area
+      - special_bond_amount
+    subsection_groups:
+      - id: ch02_park_group_a
+        group: A
+        name: 区域产业发展规划背景、专项债政策契合度与建设必要性
+        subsections:
+          - 2.1 国家与北京市高精尖产业发展规划及专项债投向政策契合度
+          - 2.2 区域产业升级瓶颈与高标准工业厂房基础设施供给短板
+          - 2.3 项目建设必要性、产业链集聚效应与地方财政可持续带动意义
+        target_chars: 2800
+        required_slots: [site_area_mu, total_area, factory_area, rd_office_area, special_bond_amount]
+        required_clauses: ["发改投资规〔2023〕304号#总纲", "国务院令第712号#第9条", "财预〔2020〕94号#收益融资平衡", "国办发〔2024〕52号#投向与审核"]
+        schedule_tables: []
+        guidance: 紧扣发改投资规〔2023〕304号与国办发〔2024〕52号专项债投向负面清单管理要求，论证项目补齐区域高标准制造业厂房与研发配套短板的紧迫性，附政策契合与建设必要性对照表，严禁无来源编造区域产值税收数据。
+    default_blocks:
+      - title: 2.1 区域产业升级规划背景与园区基础设施建设必要性
+        required_slot_keys: [site_area_mu, total_area, special_bond_amount]
+        ref_ids: ["304-2023", "GWY-712", "CY-2020-94", "GBF-2024-52"]
+    never_do:
+      - 禁止无来源编造区域招商产值或财政税收数据
+      - 禁止混入教育学校或医疗卫生等非产业园区行业表述
+
+  - id: ch03
+    slug: ch03_demand
+    num: 3
+    title: 需求分析与产出方案
+    wave: 1
+    stage_label: 第一阶段 · 基础方案
+    skill: 1212zz-ch03-demand
+    context_token_budget: 28000
+    sections:
+      - 3.1 区域主导产业定位与标准厂房租赁需求预测
+      - 3.2 招商目标业态、产业链集聚与入驻准入门槛
+      - 3.3 建设规模、功能面积分配与工业用地控制指标对标
+      - 3.4 园区产出指标、税收亩产贡献与缺口清单
+    required_clauses:
+      - 自然资发〔2023〕72号#控制指标
+      - 自然资发〔2023〕72号#7%红线
+      - 发改投资规〔2023〕304号#总纲
+    required_slots:
+      - site_area_mu
+      - site_area
+      - above_ground_area
+      - underground_area
+      - total_area
+      - factory_area
+      - rd_office_area
+      - support_area
+      - leasable_area
+      - admin_land_ratio_pct
+      - far
+      - investment_intensity
+      - occupancy_rate_pct
+    subsection_groups:
+      - id: ch03_park_group_a
+        group: A
+        name: 产业定位与标准厂房市场需求预测
+        subsections:
+          - 3.1 区域主导产业定位与标准厂房租赁需求预测
+          - 3.2 招商目标业态、产业链集聚与入驻准入门槛
+        target_chars: 2800
+        required_slots: [site_area_mu, factory_area, rd_office_area, leasable_area, occupancy_rate_pct]
+        required_clauses: ["自然资发〔2023〕72号#控制指标", "发改投资规〔2023〕304号#总纲"]
+        schedule_tables: [T1]
+        guidance: 围绕区域主导产业（智能制造/生物医药/新一代信息技术等）论证标准厂房与研发办公市场需求、租金对标与达产期出租率爬坡节奏。
+      - id: ch03_park_group_b
+        group: B
+        name: 建设规模与亩均控制指标对标
+        subsections:
+          - 3.3 建设规模、功能面积分配与工业用地控制指标对标
+          - 3.4 园区产出指标、税收亩产贡献与缺口清单
+        target_chars: 2800
+        required_slots: [site_area_mu, site_area, above_ground_area, underground_area, total_area, factory_area, rd_office_area, support_area, admin_land_ratio_pct, far, investment_intensity]
+        required_clauses: ["自然资发〔2023〕72号#控制指标", "自然资发〔2023〕72号#7%红线"]
+        schedule_tables: [T2]
+        guidance: 严格对齐表3-1园区建筑功能面积分配表与自然资发〔2023〕72号（容积率下限、行政办公及生活服务设施用地占比≤7%、固定资产投资强度万元/亩），核验面积精确闭合。
+    default_blocks:
+      - title: 3.1 园区产业定位、标准厂房需求与自然资发〔2023〕72号控制指标对标
+        required_slot_keys: [site_area_mu, total_area, factory_area, admin_land_ratio_pct, far]
+        ref_ids: ["ZRZF-2023-72", "304-2023"]
+    never_do:
+      - 禁止引用已废止的旧版工业用地控制指标文件，必须对标现行自然资发〔2023〕72号
+      - 禁止突破行政办公及生活服务设施用地占比 ≤7% 硬红线
+
+  - id: ch04
+    slug: ch04_site
+    num: 4
+    title: 项目选址与要素保障
+    wave: 1
+    stage_label: 第一阶段 · 基础方案
+    skill: 1212zz-ch04-site
+    context_token_budget: 28000
+    sections:
+      - 4.1 园区区位交通、产业协同与国土空间规划用地合规性分析
+      - 4.2 规划控制指标（容积率/建筑密度/绿地率）与7%行政办公配套红线复核
+      - 4.3 工程地质、抗震设防与水文气象条件（含地勘缺口核查）
+      - 4.4 市政给排水、10kV双回路供电、燃气通信及环评能评前置要素保障
+    required_clauses:
+      - 自然资发〔2023〕72号#控制指标
+      - 自然资发〔2023〕72号#7%红线
+      - GB 55003-2021#2.1.1
+      - GB 55002-2021#2.1.1
+      - GB 50187-2012#5.1.1
+      - 中华人民共和国环境影响评价法#第16条
+    required_slots:
+      - site_area_mu
+      - site_area
+      - far
+      - building_density
+      - green_rate
+      - admin_land_ratio_pct
+      - geotech_bearing
+      - seismic_intensity
+    subsection_groups:
+      - id: ch04_park_group_a
+        group: A
+        name: 园区区位交通、用地合规性与7%配套红线复核
+        subsections:
+          - 4.1 园区区位交通、产业协同与国土空间规划用地合规性分析
+          - 4.2 规划控制指标（容积率/建筑密度/绿地率）与7%行政办公配套红线复核
+        target_chars: 2600
+        required_slots: [site_area_mu, site_area, far, building_density, green_rate, admin_land_ratio_pct]
+        required_clauses: ["自然资发〔2023〕72号#控制指标", "自然资发〔2023〕72号#7%红线", "GB 50187-2012#5.1.1"]
+        schedule_tables: [T1]
+        guidance: 详述选址地块对外货运交通衔接、土地权属及工业用地性质合规性，逐项对标自然资发〔2023〕72号容积率、建筑系数、绿地率与行政办公及生活服务设施用地占比≤7%红线。
+      - id: ch04_park_group_b
+        group: B
+        name: 工程地质抗震条件与市政环保要素保障
+        subsections:
+          - 4.3 工程地质、抗震设防与水文气象条件（含地勘缺口核查）
+          - 4.4 市政给排水、10kV双回路供电、燃气通信及环评能评前置要素保障
+        target_chars: 2600
+        required_slots: [geotech_bearing, seismic_intensity, site_area_mu, total_area]
+        required_clauses: ["GB 55003-2021#2.1.1", "GB 55002-2021#2.1.1", "中华人民共和国环境影响评价法#第16条"]
+        schedule_tables: []
+        guidance: 严守V3缺口诚实性：若尚未取得正式岩土工程勘察报告（geotech_bearing缺失），必须诚实留白并明确初设前补勘要求，禁止编造地基承载力；全面梳理水电气热通信市政接入与环评能评要素保障清单。
+    default_blocks:
+      - title: 4.1 园区区位交通、用地集约利用与工程地质保障条件
+        required_slot_keys: [site_area_mu, site_area, far, admin_land_ratio_pct, geotech_bearing]
+        ref_ids: ["ZRZF-2023-72", "GB55003", "GB55002", "GB50187", "EIA-LAW"]
+    never_do:
+      - 禁止缺失正式工程地质勘察报告时编造地基承载力特征值(kPa)或写“地质条件满足要求”
+
+  - id: ch05
+    slug: ch05_scheme
+    num: 5
+    title: 项目建设方案
+    wave: 1
+    stage_label: 第一阶段 · 基础方案
+    skill: 1212zz-ch05-scheme
+    context_token_budget: 28000
+    sections:
+      - 5.1 总平面功能分区、货运物流流线与丙类厂房建筑设计
+      - 5.2 大跨度重荷载厂房结构体系与抗震设防方案
+      - 5.3 给排水、雨污分流、海绵城市与工业废水预处理
+      - 5.4 丙类厂房消防给水、自动喷淋、防排烟与电气供配电
+      - 5.5 工业园区屋顶分布式光伏、节能降碳与环保排污准入
+      - 5.6 智慧园区数字化平台、绿色工业建筑与一级防水
+      - 5.7 园区道路管网综合配套、无障碍停车与分阶段建设工期
+    required_clauses:
+      - 自然资发〔2023〕72号#7%红线
+      - GB 55037-2022#2.1.1
+      - GB 55036-2022#3.0.1
+      - GB 55001-2021#2.1.1
+      - GB 55002-2021#2.1.1
+      - GB 55003-2021#2.1.1
+      - GB 55019-2021#2.1.1
+      - GB 55020-2021#3.1.1
+      - GB 55024-2022#3.1.1
+      - GB 55030-2022#2.0.1
+      - GB 55015-2021#2.0.1
+      - 国务院令第736号#第2条
+    required_slots:
+      - site_area_mu
+      - site_area
+      - above_ground_area
+      - underground_area
+      - total_area
+      - factory_area
+      - rd_office_area
+      - support_area
+      - admin_land_ratio_pct
+      - building_floors
+      - building_height
+      - parking_spaces
+      - seismic_intensity
+      - green_star
+      - geotech_bearing
+      - duration_months
+    subsection_groups:
+      - id: ch05_park_group_a
+        group: A
+        name: 总图物流与丙类标准厂房建筑结构方案
+        subsections:
+          - 5.1 总平面功能分区、货运物流流线与丙类厂房建筑设计
+          - 5.2 大跨度重荷载厂房结构体系与抗震设防方案
+        target_chars: 3400
+        required_slots: [site_area_mu, site_area, above_ground_area, underground_area, total_area, factory_area, building_floors, building_height, building_density, green_rate, seismic_intensity, geotech_bearing]
+        required_clauses: ["自然资发〔2023〕72号#7%红线", "GB 55037-2022#2.1.1", "GB 55001-2021#2.1.1", "GB 55002-2021#2.1.1", "GB 55003-2021#2.1.1", "GB 50187-2012#5.1.1"]
+        schedule_tables: [T1, T2]
+        guidance: 详述生产区/研发办公区/装卸货车流线分离、丙类多层标准厂房层高与柱网（首层≥7.2m、楼面活荷载≥15–20kN/m²及工业货梯配置）、防火间距与大跨度混凝土/钢结构抗震体系。
+      - id: ch05_park_group_b
+        group: B
+        name: 机电供配电、丙类消防、环保废水与海绵城市
+        subsections:
+          - 5.3 给排水、雨污分流、海绵城市与工业废水预处理
+          - 5.4 丙类厂房消防给水、自动喷淋、防排烟与电气供配电
+          - 5.5 工业园区屋顶分布式光伏、节能降碳与环保排污准入
+        target_chars: 3600
+        required_slots: [total_area, factory_area, parking_spaces]
+        required_clauses: ["GB 55020-2021#3.1.1", "DB11/685-2021#4.2.3", "GB 55037-2022#2.1.1", "GB 55036-2022#3.0.1", "GB 55024-2022#3.1.1", "GB 55015-2021#2.0.1", "GB 50797-2012#6.1.1", "国务院令第736号#第2条"]
+        schedule_tables: []
+        guidance: 详述丙类厂房防火分区与自动喷水灭火系统、园区工业用电负荷密度与10kV双回路配电扩容预留、雨污分流及工业废水纳管预处理、屋顶分布式光伏承载与能源双控要求。
+      - id: ch05_park_group_c
+        group: C
+        name: 智慧园区、防水绿建、市政管网与建设工期
+        subsections:
+          - 5.6 智慧园区数字化平台、绿色工业建筑与一级防水
+          - 5.7 园区道路管网综合配套、无障碍停车与分阶段建设工期
+        target_chars: 2800
+        required_slots: [above_ground_area, underground_area, total_area, infra_cost, green_star, parking_spaces, duration_months]
+        required_clauses: ["GB 55030-2022#2.0.1", "GB 55015-2021#2.0.1", "GB 55019-2021#2.1.1", "GB/T 50878-2013#3.1.1", "DB11/T 1813-2020#4.2.5"]
+        schedule_tables: [T1]
+        guidance: 详述智慧能源/安防/招商运营数字化平台、绿色工业建筑与屋面光伏协同防水（≥20年）、园区道路给排水供电燃气通信管网配套、无障碍与新能源充电车位配置及分期施工进度计划。
+    default_blocks:
+      - title: 5.1 总平面货流组织、丙类厂房防火与大跨度重荷载结构方案
+        required_slot_keys: [site_area_mu, total_area, factory_area, building_floors, building_height, seismic_intensity]
+        ref_ids: ["ZRZF-2023-72", "GB55037", "GB55001", "GB55002"]
+      - title: 5.3 园区机电供配电、给排水消防、光伏节能与智慧园区建设
+        required_slot_keys: [total_area, green_star, duration_months]
+        ref_ids: ["GB55020", "GB55036", "GB55024", "GB55030", "GB55015", "GB55019", "GWY-736"]
+    never_do:
+      - 禁止混入教育学校或医疗卫生等跨行业建筑功能用房术语
+      - 禁止引用废止旧版防火给排水或旧版工业用地控制标准，必须执行全文强制通用规范与现行标准
+
+  - id: ch06
+    slug: ch06_operation
+    num: 6
+    title: 项目运营方案
+    wave: 2
+    stage_label: 第二阶段 · 评估测算
+    skill: 1212zz-ch06-operation
+    context_token_budget: 28000
+    sections:
+      - 6.1 园区市场化招商运营模式、管理机构设置与运营定员方案
+      - 6.2 产业服务体系、租金定价机制、出租率爬坡与专项债资金绩效管理
+      - 6.3 智慧园区物业设施运维、丙类厂房消防安全统一协调管理与应急预案
+      - 6.4 工程勘察设计、施工、机电光伏设备及监理依法公开招标实施方案
+    required_clauses:
+      - 发改投资规〔2023〕304号#总纲
+      - 财预〔2021〕61号#绩效管理
+      - 国家发展改革委令第16号#第5条
+      - GB 55037-2022#2.1.1
+    required_slots:
+      - leasable_area
+      - occupancy_rate_pct
+      - annual_rent_revenue
+      - annual_service_revenue
+      - annual_operating_cost
+      - duration_months
+      - parking_spaces
+    subsection_groups:
+      - id: ch06_park_group_a
+        group: A
+        name: 园区招商运营模式、组织架构与专项债绩效管理
+        subsections:
+          - 6.1 园区市场化招商运营模式、管理机构设置与运营定员方案
+          - 6.2 产业服务体系、租金定价机制、出租率爬坡与专项债资金绩效管理
+        target_chars: 2800
+        required_slots: [leasable_area, occupancy_rate_pct, annual_rent_revenue, annual_service_revenue, annual_operating_cost]
+        required_clauses: ["发改投资规〔2023〕304号#总纲", "财预〔2021〕61号#绩效管理"]
+        schedule_tables: [T4]
+        guidance: 详述国资平台主导+专业园区运营商协同管理机制、岗位定员配置、分年度招商蓄客与出租率爬坡节奏（如第1年75%→第2年85%→第3年稳态），构建财预〔2021〕61号专项债全生命周期绩效指标体系表。
+      - id: ch06_park_group_b
+        group: B
+        name: 智慧物业运维、安全生产应急与依法招标方案
+        subsections:
+          - 6.3 智慧园区物业设施运维、丙类厂房消防安全统一协调管理与应急预案
+          - 6.4 工程勘察设计、施工、机电光伏设备及监理依法公开招标实施方案
+        target_chars: 2800
+        required_slots: [total_area, parking_spaces, duration_months]
+        required_clauses: ["国家发展改革委令第16号#第5条", "GB 55037-2022#2.1.1", "GB/T 50500-2024#总则"]
+        schedule_tables: []
+        guidance: 明确出租方与入驻制造企业安全生产/消防管理协议、工业废水与危废日常巡检机制、智慧能耗运维系统，并按国家发展改革委令第16号（施工≥400万、设备≥200万、服务≥100万）输出完整的招标基本情况表。
+    default_blocks:
+      - title: 6.1 产业园区招商运营管理、物业服务、安全应急与招标方案
+        required_slot_keys: [leasable_area, occupancy_rate_pct, duration_months, parking_spaces]
+        ref_ids: ["304-2023", "CY-2021-61", "NDRC-16", "GB55037"]
+    never_do:
+      - 禁止将园区运营管理定员误写为教育机构或医疗机构人员编制
+
+  - id: ch07
+    slug: ch07_finance
+    num: 7
+    title: 投融资与财务方案
+    wave: 2
+    stage_label: 第二阶段 · 评估测算
+    skill: 1212zz-ch07-finance
+    context_token_budget: 28000
+    sections:
+      - 7.1 投资估算编制依据、厂房建安费与园区市政管网配套费明细
+      - 7.2 工程建设其他费与5%基本预备费测算
+      - 7.3 资金筹措方案（资本金合规比例）与地方政府专项债券发行还本付息计划
+      - 7.4 全投资现金流量、本息覆盖倍数(DSCR≥1.2)与出租率敏感性分析
+    required_clauses:
+      - 发改投资规〔2023〕304号#总纲
+      - 财预〔2020〕94号#收益融资平衡
+      - 财预〔2021〕61号#绩效管理
+      - 国发〔2019〕26号#资本金比例
+      - CECA/GC 1-2015#3.1.1
+      - 财建〔2016〕504号#核心规定
+      - 发改价格〔2015〕299号#全文
+      - 发改投资〔2006〕1325号#7.1
+      - 国务院令第712号#第23条
+    required_slots:
+      - eng_cost
+      - infra_cost
+      - other_cost
+      - contingency_cost
+      - total_investment
+      - investment_intensity
+      - special_bond_amount
+      - bond_interest_rate_pct
+      - bond_term_years
+      - annual_rent_revenue
+      - annual_service_revenue
+      - annual_operating_cost
+      - occupancy_rate_pct
+      - dscr
+      - duration_months
+    subsection_groups:
+      - id: ch07_park_group_a
+        group: A
+        name: 投资估算、市政配套单列与二类费测算
+        subsections:
+          - 7.1 投资估算编制依据、厂房建安费与园区市政管网配套费明细
+          - 7.2 工程建设其他费与5%基本预备费测算
+        target_chars: 3000
+        required_slots: [site_area_mu, total_area, eng_cost, infra_cost, other_cost, contingency_cost, total_investment, investment_intensity]
+        required_clauses: ["发改投资规〔2023〕304号#总纲", "CECA/GC 1-2015#3.1.1", "财建〔2016〕504号#核心规定", "发改价格〔2015〕299号#全文", "自然资发〔2023〕72号#控制指标"]
+        schedule_tables: [T3]
+        guidance: 严格对齐表7-1建设投资估算总表，清晰单列标准厂房/研发建安工程费、园区市政管网配套费、工程建设其他费（注明专业服务费按发改价格〔2015〕299号实行市场调节价）与5%基本预备费，核验亩均固定资产投资强度达标。
+      - id: ch07_park_group_b
+        group: B
+        name: 专项债发行方案、收益融资自求平衡(DSCR)与敏感性
+        subsections:
+          - 7.3 资金筹措方案（资本金合规比例）与地方政府专项债券发行还本付息计划
+          - 7.4 全投资现金流量、本息覆盖倍数(DSCR≥1.2)与出租率敏感性分析
+        target_chars: 3200
+        required_slots: [total_investment, special_bond_amount, bond_interest_rate_pct, bond_term_years, annual_rent_revenue, annual_service_revenue, annual_operating_cost, occupancy_rate_pct, dscr, duration_months]
+        required_clauses: ["财预〔2020〕94号#收益融资平衡", "财预〔2021〕61号#绩效管理", "国发〔2019〕26号#资本金比例", "发改投资〔2006〕1325号#7.1", "国务院令第712号#第23条"]
+        schedule_tables: [T4, T5]
+        guidance: 严格对齐表7-2分年资金筹措与专项债平衡表、表7-3全投资现金流与专项债本息覆盖倍数测算表，核验资本金比例合规（国发〔2019〕26号），直接引用 calc.py 计算的 DSCR、FIRR、FNPV 与投资回收期，开展出租率/租金/投资下行压力测试。
+    default_blocks:
+      - title: 7.1 投资估算、地方政府专项债融资平衡与 DSCR/FIRR/FNPV 分析
+        required_slot_keys: [eng_cost, infra_cost, other_cost, contingency_cost, total_investment, special_bond_amount, dscr]
+        ref_ids: ["CECA-GC-1", "CJ-504", "FG-299", "CY-2020-94", "CY-2021-61", "GF-2019-26", "FG-1325", "GWY-712"]
+    never_do:
+      - 禁止大模型手算预备费(5%)、总投资、亩均投资强度、DSCR、FIRR 或 FNPV，必须直接引用 calc.py 与表7-1/7-2/7-3计算结果
+      - 禁止将土地出让收入或虚增租金违规计入专项债还款来源
+
+  - id: ch08
+    slug: ch08_impact
+    num: 8
+    title: 影响效果分析
+    wave: 2
+    stage_label: 第二阶段 · 评估测算
+    skill: 1212zz-ch08-impact
+    context_token_budget: 28000
+    sections:
+      - 8.1 园区建筑节能、屋顶分布式光伏发电与能耗双控碳排放评估
+      - 8.2 生态环境影响分析（雨污分流废水纳管、厂界噪声、危废暂存与排污许可准入）
+      - 8.3 区域高精尖产业链集聚、就业岗位创造与亩均税收经济效益
+      - 8.4 社会适应性、货运交通组织与周边社区和谐影响及稳评要点
+    required_clauses:
+      - GB 55015-2021#2.0.1
+      - GB 55020-2021#3.1.1
+      - 国务院令第736号#第2条
+      - 中华人民共和国环境影响评价法#第16条
+      - 发改投资〔2012〕2492号#核心条款
+    required_slots:
+      - site_area_mu
+      - total_area
+      - factory_area
+      - leasable_area
+      - green_star
+      - investment_intensity
+    subsection_groups:
+      - id: ch08_park_group_a
+        group: A
+        name: 园区能耗双控、屋顶光伏低碳与生态环境影响评价
+        subsections:
+          - 8.1 园区建筑节能、屋顶分布式光伏发电与能耗双控碳排放评估
+          - 8.2 生态环境影响分析（雨污分流废水纳管、厂界噪声、危废暂存与排污许可准入）
+        target_chars: 2800
+        required_slots: [site_area_mu, total_area, factory_area, green_star]
+        required_clauses: ["GB 55015-2021#2.0.1", "GB 55020-2021#3.1.1", "GB/T 50878-2013#3.1.1", "GB 50797-2012#6.1.1", "国务院令第736号#第2条", "中华人民共和国环境影响评价法#第16条", "GB 8978-1996#4.1", "GB 12348-2008#4.1", "GB 18597-2023#6.1"]
+        schedule_tables: []
+        guidance: 围绕绿色工业建筑节能、标准厂房屋顶分布式光伏装机减碳、园区能耗双控准入、施工期与运营期污水纳管(GB 8978-1996)、3类声功能区厂界噪声(GB 12348-2008)、危废贮存(GB 18597-2023)与入驻企业排污许可(国务院令第736号)给出量化环保节能评估表。
+      - id: ch08_park_group_b
+        group: B
+        name: 区域产业经济带动效益与社会影响评价
+        subsections:
+          - 8.3 区域高精尖产业链集聚、就业岗位创造与亩均税收经济效益
+          - 8.4 社会适应性、货运交通组织与周边社区和谐影响及稳评要点
+        target_chars: 2600
+        required_slots: [site_area_mu, total_area, leasable_area, investment_intensity]
+        required_clauses: ["发改投资〔2012〕2492号#核心条款", "发改投资规〔2023〕304号#总纲"]
+        schedule_tables: [T1]
+        guidance: 从产业集群培育、就业吸纳、地方可持续税收及周边居民交通环境互适性维度开展定性与定量结合的社会经济影响评估，明确货运降噪分流与利益相关方沟通机制。
+    default_blocks:
+      - title: 8.1 园区能耗双控、绿色低碳、排污准入与区域经济带动效益
+        required_slot_keys: [site_area_mu, total_area, factory_area, green_star]
+        ref_ids: ["GB55015", "GB55020", "GWY-736", "EIA-LAW", "GB8978", "GB12348", "GB18597", "FG-2492"]
+    never_do:
+      - 禁止遗漏入驻企业环保排污许可与工业固废/废水合规纳管分析
+
+  - id: ch09
+    slug: ch09_risk
+    num: 9
+    title: 项目风险管控方案
+    wave: 2
+    stage_label: 第二阶段 · 评估测算
+    skill: 1212zz-ch09-risk
+    context_token_budget: 28000
+    sections:
+      - 9.1 招商出租率与租金下行风险及专项债DSCR本息覆盖压力测试
+      - 9.2 建设投资超支、工期延误与地勘前置审批不确定性风险
+      - 9.3 入驻企业环保排污许可、危废处置与能耗双控合规风险
+      - 9.4 重大项目社会稳定风险评估(稳评)与全生命周期风险防控矩阵
+    required_clauses:
+      - 发改投资规〔2023〕304号#总纲
+      - 财预〔2020〕94号#收益融资平衡
+      - 财预〔2021〕61号#绩效管理
+      - 国务院令第736号#第2条
+      - 中华人民共和国环境影响评价法#第16条
+      - 发改投资〔2012〕2492号#核心条款
+    required_slots:
+      - total_investment
+      - special_bond_amount
+      - occupancy_rate_pct
+      - dscr
+      - duration_months
+      - geotech_bearing
+      - factory_area
+    subsection_groups:
+      - id: ch09_park_group_a
+        group: A
+        name: 招商出租率下行、专项债偿债与造价工期风险
+        subsections:
+          - 9.1 招商出租率与租金下行风险及专项债DSCR本息覆盖压力测试
+          - 9.2 建设投资超支、工期延误与地勘前置审批不确定性风险
+        target_chars: 2600
+        required_slots: [total_investment, special_bond_amount, occupancy_rate_pct, dscr, duration_months, geotech_bearing]
+        required_clauses: ["发改投资规〔2023〕304号#总纲", "财预〔2020〕94号#收益融资平衡", "财预〔2021〕61号#绩效管理"]
+        schedule_tables: [T5]
+        guidance: 承接第7章表7-3敏感性测算，重点评估出租率下降10%–15%、租金不及预期、大宗建材涨价及地勘滞后对专项债DSCR与工期的影响，制定招商蓄客、限额设计与偿债备付金缓释措施。
+      - id: ch09_park_group_b
+        group: B
+        name: 入驻产业环保准入、社会稳定风险与全周期防控矩阵
+        subsections:
+          - 9.3 入驻企业环保排污许可、危废处置与能耗双控合规风险
+          - 9.4 重大项目社会稳定风险评估(稳评)与全生命周期风险防控矩阵
+        target_chars: 2600
+        required_slots: [factory_area, special_bond_amount, dscr]
+        required_clauses: ["国务院令第736号#第2条", "中华人民共和国环境影响评价法#第16条", "发改投资〔2012〕2492号#核心条款"]
+        schedule_tables: []
+        guidance: 识别入驻高耗能高排污企业准入失控风险与施工期/运营期社区稳评风险，输出包含风险类别、发生概率、影响程度、责任主体与闭环缓释措施的全周期风险管控矩阵表。
+    default_blocks:
+      - title: 9.1 招商出租率下行、专项债偿债覆盖、造价工期与环保准入风险管控
+        required_slot_keys: [total_investment, special_bond_amount, occupancy_rate_pct, dscr, duration_months]
+        ref_ids: ["304-2023", "CY-2020-94", "CY-2021-61", "GWY-736", "EIA-LAW", "FG-2492"]
+    never_do:
+      - 禁止忽略出租率与租金下行对专项债本息覆盖倍数 DSCR 的压力测试风险
+
+  - id: ch10
+    slug: ch10_conclusion
+    num: 10
+    title: 研究结论及建议
+    wave: 3
+    stage_label: 第三阶段 · 总纲收口
+    skill: 1212zz-ch10-conclusion
+    context_token_budget: 28000
+    sections:
+      - 10.1 技术方案、亩均控制指标与专项债收益融资自求平衡综合结论
+      - 10.2 前置审批要件与缺失资料办理清单（地勘/环评/能评/专项债两案一书）
+      - 10.3 下阶段初步设计限额控制、提前招商蓄客与运营绩效管控建议
+    required_clauses:
+      - 发改投资规〔2023〕304号#总纲
+      - 国务院令第712号#第9条
+      - 国务院令第712号#第23条
+      - 财预〔2020〕94号#收益融资平衡
+      - 国发〔2019〕26号#资本金比例
+    required_slots:
+      - site_area_mu
+      - total_area
+      - far
+      - admin_land_ratio_pct
+      - investment_intensity
+      - total_investment
+      - special_bond_amount
+      - dscr
+      - duration_months
+      - geotech_bearing
+    subsection_groups:
+      - id: ch10_park_group_a
+        group: A
+        name: 综合研究结论、前置审批缺口清单与实施建议
+        subsections:
+          - 10.1 技术方案、亩均控制指标与专项债收益融资自求平衡综合结论
+          - 10.2 前置审批要件与缺失资料办理清单（地勘/环评/能评/专项债两案一书）
+          - 10.3 下阶段初步设计限额控制、提前招商蓄客与运营绩效管控建议
+        target_chars: 2800
+        required_slots: [site_area_mu, total_area, far, admin_land_ratio_pct, investment_intensity, total_investment, special_bond_amount, dscr, duration_months, geotech_bearing]
+        required_clauses: ["发改投资规〔2023〕304号#总纲", "国务院令第712号#第9条", "国务院令第712号#第23条", "财预〔2020〕94号#收益融资平衡", "国发〔2019〕26号#资本金比例"]
+        schedule_tables: [T1, T3, T4]
+        guidance: 形成清晰可批复的可行性综合结论，如实列示当前尚未取得的前置资料（如正式岩土工程勘察报告、环评批复、能评审查、专项债“两案一书”）办理清单表，严禁在缺口未补齐时写成“全部前置审批已办结”，并提出限额初设与提前招商操作建议。
+    default_blocks:
+      - title: 10.1 综合研究结论与专项债申报前置建议
+        required_slot_keys: [site_area_mu, total_area, far, investment_intensity, total_investment, special_bond_amount, dscr]
+        ref_ids: ["304-2023", "GWY-712", "CY-2020-94", "GF-2019-26"]
+    never_do:
+      - 禁止在缺失正式地勘/环评/能评或“两案一书”评估报告时写成“全部前置审批已办结”
+
+chapter_specs:
+  ch01:
+    title: 第1章 概述
+    wave: 3
+    context_token_budget: 28000
+    sections: ["1.1 项目建设背景、用地规模与标准厂房功能布局概况", "1.2 工业用地控制指标对标（容积率/投资强度/7%配套红线）与投资估算摘要", "1.3 地方政府专项债券收益融资自求平衡(DSCR)与综合可行性结论"]
+    required_clauses: ["发改投资规〔2023〕304号#总纲", "国务院令第712号#第9条", "自然资发〔2023〕72号#控制指标", "自然资发〔2023〕72号#7%红线", "财预〔2020〕94号#收益融资平衡", "国发〔2019〕26号#资本金比例"]
+    subsection_groups:
+      - id: ch01_park_group_a
+        group: A
+        subsections: ["1.1 项目建设背景、用地规模与标准厂房功能布局概况", "1.2 工业用地控制指标对标（容积率/投资强度/7%配套红线）与投资估算摘要", "1.3 地方政府专项债券收益融资自求平衡(DSCR)与综合可行性结论"]
+        schedule_tables: [T1, T3, T4]
+  ch02:
+    title: 第2章 项目背景和建设必要性
+    wave: 1
+    context_token_budget: 28000
+    sections: ["2.1 国家与北京市高精尖产业发展规划及专项债投向政策契合度", "2.2 区域产业升级瓶颈与高标准工业厂房基础设施供给短板", "2.3 项目建设必要性、产业链集聚效应与地方财政可持续带动意义"]
+    required_clauses: ["发改投资规〔2023〕304号#总纲", "国务院令第712号#第9条", "财预〔2020〕94号#收益融资平衡", "国办发〔2024〕52号#投向与审核"]
+    subsection_groups:
+      - id: ch02_park_group_a
+        group: A
+        subsections: ["2.1 国家与北京市高精尖产业发展规划及专项债投向政策契合度", "2.2 区域产业升级瓶颈与高标准工业厂房基础设施供给短板", "2.3 项目建设必要性、产业链集聚效应与地方财政可持续带动意义"]
+        schedule_tables: []
+  ch03:
+    title: 第3章 需求分析与产出方案
+    wave: 1
+    context_token_budget: 28000
+    sections: ["3.1 区域主导产业定位与标准厂房租赁需求预测", "3.2 招商目标业态、产业链集聚与入驻准入门槛", "3.3 建设规模、功能面积分配与工业用地控制指标对标", "3.4 园区产出指标、税收亩产贡献与缺口清单"]
+    required_clauses: ["自然资发〔2023〕72号#控制指标", "自然资发〔2023〕72号#7%红线", "发改投资规〔2023〕304号#总纲"]
+    subsection_groups:
+      - id: ch03_park_group_a
+        group: A
+        subsections: ["3.1 区域主导产业定位与标准厂房租赁需求预测", "3.2 招商目标业态、产业链集聚与入驻准入门槛"]
+        schedule_tables: [T1]
+      - id: ch03_park_group_b
+        group: B
+        subsections: ["3.3 建设规模、功能面积分配与工业用地控制指标对标", "3.4 园区产出指标、税收亩产贡献与缺口清单"]
+        schedule_tables: [T2]
+  ch04:
+    title: 第4章 项目选址与要素保障
+    wave: 1
+    context_token_budget: 28000
+    sections: ["4.1 园区区位交通、产业协同与国土空间规划用地合规性分析", "4.2 规划控制指标（容积率/建筑密度/绿地率）与7%行政办公配套红线复核", "4.3 工程地质、抗震设防与水文气象条件（含地勘缺口核查）", "4.4 市政给排水、10kV双回路供电、燃气通信及环评能评前置要素保障"]
+    required_clauses: ["自然资发〔2023〕72号#控制指标", "自然资发〔2023〕72号#7%红线", "GB 55003-2021#2.1.1", "GB 55002-2021#2.1.1", "GB 50187-2012#5.1.1", "中华人民共和国环境影响评价法#第16条"]
+    subsection_groups:
+      - id: ch04_park_group_a
+        group: A
+        subsections: ["4.1 园区区位交通、产业协同与国土空间规划用地合规性分析", "4.2 规划控制指标（容积率/建筑密度/绿地率）与7%行政办公配套红线复核"]
+        schedule_tables: [T1]
+      - id: ch04_park_group_b
+        group: B
+        subsections: ["4.3 工程地质、抗震设防与水文气象条件（含地勘缺口核查）", "4.4 市政给排水、10kV双回路供电、燃气通信及环评能评前置要素保障"]
+        schedule_tables: []
+  ch05:
+    title: 第5章 项目建设方案
+    wave: 1
+    context_token_budget: 28000
+    sections: ["5.1 总平面功能分区、货运物流流线与丙类厂房建筑设计", "5.2 大跨度重荷载厂房结构体系与抗震设防方案", "5.3 给排水、雨污分流、海绵城市与工业废水预处理", "5.4 丙类厂房消防给水、自动喷淋、防排烟与电气供配电", "5.5 工业园区屋顶分布式光伏、节能降碳与环保排污准入", "5.6 智慧园区数字化平台、绿色工业建筑与一级防水", "5.7 园区道路管网综合配套、无障碍停车与分阶段建设工期"]
+    required_clauses: ["自然资发〔2023〕72号#7%红线", "GB 55037-2022#2.1.1", "GB 55036-2022#3.0.1", "GB 55001-2021#2.1.1", "GB 55002-2021#2.1.1", "GB 55003-2021#2.1.1", "GB 55019-2021#2.1.1", "GB 55020-2021#3.1.1", "GB 55024-2022#3.1.1", "GB 55030-2022#2.0.1", "GB 55015-2021#2.0.1", "国务院令第736号#第2条"]
+    subsection_groups:
+      - id: ch05_park_group_a
+        group: A
+        subsections: ["5.1 总平面功能分区、货运物流流线与丙类厂房建筑设计", "5.2 大跨度重荷载厂房结构体系与抗震设防方案"]
+        schedule_tables: [T1, T2]
+      - id: ch05_park_group_b
+        group: B
+        subsections: ["5.3 给排水、雨污分流、海绵城市与工业废水预处理", "5.4 丙类厂房消防给水、自动喷淋、防排烟与电气供配电", "5.5 工业园区屋顶分布式光伏、节能降碳与环保排污准入"]
+        schedule_tables: []
+      - id: ch05_park_group_c
+        group: C
+        subsections: ["5.6 智慧园区数字化平台、绿色工业建筑与一级防水", "5.7 园区道路管网综合配套、无障碍停车与分阶段建设工期"]
+        schedule_tables: [T1]
+  ch06:
+    title: 第6章 项目运营方案
+    wave: 2
+    context_token_budget: 28000
+    sections: ["6.1 园区市场化招商运营模式、管理机构设置与运营定员方案", "6.2 产业服务体系、租金定价机制、出租率爬坡与专项债资金绩效管理", "6.3 智慧园区物业设施运维、丙类厂房消防安全统一协调管理与应急预案", "6.4 工程勘察设计、施工、机电光伏设备及监理依法公开招标实施方案"]
+    required_clauses: ["发改投资规〔2023〕304号#总纲", "财预〔2021〕61号#绩效管理", "国家发展改革委令第16号#第5条", "GB 55037-2022#2.1.1"]
+    subsection_groups:
+      - id: ch06_park_group_a
+        group: A
+        subsections: ["6.1 园区市场化招商运营模式、管理机构设置与运营定员方案", "6.2 产业服务体系、租金定价机制、出租率爬坡与专项债资金绩效管理"]
+        schedule_tables: [T4]
+      - id: ch06_park_group_b
+        group: B
+        subsections: ["6.3 智慧园区物业设施运维、丙类厂房消防安全统一协调管理与应急预案", "6.4 工程勘察设计、施工、机电光伏设备及监理依法公开招标实施方案"]
+        schedule_tables: []
+  ch07:
+    title: 第7章 投融资与财务方案
+    wave: 2
+    context_token_budget: 28000
+    sections: ["7.1 投资估算编制依据、厂房建安费与园区市政管网配套费明细", "7.2 工程建设其他费与5%基本预备费测算", "7.3 资金筹措方案（资本金合规比例）与地方政府专项债券发行还本付息计划", "7.4 全投资现金流量、本息覆盖倍数(DSCR≥1.2)与出租率敏感性分析"]
+    required_clauses: ["发改投资规〔2023〕304号#总纲", "财预〔2020〕94号#收益融资平衡", "财预〔2021〕61号#绩效管理", "国发〔2019〕26号#资本金比例", "CECA/GC 1-2015#3.1.1", "财建〔2016〕504号#核心规定", "发改价格〔2015〕299号#全文", "发改投资〔2006〕1325号#7.1", "国务院令第712号#第23条"]
+    subsection_groups:
+      - id: ch07_park_group_a
+        group: A
+        subsections: ["7.1 投资估算编制依据、厂房建安费与园区市政管网配套费明细", "7.2 工程建设其他费与5%基本预备费测算"]
+        schedule_tables: [T3]
+      - id: ch07_park_group_b
+        group: B
+        subsections: ["7.3 资金筹措方案（资本金合规比例）与地方政府专项债券发行还本付息计划", "7.4 全投资现金流量、本息覆盖倍数(DSCR≥1.2)与出租率敏感性分析"]
+        schedule_tables: [T4, T5]
+  ch08:
+    title: 第8章 影响效果分析
+    wave: 2
+    context_token_budget: 28000
+    sections: ["8.1 园区建筑节能、屋顶分布式光伏发电与能耗双控碳排放评估", "8.2 生态环境影响分析（雨污分流废水纳管、厂界噪声、危废暂存与排污许可准入）", "8.3 区域高精尖产业链集聚、就业岗位创造与亩均税收经济效益", "8.4 社会适应性、货运交通组织与周边社区和谐影响及稳评要点"]
+    required_clauses: ["GB 55015-2021#2.0.1", "GB 55020-2021#3.1.1", "国务院令第736号#第2条", "中华人民共和国环境影响评价法#第16条", "发改投资〔2012〕2492号#核心条款"]
+    subsection_groups:
+      - id: ch08_park_group_a
+        group: A
+        subsections: ["8.1 园区建筑节能、屋顶分布式光伏发电与能耗双控碳排放评估", "8.2 生态环境影响分析（雨污分流废水纳管、厂界噪声、危废暂存与排污许可准入）"]
+        schedule_tables: []
+      - id: ch08_park_group_b
+        group: B
+        subsections: ["8.3 区域高精尖产业链集聚、就业岗位创造与亩均税收经济效益", "8.4 社会适应性、货运交通组织与周边社区和谐影响及稳评要点"]
+        schedule_tables: [T1]
+  ch09:
+    title: 第9章 项目风险管控方案
+    wave: 2
+    context_token_budget: 28000
+    sections: ["9.1 招商出租率与租金下行风险及专项债DSCR本息覆盖压力测试", "9.2 建设投资超支、工期延误与地勘前置审批不确定性风险", "9.3 入驻企业环保排污许可、危废处置与能耗双控合规风险", "9.4 重大项目社会稳定风险评估(稳评)与全生命周期风险防控矩阵"]
+    required_clauses: ["发改投资规〔2023〕304号#总纲", "财预〔2020〕94号#收益融资平衡", "财预〔2021〕61号#绩效管理", "国务院令第736号#第2条", "中华人民共和国环境影响评价法#第16条", "发改投资〔2012〕2492号#核心条款"]
+    subsection_groups:
+      - id: ch09_park_group_a
+        group: A
+        subsections: ["9.1 招商出租率与租金下行风险及专项债DSCR本息覆盖压力测试", "9.2 建设投资超支、工期延误与地勘前置审批不确定性风险"]
+        schedule_tables: [T5]
+      - id: ch09_park_group_b
+        group: B
+        subsections: ["9.3 入驻企业环保排污许可、危废处置与能耗双控合规风险", "9.4 重大项目社会稳定风险评估(稳评)与全生命周期风险防控矩阵"]
+        schedule_tables: []
+  ch10:
+    title: 第10章 研究结论及建议
+    wave: 3
+    context_token_budget: 28000
+    sections: ["10.1 技术方案、亩均控制指标与专项债收益融资自求平衡综合结论", "10.2 前置审批要件与缺失资料办理清单（地勘/环评/能评/专项债两案一书）", "10.3 下阶段初步设计限额控制、提前招商蓄客与运营绩效管控建议"]
+    required_clauses: ["发改投资规〔2023〕304号#总纲", "国务院令第712号#第9条", "国务院令第712号#第23条", "财预〔2020〕94号#收益融资平衡", "国发〔2019〕26号#资本金比例"]
+    subsection_groups:
+      - id: ch10_park_group_a
+        group: A
+        subsections: ["10.1 技术方案、亩均控制指标与专项债收益融资自求平衡综合结论", "10.2 前置审批要件与缺失资料办理清单（地勘/环评/能评/专项债两案一书）", "10.3 下阶段初步设计限额控制、提前招商蓄客与运营绩效管控建议"]
+        schedule_tables: [T1, T3, T4]

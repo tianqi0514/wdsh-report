@@ -1,0 +1,118 @@
+pack_id: hospital
+version: "0.3.0"
+rule_id: V8
+description: 综合医院/医疗卫生建筑可研报告行业违禁脏词拦截表（专杀学校/教育/住宅/工业跨行业模板复制串词）
+
+forbidden_terms:
+  - term: 普通教室
+    category: school_leak
+    severity: blocker
+    replacement: 门诊诊室
+    reason: 医院可研报告严禁混入中小学“普通教室”功能用房名称（典型跨行业模板串词硬伤）。
+
+  - term: 教学班
+    category: school_leak
+    severity: blocker
+    replacement: 护理单元
+    reason: 医院规模组织单位为“床位/护理单元/病区”，严禁混入学校“教学班”。
+
+  - term: 生均建筑面积
+    category: school_leak
+    severity: blocker
+    replacement: 床均建筑面积
+    reason: 综合医院核心指标为“床均建筑面积（m²/床）”，严禁混入教育项目“生均建筑面积”。
+
+  - term: 生均用地
+    category: school_leak
+    severity: blocker
+    replacement: 床均用地面积
+    reason: 医院用地规模考核指标为“床均用地面积”，严禁混入学校“生均用地”。
+
+  - term: 环形跑道
+    category: school_leak
+    severity: blocker
+    replacement: 院区康复步道
+    reason: 属于学校田径运动场地设施，综合医院总图严禁混入“环形跑道”。
+
+  - term: 标准操场
+    category: school_leak
+    severity: blocker
+    replacement: 院区集中绿地
+    reason: 属于学校体育场地专名，综合医院可研不得出现“标准操场”。
+
+  - term: 风雨操场
+    category: school_leak
+    severity: blocker
+    replacement: 康复治疗大厅
+    reason: 属于中小学校室内体育用房名称，医院项目中不得出现。
+
+  - term: 中小学校设计规范
+    category: school_leak
+    severity: blocker
+    replacement: 综合医院建筑设计规范
+    reason: 医院建筑设计上位国标为 GB 51039-2014《综合医院建筑设计规范》，严禁串引学校规范。
+
+  - term: 在校生人数
+    category: school_leak
+    severity: blocker
+    replacement: 编制床位数
+    reason: 医院服务规模指标为编制床位数与日门急诊人次，严禁出现“在校生人数”。
+
+  - term: 在校生规模
+    category: school_leak
+    severity: blocker
+    replacement: 床位规模
+    reason: 属于学校项目规模术语，综合医院可研严禁混入。
+
+  - term: 办学规模
+    category: school_leak
+    severity: blocker
+    replacement: 医院建设规模
+    reason: 属于教育建筑规模术语，综合医院应表述为“建设规模（床位数与日门急诊量）”。
+
+  - term: 完全中学
+    category: school_leak
+    severity: blocker
+    replacement: 三级综合医院
+    reason: 属于中学学校类型称谓，综合医院可研严禁混入。
+
+  - term: 学前班
+    category: school_leak
+    severity: blocker
+    replacement: 儿科诊区
+    reason: 属于学前教育术语，医院报告严禁出现“学前班”。
+
+  - term: 教职工编制
+    category: school_leak
+    severity: blocker
+    replacement: 卫生技术人员编制
+    reason: 医院运营人员按床人比核算卫生技术人员编制，严禁沿用学校“教职工编制”。
+
+  - term: 小学部
+    category: school_leak
+    severity: blocker
+    replacement: 儿科病区
+    reason: 属于学校学部称谓，医院项目不得混入。
+
+  - term: 商品住宅
+    category: residential_leak
+    severity: blocker
+    replacement: 医疗业务用房
+    reason: 综合医院属公益医疗卫生设施，严禁混入房地产开发“商品住宅”表述。
+
+  - term: 住宅小区
+    category: residential_leak
+    severity: major
+    replacement: 医院院区
+    allow_context:
+      - 周边住宅小区
+      - 邻近住宅小区
+      - 附近住宅小区
+      - 服务住宅小区
+    reason: 仅允许在区位或服务人口描述中提及周边住宅小区，严禁将医院主体误写为“住宅小区”。
+
+  - term: 生产车间
+    category: industrial_leak
+    severity: blocker
+    replacement: 消毒供应中心
+    reason: 属于工业厂房模板串词，医疗卫生建筑严禁出现“生产车间”。

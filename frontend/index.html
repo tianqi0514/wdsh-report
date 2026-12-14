@@ -1,0 +1,550 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>1212zz-可研智写工作台</title>
+  <link rel="stylesheet" href="assets/app.css" />
+</head>
+<body>
+
+<div class="shell">
+  <!-- TOP SINGLE-BAR LIQUID GLASS CHROME -->
+  <header class="global-bar">
+    <div class="bar-left">
+      <div class="brand" title="1212zz-可研智写工作台 · 方案 C 混合直连">
+        <div class="brand-icon">III</div>
+        <span>1212zz-可研智写</span>
+      </div>
+      <span class="sep">/</span>
+
+      <!-- PROJECT SWITCHER DROPDOWN -->
+      <div class="proj-switcher" id="proj-switcher">
+        <button class="proj-trigger" id="proj-trigger" onclick="toggleProjectMenu(event)" title="切换或新建可研项目">
+          <span class="proj-name" id="current-proj-name">加载项目中...</span>
+          <span class="proj-caret">▾</span>
+        </button>
+        <div class="proj-menu" id="proj-menu">
+          <div class="proj-menu-head">切换可研项目</div>
+          <div id="proj-menu-list" class="proj-menu-list"></div>
+          <div class="proj-menu-divider"></div>
+          <button class="proj-menu-action" onclick="closeProjectMenu();openNewProjectModal()">
+            <span>＋ 新建多行业可研项目</span>
+            <span class="pill neutral">学校/医院/产业园</span>
+          </button>
+          <button class="proj-menu-action" onclick="closeProjectMenu();importMockMaterials()">
+            <span>📦 导入真实提资包</span>
+            <span class="pill ok">真实文件</span>
+          </button>
+          <button class="proj-menu-action" onclick="closeProjectMenu();cloneDemoProject()">
+            <span>✨ 克隆亮马J示范项目</span>
+            <span class="pill warn">Demo</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 4 MAIN VIEW TABS -->
+      <div class="view-tabs" role="tablist">
+        <button class="vtab active" id="vtab-editor" onclick="switchView('editor')">报告正文</button>
+        <button class="vtab" id="vtab-params" onclick="switchView('params')">项目参数表</button>
+        <button class="vtab" id="vtab-refs" onclick="switchView('refs')">规范与政策</button>
+        <button class="vtab" id="vtab-progress" onclick="switchView('progress')">生成进度</button>
+      </div>
+    </div>
+
+    <!-- DYNAMIC ISLAND ROLLING VITALS PILL -->
+    <div class="vitals" id="vitals-island" title="点击指标就地调参或定位待办">
+      <span class="vital-item" id="kpi-primary-wrap" onclick="toggleFactStrip(true)"><strong id="kpi-class">--</strong><span id="kpi-primary-unit"> 班</span></span><span class="vsep">·</span>
+      <span class="vital-item" onclick="toggleFactStrip(true)"><strong id="kpi-area">--</strong> m²</span><span class="vsep">·</span>
+      <span class="vital-item" onclick="toggleFactStrip(true)"><strong id="kpi-cost">--</strong></span><span class="vsep">·</span>
+      <span class="vital-item kpi-warn" id="kpi-blank" onclick="jumpToNextPending()">0 项待处理</span><span class="vsep">·</span>
+      <span class="vital-item kpi-err" id="kpi-conflict" onclick="openNextPendingDiff()">0 差异</span>
+    </div>
+
+    <!-- QUICK ACTIONS -->
+    <div class="bar-right">
+      <button class="btn btn-sm" id="btn-quick-ref" onclick="openQuickRefModal()" title="快速查依据并插入正文 (⌘K / Ctrl+K)">⌘K 查依据</button>
+      <button class="btn btn-sm" id="btn-snapshots" onclick="openSnapshotsModal()" title="查看项目版本快照、对比差异与一键安全回滚">📸 版本历史</button>
+      <button class="btn btn-sm" id="btn-data-req" onclick="openDataRequestModal()" title="生成与下载客户补充提资单">提资单</button>
+      <div class="export-switcher" id="export-switcher">
+        <button class="btn btn-sm btn-dark" id="btn-export-word" onclick="toggleExportMenu(event)" title="一键导出报批 Word、公式版财务 Excel 或完整归档包">导出交付 ▾</button>
+        <div class="export-menu" id="export-menu">
+          <div class="export-menu-head">一键报批交付件导出</div>
+          <button class="export-menu-item" onclick="exportDeliverable('docx')">
+            <span class="export-menu-icon">📄</span>
+            <span class="export-menu-body">
+              <span class="export-menu-title">报批 Word 详稿 (.docx)</span>
+              <span class="export-menu-sub">含封面目录、5 大附表与 3 幅高清图表</span>
+            </span>
+          </button>
+          <button class="export-menu-item" onclick="exportDeliverable('xlsx')">
+            <span class="export-menu-icon">📊</span>
+            <span class="export-menu-body">
+              <span class="export-menu-title">公式版财务底稿 (.xlsx)</span>
+              <span class="export-menu-sub">真公式 T1–T5 + FIRR/FNPV/DSCR + 敏感性矩阵</span>
+            </span>
+          </button>
+          <button class="export-menu-item highlight" onclick="exportDeliverable('zip')">
+            <span class="export-menu-icon">📦</span>
+            <span class="export-menu-body">
+              <span class="export-menu-title">一键报批归档包 (.zip)</span>
+              <span class="export-menu-sub">Word + Excel + 提资单 + 审校简报 + 3幅原图</span>
+            </span>
+          </button>
+          <button class="export-menu-item" onclick="exportDeliverable('data-request')">
+            <span class="export-menu-icon">📋</span>
+            <span class="export-menu-body">
+              <span class="export-menu-title">客户补充提资单 (.docx)</span>
+              <span class="export-menu-sub">按影响强条与章节权重自动排序</span>
+            </span>
+          </button>
+          <button class="export-menu-item" onclick="exportDeliverable('review-brief')">
+            <span class="export-menu-icon">📝</span>
+            <span class="export-menu-body">
+              <span class="export-menu-title">风险分级审校简报 (.md)</span>
+              <span class="export-menu-sub">盲审分歧 + V1–V10 + 敏感性 + 专家清单</span>
+            </span>
+          </button>
+          <div class="export-menu-divider"></div>
+          <button class="export-menu-item" id="btn-export-cover-settings" onclick="closeExportMenu();openExportSettingsModal()">
+            <span class="export-menu-icon">⚙️</span>
+            <span class="export-menu-body">
+              <span class="export-menu-title">报批封面与排版设置</span>
+              <span class="export-menu-sub">定制委托/编制单位、资信等级、编号与公文排版</span>
+            </span>
+          </button>
+          <button class="export-menu-item" onclick="closeExportMenu();openExportModal()">
+            <span class="export-menu-icon">🩺</span>
+            <span class="export-menu-body">
+              <span class="export-menu-title">导出前质量体检 / 导入 Word 批注…</span>
+              <span class="export-menu-sub">查看待办体检概览与线下批注回读</span>
+            </span>
+          </button>
+        </div>
+      </div>
+      <button class="btn btn-sm" id="btn-native-experts" onclick="openNativeExperts()" title="打开 WorkDSH 原生 1212zz 专家会话">原生专家 ↗</button>
+      <button class="btn btn-sm btn-icon" id="btn-top-left-toggle" onclick="toggleLeftRail()" title="展开/收起左侧栏">◧</button>
+      <button class="btn btn-sm btn-icon" id="btn-top-right-toggle" onclick="toggleRightRail()" title="展开/收起右侧栏">◨</button>
+    </div>
+  </header>
+
+  <!-- 3-PANE FLOATING LIQUID GLASS BODY -->
+  <div class="body-grid" id="body-grid">
+    <!-- LEFT RAIL (2 TABS: 章节目录 / 项目文件) -->
+    <aside class="left-rail" id="left-rail">
+      <div class="left-switch">
+        <button class="lsw-btn active" id="lsw-outline" onclick="switchLeftTab('outline')">
+          章节目录 <span class="badge-dot" id="chapter-pending-badge" style="display:none;">0</span>
+        </button>
+        <button class="lsw-btn" id="lsw-files" onclick="switchLeftTab('files')">
+          项目文件 <span class="badge-dot" id="file-diff-badge" style="display:none;">0</span>
+        </button>
+      </div>
+
+      <!-- TAB 1: 10 CHAPTERS OUTLINE -->
+      <div class="left-pane active" id="lpane-outline">
+        <div id="chapter-list"></div>
+      </div>
+
+      <!-- TAB 2: PROJECT FILES TREE + REAL UPLOAD DROPZONE -->
+      <div class="left-pane" id="lpane-files">
+        <div class="upload-dropzone" id="file-dropzone" onclick="triggerProjectFileUpload()">
+          <div class="dropzone-icon">📎</div>
+          <div class="dropzone-title">拖拽或点击上传提资文件（支持多选批量）</div>
+          <div class="dropzone-sub">支持一次上传多份 PDF / DOCX / XLSX / MD / TXT，自动归类至 4 大目录并合并差异裁决</div>
+        </div>
+        <input type="file" id="project-file-input" multiple accept=".pdf,.docx,.xlsx,.md,.txt" style="display:none;" onchange="handleProjectFilesSelected(this)" />
+        <div id="file-tree-root"></div>
+      </div>
+
+      <div class="rail-footer">
+        <button class="btn btn-sm btn-terra" style="flex:1;justify-content:center;" onclick="triggerProjectFileUpload()">＋ 上传提资</button>
+        <button class="btn btn-sm" id="btn-rail-diffs" onclick="openNextPendingDiff()">裁决差异</button>
+      </div>
+    </aside>
+
+    <!-- CENTER WORKSPACE (4 VIEWS) -->
+    <main class="workspace" id="workspace">
+      <!-- WORKSPACE TOOLBAR -->
+      <div class="ws-toolbar">
+        <div class="ws-tools-left">
+          <button class="btn btn-sm" onclick="toggleLeftRail()" title="切换左侧栏">☰</button>
+          <div class="segmented" title="极简二态：将橙色待处理清零即可报批">
+            <button class="seg-btn active" id="seg-all" onclick="setStageFilter('all')">全部正文</button>
+            <button class="seg-btn seg-pending" id="seg-pending" onclick="setStageFilter('pending')">🟠 待处理</button>
+            <button class="seg-btn seg-ready" id="seg-ready" onclick="setStageFilter('ready')">🔵 已成稿</button>
+          </div>
+          <button class="btn btn-sm" id="btn-ribbon-toggle" onclick="toggleWordRibbon()" title="展开/收起排版工具栏">Aa 格式</button>
+          <button class="btn btn-sm" id="btn-lens-toggle" onclick="toggleLensBar()" title="按标准与政策高亮对应正文段落">§ 依据透镜</button>
+          <button class="btn btn-sm" id="btn-fact-strip" onclick="toggleFactStrip()" title="展开快捷参数对照条">⊞ 参数对照</button>
+        </div>
+        <div class="ws-tools-right">
+          <div class="segmented mode-pill" id="editor-draft-mode" title="精炼初稿（标准全篇 ~3–4万字）vs 报批详稿（第3/5/7章分节深化 ~5–8万字）">
+            <button class="seg-btn active" data-draft-mode="full" onclick="setDraftMode('full')">精炼初稿</button>
+            <button class="seg-btn" data-draft-mode="detailed" onclick="setDraftMode('detailed')">报批详稿</button>
+          </div>
+          <button class="btn btn-sm btn-slate" id="btn-ai-write-ch" onclick="triggerWriteCurrentChapter()" title="按所选模式结合强条与槽位生成/补全本章">✨ AI 写本章</button>
+          <button class="btn btn-sm" onclick="openSlashMenuAtBtn(event)" title="敲 / 也可随时呼出 13 条快捷命令">/ 命令</button>
+          <button class="btn btn-sm btn-terra" id="btn-diff-entry" onclick="openNextPendingDiff()">📄 审阅差异 (0)</button>
+          <button class="btn btn-sm" onclick="toggleRightRail()" title="切换右侧智能抽屉">💬 副驾</button>
+        </div>
+      </div>
+
+      <!-- COLLAPSIBLE WORD-LIKE FORMATTING RIBBON -->
+      <div class="word-ribbon" id="word-ribbon">
+        <select class="wselect" id="ribbon-heading-select" onchange="execFormat('formatBlock', this.value)">
+          <option value="P">正文</option>
+          <option value="H2">二级标题</option>
+          <option value="H3">三级标题</option>
+        </select>
+        <div class="wsep"></div>
+        <button class="wbtn" onclick="execFormat('bold')" title="加粗"><strong>B</strong></button>
+        <button class="wbtn" onclick="execFormat('italic')" title="斜体"><em>I</em></button>
+        <button class="wbtn" onclick="execFormat('underline')" title="下划线"><u>U</u></button>
+        <div class="wsep"></div>
+        <button class="wbtn" onclick="execFormat('justifyLeft')" title="左对齐">≡</button>
+        <button class="wbtn" onclick="execFormat('justifyCenter')" title="居中">≣</button>
+        <button class="wbtn" onclick="execFormat('insertUnorderedList')" title="项目列表">• 列表</button>
+        <div class="wsep"></div>
+        <button class="wbtn" onclick="openQuickRefModal()">§ 插规范/政策</button>
+        <button class="wbtn" onclick="toggleFactStrip(true)">⊞ 插参数</button>
+        <div class="wsep"></div>
+        <button class="wbtn active" id="btn-rev-mode" onclick="toggleRevisionMode()">✎ 修订建议态</button>
+        <button class="wbtn" onclick="toggleActiveBlockLock()">🔒 锁当前段</button>
+        <div class="wsep"></div>
+        <button class="wbtn active" onclick="openSlashMenuAtBtn(event)">/ 13 条命令</button>
+      </div>
+
+      <!-- COLLAPSIBLE STANDARD / POLICY LENS BAR -->
+      <div class="lens-bar" id="lens-bar">
+        <span class="lens-label">按依据聚焦：</span>
+        <div id="lens-pills-container" class="lens-pills-container"></div>
+        <span class="lens-hint">💡 敲 <code>/</code> 呼出 13 条快捷命令</span>
+      </div>
+
+      <!-- COLLAPSIBLE INLINE PARAMETER STRIP -->
+      <div class="fact-strip" id="fact-strip"></div>
+
+      <!-- VIEW 1: EDITOR (A4 RICH-MEDIA PAPER) -->
+      <section id="view-editor" class="ws-scroll active">
+        <div class="a4-paper" id="editor-root">
+          <div class="loading-card">正在加载项目正文...</div>
+        </div>
+      </section>
+
+      <!-- VIEW 2: PARAMETERS TABLE -->
+      <section id="view-params" class="ws-scroll">
+        <div class="view-inner wide">
+          <div class="view-header">
+            <div>
+              <h2 class="view-title" id="params-view-title">项目参数表（单一真相源）</h2>
+              <p class="view-sub">所有槽位驱动顶部灵动岛、正文蓝色参数芯片及汇总表；改一处 0.1s 重算全篇，锁定段仅生成红绿建议卡</p>
+            </div>
+            <div class="view-actions">
+              <button class="btn btn-sm" onclick="openNextPendingDiff()">📄 核对文件差异</button>
+              <button class="btn btn-sm btn-slate" id="btn-recalc-all" onclick="triggerRecalc()">⚡ 一键重算</button>
+              <button class="btn btn-sm btn-dark" onclick="freezeAllSlots()">🔒 锁定全部</button>
+            </div>
+          </div>
+          <div class="params-subtabs">
+            <div class="segmented" role="tablist">
+              <button class="seg-btn active" id="ptab-slots" onclick="switchParamsSubTab('slots')">⊞ 参数编辑台</button>
+              <button class="seg-btn" id="ptab-tables" onclick="switchParamsSubTab('tables')">📊 专业附表预览 (5表)</button>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="params-subhint" id="params-tables-hint">0 LLM 确定性计算 · 修改任意槽位后 0.1s 自动同步 5 大报批与财务附表（含 FIRR/FNPV）</span>
+              <button class="btn btn-sm btn-slate" id="btn-export-xlsx-inline" onclick="exportDeliverable('xlsx')" title="导出含真公式的 7-Sheet 投资与财务评价底稿 (.xlsx)">📊 导出公式版 Excel</button>
+            </div>
+          </div>
+          <div id="params-slots-pane">
+            <div id="sensitivity-card"></div>
+            <div id="params-table-root"></div>
+          </div>
+          <div id="params-tables-pane" style="display:none;">
+            <div id="std-charts-root"></div>
+            <div id="std-tables-root"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 3: NORMS & POLICIES (THREE-SOURCE LIBRARY) -->
+      <section id="view-refs" class="ws-scroll">
+        <div class="view-inner">
+          <div class="view-header">
+            <div>
+              <h2 class="view-title">规范与政策库（三源合一 · FTS5 + 红头文件 + Tavily Web）</h2>
+              <p class="view-sub">优先级：用户上传红头文件 ＞ 国家全文强规 GB 55xxx ＞ 现行国标/行标/地标 ＞ Web 实时政策检索</p>
+            </div>
+            <div class="view-actions">
+              <button class="btn btn-sm" onclick="triggerPolicyFileUpload()">＋ 上传红头文件</button>
+              <input type="file" id="policy-file-input" accept=".pdf,.docx,.md,.txt" style="display:none;" onchange="handlePolicyFileSelected(this)" />
+              <button class="btn btn-sm btn-slate" id="btn-web-search" onclick="triggerWebPolicySearch()">🌐 Tavily 实时政策检索</button>
+            </div>
+          </div>
+
+          <div id="web-policy-banner"></div>
+          <div id="refs-precedence-bar"></div>
+
+          <div class="ref-cat-bar" id="ref-cat-bar">
+            <button class="btn btn-sm active-toggle" data-refcat="all" onclick="setRefCat('all', this)">全部</button>
+            <button class="btn btn-sm" data-refcat="standard" onclick="setRefCat('standard', this)">技术标准</button>
+            <button class="btn btn-sm" data-refcat="policy" onclick="setRefCat('policy', this)">政策文件</button>
+            <button class="btn btn-sm" data-refcat="local" onclick="setRefCat('local', this)">地方导则</button>
+            <button class="btn btn-sm" data-refcat="uploaded" onclick="setRefCat('uploaded', this)">已上传红头文件</button>
+            <button class="btn btn-sm" data-refcat="web" onclick="setRefCat('web', this)">Web 检索</button>
+          </div>
+
+          <div class="search-row">
+            <input id="ref-search" class="search-input" placeholder="FTS5 全文检索：输入标准号、条款号或关键词（如 GB 50099、绿建三星、1309号、人防9%、抗震744号）..." oninput="debouncedRefSearch()" onkeydown="if(event.key==='Enter'){fetchRefs();}" />
+            <button class="btn btn-dark" onclick="fetchRefs()">搜索</button>
+          </div>
+
+          <div id="refs-graph-results"></div>
+          <div id="ref-list"></div>
+        </div>
+      </section>
+
+      <!-- VIEW 4: GENERATION PROGRESS (WAVE 1 -> 2 -> 3) -->
+      <section id="view-progress" class="ws-scroll">
+        <div class="view-inner">
+          <div class="view-header">
+            <div>
+              <h2 class="view-title">三波次生成进度与 V1–V10 质量门禁</h2>
+              <p class="view-sub">Wave 1（基础方案 ch02–ch05）→ Wave 2（评估测算 ch06–ch09）→ Wave 3（总纲收口 ch01/ch10），支持单章重跑与自动自愈升级</p>
+            </div>
+            <div class="view-actions">
+              <div class="segmented mode-pill" id="wave-draft-mode" title="精炼初稿（标准全篇）vs 报批详稿（第3/5/7章分节深化并融合4大确定性附表）">
+                <button class="seg-btn active" data-draft-mode="full" onclick="setDraftMode('full')">精炼初稿</button>
+                <button class="seg-btn" data-draft-mode="detailed" onclick="setDraftMode('detailed')">报批详稿（分节深化）</button>
+              </div>
+              <button class="btn btn-sm" onclick="fetchWaveStatus(true)">↻ 刷新状态</button>
+              <button class="btn btn-sm btn-dark" id="btn-start-waves" onclick="startAllWaves()">▶ 启动三波次全篇生成</button>
+            </div>
+          </div>
+
+          <div class="wave-grid" id="progress-grid"></div>
+
+          <div class="info-card" style="margin-top:16px;">
+            <h4>
+              <span>波次调度与门禁执行日志</span>
+              <span class="pill neutral" id="wf-pill">空闲</span>
+            </h4>
+            <div class="quote-box mono-log" id="wf-log">点击「▶ 启动三波次全篇生成」或任意章节的「单章生成/重跑」，实时追踪模型路由（Flash / V4 Pro）与 V1–V10 校验结果。</div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- RIGHT RAIL (4 TABS: AI 副驾 / 依据原文 / 统一审校台 / 双核复核) -->
+    <aside class="right-rail" id="right-rail">
+      <div class="rtabs">
+        <div class="rtab-group">
+          <button class="rtab active" id="rtab-btn-assistant" onclick="switchRightTab('assistant')">AI 副驾</button>
+          <button class="rtab" id="rtab-btn-inspector" onclick="switchRightTab('inspector')">依据原文</button>
+          <button class="rtab" id="rtab-btn-audit" onclick="switchRightTab('audit')">统一审校台 <span class="badge-dot sm" id="audit-badge" style="display:none;">0</span></button>
+          <button class="rtab" id="rtab-btn-blind" onclick="switchRightTab('blind')">双核复核</button>
+        </div>
+      </div>
+
+      <!-- RIGHT TAB 1: AI COPILOT -->
+      <div id="rpane-assistant" class="rpane active">
+        <div class="chat-stream" id="chat-stream"></div>
+
+        <div class="floating-dock">
+          <div class="quick-chips">
+            <button class="qchip" onclick="runSlashFromUi('/比差异')">/比差异</button>
+            <button class="qchip" onclick="runSlashFromUi('/审校')">/审校 V1-V10</button>
+            <button class="qchip" onclick="sendQuick('/查依据 地源热泵 30% 补助')">/查依据 新能源补助</button>
+            <button class="qchip" onclick="runSlashFromUi('/重算')">/重算</button>
+          </div>
+          <div class="context-pill" id="ctx-pill" onclick="showContextSummary()" title="当前 AI 副驾自动挂载的项目与章节上下文">
+            <span>⊡ 上下文</span><span class="ctx-dot">III</span>
+            <span id="ctx-label" class="ctx-label">正在加载...</span>
+          </div>
+          <div class="composer-box">
+            <input id="chat-input" type="text" placeholder="输入问题，或敲 / 呼出 13 条快捷命令..." oninput="handleChatSlash(this)" onkeydown="handleChatKeydown(event)" />
+            <span class="composer-attach" title="上传提资文件" onclick="triggerProjectFileUpload()">📎</span>
+            <button class="stop-circle" id="btn-chat-stop" onclick="stopChatStream()" title="停止流式生成" style="display:none;">⏹ 停止</button>
+            <button class="send-circle" id="btn-chat-send" onclick="sendChat()" title="发送">↑</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- RIGHT TAB 2: REFERENCE / SLOT INSPECTOR -->
+      <div id="rpane-inspector" class="rpane">
+        <div class="pad-pane">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <button class="btn btn-sm" onclick="switchRightTab('assistant')">← 返回 AI 副驾</button>
+            <span class="pill neutral" id="insp-source-type">依据查验</span>
+          </div>
+          <div class="info-card" id="insp-card">
+            <h4>
+              <span id="insp-title">点击参数芯片或规范/政策徽章</span>
+              <span class="pill neutral" id="insp-badge">就绪</span>
+            </h4>
+            <div id="insp-superseded-warn" class="superseded-banner" style="display:none;"></div>
+            <div id="insp-precedence-alerts"></div>
+            <div class="quote-box" id="insp-quote">• 点击正文蓝色参数芯片 → 就地微编辑并 0.1s 联动全篇&#10;• 点击规范或政策徽章 → 在此查看标准条款图谱（目录路径、强制等级、原文、条文说明、附表、公式与优先口径）</div>
+            <div id="insp-clauses-list"></div>
+            <div class="insp-meta" id="insp-meta">来源：项目单一真相源 / 三源依据库</div>
+            <div id="insp-actions" class="insp-actions"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- RIGHT TAB 3: UNIFIED AUDIT DESK -->
+      <div id="rpane-audit" class="rpane">
+        <div class="pad-pane">
+          <!-- (0) OFFLINE WORD COMMENTS ROUND-TRIP -->
+          <div class="info-card" id="audit-comments-card">
+            <h4>
+              <span>离线 Word 批注回读队列</span>
+              <span style="display:inline-flex;gap:5px;align-items:center;">
+                <span class="pill neutral" id="comments-count-pill">0 条批注</span>
+                <button class="btn btn-xs btn-slate" id="btn-import-comments" onclick="triggerDocxCommentsImport()" title="上传线下批注过的 .docx，自动匹配章节段落并生成红绿建议卡">📥 导入批注</button>
+              </span>
+            </h4>
+            <input type="file" id="docx-comments-input" accept=".docx" style="display:none;" onchange="handleDocxCommentsSelected(this)" />
+            <div id="docx-comments-list" class="rubric-list">
+              <div class="empty-hint" style="padding:6px 4px;text-align:left;">导出 Word 线下审阅批注后，点右上角「📥 导入批注」回读意见，自动生成红绿修订建议卡（不覆盖锁定段）。</div>
+            </div>
+          </div>
+
+          <!-- (a) V1-V10 DETERMINISTIC LINT -->
+          <div class="info-card">
+            <h4>
+              <span>一、V1–V10 确定性硬伤扫描</span>
+              <span class="pill neutral" id="lint-status-pill">待扫描</span>
+            </h4>
+            <div id="lint-list-inline"></div>
+            <div class="card-btn-row" id="lint-action-row">
+              <button class="btn btn-sm" id="btn-run-lint" onclick="runLintScan()">🔍 立即复扫</button>
+              <button class="btn btn-sm btn-terra" id="btn-fix-lint" style="flex:1;justify-content:center;" onclick="fixAllLintIssues()">⚡ 一键修复硬伤</button>
+            </div>
+          </div>
+
+          <!-- (b) CUSTOMIZABLE & TEAM-PINNED EXPERT REVIEW RUBRICS -->
+          <div class="info-card">
+            <h4>
+              <span>二、专家审校清单（可沉淀复用）</span>
+              <span class="pill ok" id="rubric-count-pill">0 条常驻</span>
+            </h4>
+            <div class="rubric-add-row">
+              <input id="custom-review-q" class="rubric-input" placeholder="输入审校问题，如：古树5米保护范围是否写清？" onkeydown="if(event.key==='Enter'){addCustomReviewItem();}" />
+              <button class="btn btn-sm btn-dark" id="btn-add-rubric" onclick="addCustomReviewItem()">AI 核查</button>
+            </div>
+            <div id="review-checklist-box" class="rubric-list"></div>
+          </div>
+
+          <!-- (c) METAMORPHIC TESTING (QUALITY MOAT 1) -->
+          <div class="info-card" id="audit-metamorphic-card">
+            <h4 class="collapsible-head" onclick="toggleAuditSection('metamorphic')">
+              <span>🧬 蜕变测试（改输入看结论）</span>
+              <span style="display:inline-flex;gap:5px;align-items:center;" onclick="event.stopPropagation()">
+                <span class="pill neutral" id="meta-status-pill">待运行</span>
+                <button class="btn btn-xs btn-slate" id="btn-run-metamorphic" onclick="runMetamorphicTests()" title="在纯内存快照上扰动关键参数，验证计算与强条逻辑不变性">▶ 运行蜕变测试</button>
+              </span>
+            </h4>
+            <div id="audit-sec-metamorphic" class="collapsible-body">
+              <div id="metamorphic-list-box" class="rubric-list">
+                <div class="empty-hint" style="padding:6px 4px;text-align:left;">纯内存沙箱扰动测试（绝不修改当前项目真实数据）：点击「▶ 运行蜕变测试」验证规模/造价/缺口逻辑单调性与强条门禁。</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- (d) EXPERT EDIT RATE NORTH-STAR METRIC (QUALITY MOAT 2) -->
+          <div class="info-card" id="audit-quality-card">
+            <h4 class="collapsible-head" onclick="toggleAuditSection('quality')">
+              <span>📊 专家改动率（北极星质量度量）</span>
+              <span style="display:inline-flex;gap:5px;align-items:center;" onclick="event.stopPropagation()">
+                <span class="pill ok" id="quality-rate-pill">0.0 字/千字</span>
+                <button class="btn btn-xs" id="btn-refresh-quality" onclick="fetchQualityMetrics(true)" title="刷新专家改动率与各章分布">↻</button>
+              </span>
+            </h4>
+            <div id="audit-sec-quality" class="collapsible-body">
+              <div id="quality-metrics-box">
+                <div class="empty-hint" style="padding:6px 4px;text-align:left;">正在统计 AI 初稿基线与人工润色差异...</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- (e) CROSS-DISCIPLINE INTERFACE CONTRACTS -->
+          <div class="info-card" id="audit-interfaces-card">
+            <h4>
+              <span>三、跨专业接口条件单</span>
+              <span class="pill neutral" id="iface-count-pill">0 待签认</span>
+            </h4>
+            <div id="interfaces-list-box" class="rubric-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- RIGHT TAB 4: DUAL-CORE BLIND REVIEW (strong reasoning model) -->
+      <div id="rpane-blind" class="rpane">
+        <div class="pad-pane">
+          <div class="info-card">
+            <h4>
+              <span>双核独立盲审（强推理模型）</span>
+              <span class="pill ok" id="blind-model-pill">deepseek-v4-pro</span>
+            </h4>
+            <p class="blind-desc">独立复核不携带任何写作过程对话历史，仅基于「已确认/缺失槽位 + 强条原文 + 当前成稿正文」进行严苛审计，规避同源盲区。</p>
+            <div class="card-btn-row">
+              <select id="blind-scope-select" class="wselect" style="flex:1;">
+                <option value="current">仅复核当前章节</option>
+                <option value="all">复核全篇重点章节</option>
+              </select>
+              <button class="btn btn-sm btn-dark" id="btn-run-blind" onclick="runBlindReview()">🧠 启动独立盲审</button>
+            </div>
+          </div>
+          <div id="blind-results-root">
+            <div class="info-card empty-hint">尚未执行双核独立盲审。点击上方「🧠 启动独立盲审」调用强推理模型获取逐条合规裁决与一键补强建议卡。</div>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<!-- INLINE SLOT MICRO-EDIT POPOVER -->
+<div class="slot-popover" id="slot-popover">
+  <div class="pop-head">
+    <span id="pop-title">参数</span>
+    <span class="pop-close" onclick="closePopover()">✕</span>
+  </div>
+  <div class="pop-meta" id="pop-meta"></div>
+  <div class="pop-controls" id="pop-controls"></div>
+</div>
+
+<!-- FLOATING TEXT-SELECTION FORMATTING BUBBLE -->
+<div class="sel-bubble" id="sel-bubble" onmousedown="event.preventDefault()">
+  <button onclick="execFormat('bold')"><strong>B</strong></button>
+  <button onclick="execFormat('italic')"><em>I</em></button>
+  <button onclick="execFormat('underline')"><u>U</u></button>
+  <span class="sb-sep"></span>
+  <button onclick="askCopilotAboutSelection()">💬 问副驾</button>
+  <button onclick="openQuickRefModal();closeSelBubble()">§ 插依据</button>
+  <button onclick="toggleActiveBlockLock();closeSelBubble()">🔒 锁段</button>
+  <button onclick="openSlashMenuAtBtn(event)">/ 命令</button>
+</div>
+
+<!-- 13-COMMAND SLASH PALETTE -->
+<div class="slash-menu" id="slash-menu"></div>
+
+<!-- UNIVERSAL MODAL (FILE DIFFS / NEW PROJECT / QUICK REF / DATA REQUEST / EXPORT) -->
+<div class="modal-bg" id="modal-bg" onclick="if(event.target===this)closeModal()">
+  <div class="modal" id="modal-dialog">
+    <div class="modal-head">
+      <strong id="modal-title">预览</strong>
+      <button class="btn btn-sm" onclick="closeModal()">✕ 关闭</button>
+    </div>
+    <div class="modal-body" id="modal-body"></div>
+    <div class="modal-foot" id="modal-foot"></div>
+  </div>
+</div>
+
+<!-- TOAST -->
+<div class="toast" id="toast"></div>
+
+<script src="assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,550 @@
+"""Multi-format document parser (PDF/DOCX/XLSX/MD/TXT) and deterministic slot extractor."""
+from __future__ import annotations
+
+import hashlib
+import io
+import re
+import xml.etree.ElementTree as ET
+import zipfile
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+from .db import DEFAULT_SLOT_SCHEMA, format_slot_value, make_id, parse_numeric
+
+
+def compute_sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def parse_document_file(file_path: Path) -> List[Dict[str, str]]:
+    """Parse PDF, DOCX, XLSX, MD, TXT into page-indexed text chunks: [{page, text}]."""
+    ext = file_path.suffix.lower()
+    if ext == ".pdf":
+        return _parse_pdf(file_path)
+    if ext == ".docx":
+        return _parse_docx(file_path)
+    if ext in {".xlsx", ".xlsm"}:
+        return _parse_xlsx(file_path)
+    return _parse_text(file_path)
+
+
+def parse_document_bytes(filename: str, data: bytes) -> List[Dict[str, str]]:
+    ext = Path(filename).suffix.lower()
+    if ext == ".pdf":
+        import fitz  # PyMuPDF
+
+        pages: List[Dict[str, str]] = []
+        with fitz.open(stream=data, filetype="pdf") as doc:
+            for idx, page in enumerate(doc, start=1):
+                txt = (page.get_text("text") or "").strip()
+                pages.append({"page": f"P{idx}", "text": txt})
+        return pages or [{"page": "P1", "text": ""}]
+    if ext == ".docx":
+        import docx
+
+        document = docx.Document(io.BytesIO(data))
+        return _extract_docx_pages(document)
+    if ext in {".xlsx", ".xlsm"}:
+        import openpyxl
+
+        wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True)
+        return _extract_xlsx_pages(wb)
+    text = _decode_bytes(data)
+    return _split_text_pages(text)
+
+
+def _parse_pdf(file_path: Path) -> List[Dict[str, str]]:
+    import fitz  # PyMuPDF
+
+    pages: List[Dict[str, str]] = []
+    with fitz.open(str(file_path)) as doc:
+        for idx, page in enumerate(doc, start=1):
+            txt = (page.get_text("text") or "").strip()
+            pages.append({"page": f"P{idx}", "text": txt})
+    return pages or [{"page": "P1", "text": ""}]
+
+
+def _extract_docx_pages(document: Any) -> List[Dict[str, str]]:
+    chunks: List[str] = []
+    for para in document.paragraphs:
+        t = (para.text or "").strip()
+        if t:
+            chunks.append(t)
+    for t_idx, table in enumerate(document.tables, start=1):
+        rows_txt: List[str] = []
+        for row in table.rows:
+            cells = [re.sub(r"\s+", " ", (c.text or "").strip()) for c in row.cells]
+            if any(cells):
+                rows_txt.append(" | ".join(cells))
+        if rows_txt:
+            chunks.append(f"[表{t_idx}]\n" + "\n".join(rows_txt))
+    full = "\n".join(chunks)
+    return _split_text_pages(full, chars_per_page=1200)
+
+
+def _parse_docx(file_path: Path) -> List[Dict[str, str]]:
+    import docx
+
+    document = docx.Document(str(file_path))
+    return _extract_docx_pages(document)
+
+
+def _extract_xlsx_pages(wb: Any) -> List[Dict[str, str]]:
+    pages: List[Dict[str, str]] = []
+    for name in wb.sheetnames:
+        ws = wb[name]
+        lines: List[str] = []
+        for row in ws.iter_rows(values_only=True):
+            vals = [str(v).strip() for v in row if v is not None and str(v).strip() != ""]
+            if vals:
+                lines.append(" | ".join(vals))
+        pages.append({"page": f"Sheet:{name}", "text": "\n".join(lines)})
+    return pages or [{"page": "Sheet:1", "text": ""}]
+
+
+def _parse_xlsx(file_path: Path) -> List[Dict[str, str]]:
+    import openpyxl
+
+    wb = openpyxl.load_workbook(str(file_path), data_only=True)
+    return _extract_xlsx_pages(wb)
+
+
+def _decode_bytes(data: bytes) -> str:
+    for enc in ("utf-8-sig", "utf-8", "gb18030", "gbk", "latin-1"):
+        try:
+            return data.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("utf-8", errors="ignore")
+
+
+def _parse_text(file_path: Path) -> List[Dict[str, str]]:
+    return _split_text_pages(_decode_bytes(file_path.read_bytes()), chars_per_page=1800)
+
+
+def _split_text_pages(text: str, chars_per_page: int = 1500) -> List[Dict[str, str]]:
+    text = (text or "").strip()
+    if not text:
+        return [{"page": "P1", "text": ""}]
+    pages: List[Dict[str, str]] = []
+    buf: List[str] = []
+    buf_len = 0
+    page_no = 1
+    for line in text.splitlines():
+        buf.append(line)
+        buf_len += len(line) + 1
+        if buf_len >= chars_per_page:
+            pages.append({"page": f"P{page_no}", "text": "\n".join(buf)})
+            buf = []
+            buf_len = 0
+            page_no += 1
+    if buf:
+        pages.append({"page": f"P{page_no}", "text": "\n".join(buf)})
+    return pages
+
+
+# ==================== DETERMINISTIC REGEX SLOT EXTRACTOR ====================
+
+SLOT_META_MAP: Dict[str, Dict[str, str]] = {
+    s["slot_key"]: {"label": s["label"], "unit": s["unit"], "group_name": s["group_name"]}
+    for s in DEFAULT_SLOT_SCHEMA
+}
+
+# Patterns: (slot_key, regex, unit_override, scale_fn_name)
+_EXTRACTION_RULES: List[Tuple[str, re.Pattern, str]] = [
+    (
+        "class_count",
+        re.compile(r"(?:(?:办学规模|建设规模|规模|新建|拟建|扩建|改扩建|设置|共设|完全中学|九年一贯制|小学|中学)[^0-9\n]{0,16}?(\d{1,3})\s*(?:个)?(?:教学)?班|(\d{1,3})\s*(?:个)?(?:教学)?班(?:制)?(?:完全中学|九年一贯制|小学|初中|高中|中学|学校))"),
+        "班",
+    ),
+    (
+        "students_per_class",
+        re.compile(r"(?:每班(?:不超过|人数|定额|按)?|班额)[^0-9\n]{0,10}?(\d{2})\s*人"),
+        "人/班",
+    ),
+    (
+        "site_area",
+        re.compile(r"(?:总用地面积|规划用地面积|建设用地面积|项目用地面积|用地面积|占地面积)[^0-9\n]{0,16}?([\d,]+(?:\.\d+)?)\s*(公顷|万平方米|万m²|万㎡|m²|㎡|平方米)"),
+        "m²",
+    ),
+    (
+        "above_ground_area",
+        re.compile(r"(?:地上(?:总|计容)?建筑面积|计容建筑面积)[^0-9\n]{0,16}?([\d,]+(?:\.\d+)?)\s*(万平方米|万m²|万㎡|m²|㎡|平方米)"),
+        "m²",
+    ),
+    (
+        "underground_area",
+        re.compile(r"(?:地下(?:总)?建筑面积)[^0-9\n]{0,16}?([\d,]+(?:\.\d+)?)\s*(万平方米|万m²|万㎡|m²|㎡|平方米)"),
+        "m²",
+    ),
+    (
+        "building_height",
+        re.compile(r"(?:建筑控制高度|建筑控高|建筑限高|建筑高度)[^0-9\n]{0,12}?([\d.]+)\s*(?:m|米)"),
+        "m",
+    ),
+    (
+        "eng_cost",
+        re.compile(r"(?:工程费用|建筑安装工程费|建安工程费)[^0-9\n]{0,18}?([\d,]+(?:\.\d+)?)\s*(亿元|万元)"),
+        "万元",
+    ),
+    (
+        "other_cost",
+        re.compile(r"(?:工程建设其他费(?:用)?)[^0-9\n]{0,16}?([\d,]+(?:\.\d+)?)\s*(亿元|万元)"),
+        "万元",
+    ),
+    (
+        "renewable_energy_cost",
+        re.compile(r"(?:新能源(?:建设|系统|供热)?投资|地源热泵(?:系统)?投资)[^0-9\n]{0,16}?([\d,]+(?:\.\d+)?)\s*(亿元|万元)"),
+        "万元",
+    ),
+    (
+        "duration_months",
+        re.compile(r"(?:建设工期|总工期|施工工期|项目工期)[^0-9\n]{0,14}?(\d{1,3})\s*(?:个月|月)"),
+        "个月",
+    ),
+    (
+        "air_defense_parking",
+        re.compile(r"(?:人防停车位|人防车位|平战结合[^，。\n]{0,10}车位)[^0-9\n]{0,14}?(\d{1,4})\s*(?:个|辆)"),
+        "个",
+    ),
+    (
+        "geotech_bearing",
+        re.compile(r"(?:地基承载力特征值|fak)[^0-9\n]{0,14}?([\d.]+)\s*(?:kPa|kpa|KPA|千帕)"),
+        "kPa",
+    ),
+    (
+        "hvac_load_kw",
+        re.compile(r"(?:地源热泵[^，。\n]{0,16}负荷|冬季(?:峰值)?配电负荷|暖通(?:配电)?负荷)[^0-9\n]{0,14}?([\d.]+)\s*(?:kW|kw|KW|千瓦)"),
+        "kW",
+    ),
+]
+
+
+def _normalize_matched_value(raw_num: str, raw_unit: str, target_unit: str) -> Optional[float]:
+    val = parse_numeric(raw_num)
+    if val is None:
+        return None
+    u = (raw_unit or "").strip()
+    if target_unit == "m²":
+        if u == "公顷":
+            val *= 10000.0
+        elif u in {"万平方米", "万m²", "万㎡"}:
+            val *= 10000.0
+    elif target_unit == "万元":
+        if u == "亿元":
+            val *= 10000.0
+    return val
+
+
+def _extract_quote(text: str, start: int, end: int, radius: int = 45) -> str:
+    lo = max(0, start - radius)
+    hi = min(len(text), end + radius)
+    snippet = text[lo:hi].replace("\n", " ").strip()
+    return re.sub(r"\s+", " ", snippet)
+
+
+def extract_slots_deterministic(
+    parsed_pages: List[Dict[str, str]],
+    existing_slots: Optional[List[Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
+    """Deterministically extract engineering slot candidates with page + verbatim quote."""
+    found: Dict[str, Dict[str, Any]] = {}
+    for page_obj in parsed_pages:
+        page_label = str(page_obj.get("page") or "P1")
+        text = str(page_obj.get("text") or "")
+        if not text:
+            continue
+        for slot_key, pattern, target_unit in _EXTRACTION_RULES:
+            if slot_key in found:
+                continue
+            m = pattern.search(text)
+            if not m:
+                continue
+            raw_num = m.group(1) or (m.group(2) if m.lastindex and m.lastindex >= 2 else "")
+            raw_unit = m.group(2) if (m.group(1) and m.lastindex and m.lastindex >= 2) else target_unit
+            if slot_key == "class_count":
+                raw_unit = target_unit
+            num_val = _normalize_matched_value(raw_num, raw_unit, target_unit)
+            if num_val is None:
+                continue
+            # Sanity bounds to avoid obvious false positives
+            if slot_key == "class_count" and not (3 <= num_val <= 200):
+                continue
+            if slot_key == "students_per_class" and not (20 <= num_val <= 60):
+                continue
+            if slot_key == "building_height" and not (3 <= num_val <= 150):
+                continue
+            meta = SLOT_META_MAP.get(slot_key, {"label": slot_key, "unit": target_unit})
+            found[slot_key] = {
+                "slot_key": slot_key,
+                "slot_label": meta["label"],
+                "value": format_slot_value(num_val),
+                "unit": meta["unit"] or target_unit,
+                "page": page_label,
+                "quote": _extract_quote(text, m.start(), m.end()),
+                "extractor": "deterministic",
+            }
+    return list(found.values())
+
+
+EXTRACTION_KEY_ALIASES: Dict[str, str] = {
+    "soil_bearing_capacity": "geotech_bearing",
+    "construction_period": "duration_months",
+    "construction_period_months": "duration_months",
+    "construction_cost": "eng_cost",
+    "air_defense_area": "civil_defense_area",
+    "total_inv": "total_investment",
+    "reserve_cost": "contingency_cost",
+}
+
+
+def merge_extractions(
+    ai_candidates: Optional[List[Dict[str, Any]]],
+    regex_candidates: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Combine AI extraction candidates with deterministic regex fallback (dedup by canonical slot_key)."""
+    merged: Dict[str, Dict[str, Any]] = {}
+    for item in regex_candidates or []:
+        raw_sk = str(item.get("slot_key") or "").strip()
+        sk = EXTRACTION_KEY_ALIASES.get(raw_sk, raw_sk)
+        if sk and item.get("value") is not None:
+            c = dict(item)
+            c["slot_key"] = sk
+            merged[sk] = c
+    for item in ai_candidates or []:
+        if not isinstance(item, dict):
+            continue
+        raw_sk = str(item.get("slot_key") or "").strip()
+        sk = EXTRACTION_KEY_ALIASES.get(raw_sk, raw_sk)
+        val = item.get("value", item.get("new_val"))
+        if not sk or val is None or str(val).strip() == "":
+            continue
+        meta = SLOT_META_MAP.get(sk, {"label": item.get("slot_label") or sk, "unit": item.get("unit") or ""})
+        merged[sk] = {
+            "slot_key": sk,
+            "slot_label": str(item.get("slot_label") or meta["label"]),
+            "value": format_slot_value(val),
+            "unit": str(item.get("unit") or meta["unit"]),
+            "page": str(item.get("page") or "P1"),
+            "quote": str(item.get("quote") or ""),
+            "extractor": "ai",
+        }
+    return list(merged.values())
+
+
+def build_intake_diffs(
+    file_rec: Dict[str, Any],
+    candidates: List[Dict[str, Any]],
+    existing_slots: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Compare extracted candidates against current project_slots to produce file_intake_diffs."""
+    slots_map = {s["slot_key"]: s for s in existing_slots}
+    diffs: List[Dict[str, Any]] = []
+    for cand in candidates:
+        sk = cand["slot_key"]
+        new_val = format_slot_value(cand.get("value"))
+        if new_val is None:
+            continue
+        cur = slots_map.get(sk)
+        old_val = cur["value"] if cur else None
+        old_file = ""
+        if cur and cur.get("source_file"):
+            old_file = f"{cur['source_file']} {cur.get('source_page', '')}".strip()
+
+        old_num = parse_numeric(old_val)
+        new_num = parse_numeric(new_val)
+        if old_val is None or (cur and cur.get("status") == "missing"):
+            diff_kind = "FILL_BLANK"
+            decision = "pending"
+        elif old_num is not None and new_num is not None and abs(old_num - new_num) < 1e-4:
+            diff_kind = "UNCHANGED"
+            decision = "keep"
+        elif str(old_val).strip() == str(new_val).strip():
+            diff_kind = "UNCHANGED"
+            decision = "keep"
+        else:
+            diff_kind = "CONFLICT"
+            decision = "pending"
+
+        diffs.append(
+            {
+                "id": make_id("diff"),
+                "file_id": file_rec["id"],
+                "slot_key": sk,
+                "slot_label": cand.get("slot_label") or (cur["label"] if cur else sk),
+                "old_val": None if old_val is None else str(old_val),
+                "old_file": old_file,
+                "new_val": str(new_val),
+                "unit": cand.get("unit") or (cur["unit"] if cur else ""),
+                "page": str(cand.get("page") or "P1"),
+                "quote": str(cand.get("quote") or ""),
+                "diff_kind": diff_kind,
+                "decision": decision,
+            }
+        )
+    return diffs
+
+
+# ==================== REAL OOXML WORD COMMENT EXTRACTOR ====================
+
+_W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+_W = f"{{{_W_NS}}}"
+_CHAPTER_HEADING_RE = re.compile(r"第\s*([0-9０-９一二三四五六七八九十]+)\s*章[^\n]{0,40}")
+_SECTION_HEADING_RE = re.compile(r"^(\d+\.\d+(?:\.\d+)*)\s+[^\n]{1,60}")
+
+
+def _elem_text(elem: ET.Element) -> str:
+    parts: List[str] = []
+    for node in elem.iter():
+        if node.tag == f"{_W}t" and node.text:
+            parts.append(node.text)
+        elif node.tag in {f"{_W}br", f"{_W}cr"}:
+            parts.append("\n")
+        elif node.tag == f"{_W}tab":
+            parts.append(" ")
+    return "".join(parts)
+
+
+def _para_style_val(p_elem: ET.Element) -> str:
+    ppr = p_elem.find(f"{_W}pPr")
+    if ppr is None:
+        return ""
+    ps = ppr.find(f"{_W}pStyle")
+    if ps is None:
+        return ""
+    return str(ps.attrib.get(f"{_W}val") or ps.attrib.get("val") or "")
+
+
+def extract_docx_comments(file_bytes: bytes) -> List[Dict[str, Any]]:
+    """Parse real OOXML word/comments.xml + word/document.xml via stdlib zipfile & ElementTree.
+
+    Returns:
+        List of dicts: [{comment_id, author, date, comment_text, anchor_text, chapter_hint, section_hint}]
+    """
+    if not file_bytes:
+        return []
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(file_bytes))
+    except zipfile.BadZipFile:
+        return []
+
+    with zf:
+        names = set(zf.namelist())
+        if "word/comments.xml" not in names:
+            return []
+        try:
+            comments_root = ET.fromstring(zf.read("word/comments.xml"))
+        except ET.ParseError:
+            return []
+
+        comments_meta: List[Dict[str, Any]] = []
+        for c_elem in comments_root.findall(f".//{_W}comment"):
+            cid = str(c_elem.attrib.get(f"{_W}id") or c_elem.attrib.get("id") or "").strip()
+            if not cid:
+                continue
+            author = str(c_elem.attrib.get(f"{_W}author") or c_elem.attrib.get("author") or "评审专家").strip()
+            date_str = str(c_elem.attrib.get(f"{_W}date") or c_elem.attrib.get("date") or "").strip()
+            para_lines = []
+            for cp in c_elem.findall(f"{_W}p"):
+                t = _elem_text(cp).strip()
+                if t:
+                    para_lines.append(t)
+            comment_text = "\n".join(para_lines).strip() or _elem_text(c_elem).strip()
+            if not comment_text:
+                continue
+            comments_meta.append(
+                {
+                    "comment_id": cid,
+                    "author": author,
+                    "date": date_str,
+                    "comment_text": comment_text,
+                }
+            )
+
+        if not comments_meta:
+            return []
+
+        # Walk word/document.xml to map commentRangeStart..commentRangeEnd & commentReference -> anchor_text + headings
+        range_chunks: Dict[str, List[str]] = {}
+        para_fallback: Dict[str, str] = {}
+        chapter_hints: Dict[str, str] = {}
+        section_hints: Dict[str, str] = {}
+
+        if "word/document.xml" in names:
+            try:
+                doc_root = ET.fromstring(zf.read("word/document.xml"))
+                body = doc_root.find(f"{_W}body")
+                if body is not None:
+                    active_ids: Set[str] = set()
+                    current_chapter = ""
+                    current_section = ""
+
+                    for p_elem in body.iter(f"{_W}p"):
+                        p_text = re.sub(r"\s+", " ", _elem_text(p_elem)).strip()
+                        p_style = _para_style_val(p_elem).lower()
+
+                        # Track latest chapter & section headings (ignore TOC/cover lines if possible)
+                        if p_text:
+                            if p_style in {"heading1", "heading 1", "1", "标题 1"} or _CHAPTER_HEADING_RE.match(p_text):
+                                m_ch = _CHAPTER_HEADING_RE.search(p_text)
+                                if m_ch:
+                                    current_chapter = p_text[:80]
+                                    current_section = ""
+                            elif p_style in {"heading2", "heading 2", "heading3", "heading 3", "2", "3", "标题 2", "标题 3"} or _SECTION_HEADING_RE.match(p_text):
+                                current_section = p_text[:100]
+
+                        for node in p_elem.iter():
+                            tag = node.tag
+                            if tag == f"{_W}commentRangeStart":
+                                cid = str(node.attrib.get(f"{_W}id") or node.attrib.get("id") or "").strip()
+                                if cid:
+                                    active_ids.add(cid)
+                                    range_chunks.setdefault(cid, [])
+                                    if p_text and cid not in para_fallback:
+                                        para_fallback[cid] = p_text[:300]
+                                    if current_chapter and cid not in chapter_hints:
+                                        chapter_hints[cid] = current_chapter
+                                    if current_section and cid not in section_hints:
+                                        section_hints[cid] = current_section
+                            elif tag == f"{_W}commentRangeEnd":
+                                cid = str(node.attrib.get(f"{_W}id") or node.attrib.get("id") or "").strip()
+                                if cid:
+                                    active_ids.discard(cid)
+                                    if p_text and cid not in para_fallback:
+                                        para_fallback[cid] = p_text[:300]
+                                    if current_chapter and cid not in chapter_hints:
+                                        chapter_hints[cid] = current_chapter
+                                    if current_section and cid not in section_hints:
+                                        section_hints[cid] = current_section
+                            elif tag == f"{_W}commentReference":
+                                cid = str(node.attrib.get(f"{_W}id") or node.attrib.get("id") or "").strip()
+                                if cid:
+                                    if p_text and cid not in para_fallback:
+                                        para_fallback[cid] = p_text[:300]
+                                    if current_chapter and cid not in chapter_hints:
+                                        chapter_hints[cid] = current_chapter
+                                    if current_section and cid not in section_hints:
+                                        section_hints[cid] = current_section
+                            elif tag == f"{_W}t" and node.text and active_ids:
+                                for aid in active_ids:
+                                    range_chunks.setdefault(aid, []).append(node.text)
+            except ET.ParseError:
+                pass
+
+        results: List[Dict[str, Any]] = []
+        for meta in comments_meta:
+            cid = meta["comment_id"]
+            rtxt = re.sub(r"\s+", " ", "".join(range_chunks.get(cid, []))).strip()
+            anchor = (rtxt or para_fallback.get(cid, ""))[:300]
+            results.append(
+                {
+                    "comment_id": cid,
+                    "author": meta["author"],
+                    "date": meta["date"],
+                    "comment_text": meta["comment_text"],
+                    "anchor_text": anchor,
+                    "chapter_hint": chapter_hints.get(cid, ""),
+                    "section_hint": section_hints.get(cid, ""),
+                }
+            )
+        return results

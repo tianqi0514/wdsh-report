@@ -1,0 +1,47 @@
+{
+  "name": "workdsh-plugin-1212zz-writing",
+  "version": "0.6.0",
+  "private": true,
+  "type": "module",
+  "description": "政府投资类可研报告 Writing Harness 人机共编工作台（方案 C 混合直连）",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./client": {
+      "types": "./dist/client.d.ts",
+      "default": "./dist/client.browser.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "cordis.patch.yml"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "workdsh-plugin-workbenches"
+      ]
+    }
+  },
+  "workdsh": {
+    "workbench": {
+      "id": "workdsh.1212zz-writing",
+      "title": "1212zz-可研智写工作台",
+      "description": "政府投资类可研报告 Writing Harness 人机共编工作台（方案 C 混合直连）",
+      "protocolVersion": "1.0",
+      "layout": "full-page",
+      "hostCompatibility": {
+        "sdk": "^1.0.0",
+        "harness": "0.2.1-rc.5"
+      },
+      "capabilities": []
+    }
+  }
+}

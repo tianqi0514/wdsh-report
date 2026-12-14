@@ -1,0 +1,285 @@
+pack_id: hospital
+version: "0.3.0"
+updated_at: "2026-12-13"
+
+precedence_order:
+  - gb55_full_mandatory
+  - national_law_policy
+  - hospital_specialty_standard
+  - national_standard
+  - local_guideline
+  - superseded
+
+mandatory_clauses:
+  - id: MC-HOSP-01
+    ref_id: GB51039
+    code: GB 51039-2014
+    clause_no: "4.1.1"
+    title: 综合医院总平面功能分区与急救流线
+    chapter_scope: [ch03, ch04, ch05]
+    modality: mandatory
+    pdf_pages: p.8
+    check_slots: [site_area, bed_count, outpatient_daily]
+    exact_text: 综合医院总平面布置应功能分区明确、联系便捷、洁污分明、医患分流；急诊部应独立设置便捷出入口，感染性疾病科应布置在院区全年最小频率风向的上风侧并保持安全卫生间距。
+    requirement_summary: 总图与工艺设计须明确医患分流、洁污分流、急诊独立通道与发热门诊独立下风向分区。
+
+  - id: MC-HOSP-02
+    ref_id: GB51039
+    code: GB 51039-2014
+    clause_no: "5.1.1"
+    title: 医疗用房洁污分区与院感隔离控制
+    chapter_scope: [ch05]
+    modality: mandatory
+    pdf_pages: p.14
+    check_slots: [above_ground_area, building_floors]
+    exact_text: 医疗工艺设计应严格划分清洁区、潜在污染区与污染区，污染物品运输通道不得与洁净物品及患者通行流线交叉，确保医院感染防控达标。
+    requirement_summary: 门急诊、医技、住院与消毒供应中心流线须实现三区两通道洁污物理隔离。
+
+  - id: MC-HOSP-03
+    ref_id: JB-110-2021
+    code: 建标 110-2021
+    clause_no: "第三章"
+    title: 综合医院床均建筑面积指标与七项基本用房构成
+    chapter_scope: [ch01, ch03, ch05]
+    modality: mandatory
+    pdf_pages: p.6
+    check_slots: [bed_count, total_area, area_per_bed]
+    exact_text: 综合医院七项基本用房（急诊部、门诊部、医技科室、住院部、保障系统、行政管理、院内生活）床均建筑面积标准按床位规模分档控制，500–800床及以上三级综合医院床均基本建筑面积指标为 110–116 m²/床（不含单列科研教学、地下停车及人防单列增量）。
+    requirement_summary: 确定性校核床均面积与七项基本用房面积占比，禁止引用已废止的建标 110-2008。
+
+  - id: MC-HOSP-04
+    ref_id: GB50333
+    code: GB 50333-2013
+    clause_no: "4.0.1"
+    title: 医院洁净手术部洁净等级与独立净化空调
+    chapter_scope: [ch05]
+    modality: mandatory
+    pdf_pages: p.10
+    check_slots: [bed_count, above_ground_area]
+    exact_text: 洁净手术部应自成一区，按 I–IV 级洁净度划分手术室与辅助用房，设置独立净化空调系统并维持有序正压梯度，严禁与普通区域共用排风系统。
+    requirement_summary: 校核洁净手术室数量配比、洁净走廊与污物走廊双通道及独立净化空调配置。
+
+  - id: MC-HOSP-05
+    ref_id: GB50751
+    code: GB 50751-2012
+    clause_no: "3.0.1"
+    title: 医用气体生命支持系统双源冗余配置
+    chapter_scope: [ch05]
+    modality: mandatory
+    pdf_pages: p.7
+    check_slots: [bed_count, medical_equip_cost]
+    exact_text: 医用中心供氧、医用真空吸引、医用压缩空气等生命支持气体系统应设置主供气源、备用气源及应急备用气源，并配置声光报警与区域阀门监测，确保24小时不间断供气。
+    requirement_summary: 校核手术部、ICU、急诊抢救与病房终端医用气体气源冗余及管网安全。
+
+  - id: MC-HOSP-06
+    ref_id: GB55002
+    code: GB 55002-2021
+    clause_no: "2.1.1"
+    title: 医疗建筑重点设防类（乙类）抗震要求
+    chapter_scope: [ch04, ch05]
+    modality: mandatory
+    pdf_pages: p.3
+    check_slots: [seismic_intensity, seismic_category, geotech_bearing]
+    exact_text: 二级、三级医院的门诊楼、急诊楼、医技楼和住院楼等承担医疗救治核心功能的建筑抗震设防类别不应低于重点设防类（乙类），须加强抗震措施。
+    requirement_summary: 核验医疗主楼乙类设防等级、设防烈度及基于正式地勘报告的场地参数。
+
+  - id: MC-HOSP-07
+    ref_id: GB55003
+    code: GB 55003-2021
+    clause_no: "2.1.1"
+    title: 建筑与市政地基基础通用规范（正式地勘前置）
+    chapter_scope: [ch04, ch05]
+    modality: mandatory
+    pdf_pages: p.3
+    check_slots: [geotech_bearing]
+    exact_text: 地基基础工程设计前必须进行岩土工程勘察，未取得正式工程地质勘察报告前不得编造地基承载力特征值与桩基/天然地基结论。
+    requirement_summary: 缺失正式地勘报告时必须诚实留白并写入《客户提资单》。
+
+  - id: MC-HOSP-08
+    ref_id: GB55020
+    code: GB 55020-2021
+    clause_no: "3.1.1"
+    title: 建筑给水排水与节水通用规范（医疗供水与防污染）
+    chapter_scope: [ch05, ch08]
+    modality: mandatory
+    pdf_pages: p.4
+    check_slots: [total_area]
+    exact_text: 医疗建筑生活给水、纯水、热水系统必须防止回流污染，配置节水器具与独立医疗污水收集预处理管网；本规范全面替代废止的 GBJ50015-2003 / GB 50015-2003 强制性条文。
+    requirement_summary: 校核医疗给水防污染、热水循环消毒与一级节水器具配置。
+
+  - id: MC-HOSP-09
+    ref_id: GB55037
+    code: GB 55037-2022
+    clause_no: "2.1.1"
+    title: 建筑防火通用规范（高层医疗建筑避难间与一级耐火）
+    chapter_scope: [ch05, ch06]
+    modality: mandatory
+    pdf_pages: p.5
+    check_slots: [building_floors, building_height, above_ground_area]
+    exact_text: 高层病房楼耐火等级不应低于一级，二层及以上病房楼层和洁净手术部应设置避难间，配置自动喷水灭火、火灾自动报警及消防电梯；效力高于旧版 GB 50016-2014 对应强制条文。
+    requirement_summary: 核验耐火等级、病房楼避难间净面积、防烟楼梯间及消防救援场地。
+
+  - id: MC-HOSP-10
+    ref_id: GB55024
+    code: GB 55024-2022
+    clause_no: "3.1.1"
+    title: 医院一级负荷双电源与特别重要负荷应急电源
+    chapter_scope: [ch05]
+    modality: mandatory
+    pdf_pages: p.4
+    check_slots: [bed_count, total_area]
+    exact_text: 三级综合医院的急诊抢救室、洁净手术部、ICU、血库、消防控制室及生命支持设备属于一级负荷中特别重要负荷，必须由双重独立电源供电并配置自备应急柴油发电机及在线式 UPS（切换时间满足医疗场所规范）。
+    requirement_summary: 核查双回路10kV市电引入、应急柴油发电机容量、IT隔离电源与UPS保障方案。
+
+  - id: MC-HOSP-11
+    ref_id: GB55019
+    code: GB 55019-2021
+    clause_no: "2.1.1"
+    title: 医疗建筑无障碍通行与病床电梯配置
+    chapter_scope: [ch05]
+    modality: mandatory
+    pdf_pages: p.4
+    check_slots: [building_floors, parking_spaces]
+    exact_text: 综合医院主出入口、门急诊大厅、医技检查与住院病区须设置连续无障碍流线、无障碍卫生间、无障碍停车位及满足担架/病床通行尺度的无障碍电梯。
+    requirement_summary: 校核无障碍坡道、无障碍车位与医用病床电梯配置。
+
+  - id: MC-HOSP-12
+    ref_id: GB55030
+    code: GB 55030-2022
+    clause_no: "2.0.1"
+    title: 医疗建筑地下工程与屋面一级防水年限
+    chapter_scope: [ch05]
+    modality: mandatory
+    pdf_pages: p.3
+    check_slots: [underground_area]
+    exact_text: 医院地下车库、放射治疗/核医学地下机房及设备层防水设计工作年限不应低于结构设计工作年限，按一级防水不少于3道设防，屋面防水设计工作年限不应低于20年。
+    requirement_summary: 核验地下医疗机房与车库一级防水做法及对应建安费计列。
+
+  - id: MC-HOSP-13
+    ref_id: GWY-744
+    code: 国务院令第744号
+    clause_no: "第16条"
+    title: 高烈度设防地区新建医院强制减隔震要求
+    chapter_scope: [ch05, ch07, ch09]
+    modality: mandatory
+    pdf_pages: 第16条
+    check_slots: [seismic_intensity, eng_cost]
+    exact_text: 位于高烈度设防地区（8度及以上）、地震重点监视防御区的新建学校、幼儿园、医院等“两区八大类”建筑，应当按照国家有关规定采用隔震减震等技术，保证发生设防地震时医疗救治功能基本不中断。
+    requirement_summary: 核验隔震橡胶支座或消能减震阻尼器专项方案及相应增量造价。
+
+  - id: MC-HOSP-14
+    ref_id: GB18466
+    code: GB 18466-2005
+    clause_no: "4.1.1"
+    title: 医疗机构水污染物达标排放与预消毒处理
+    chapter_scope: [ch05, ch08]
+    modality: mandatory
+    pdf_pages: p.4
+    check_slots: [bed_count]
+    exact_text: 综合医院传染病/发热门诊污水必须单独收集经预消毒处理后再排入医院综合污水处理站，出水水质（粪大肠菌群、余氯、COD、SS等）须稳定达到 GB 18466-2005 预处理或排放标准。
+    requirement_summary: 核查传染病污水预消毒池、综合污水处理站日处理规模及环评达标措施。
+
+  - id: MC-HOSP-15
+    ref_id: "304-2023"
+    code: 发改投资规〔2023〕304号
+    clause_no: "总纲"
+    title: 政府投资项目可行性研究报告编写通用大纲十章覆盖
+    chapter_scope: [ch01, ch02, ch06, ch07, ch09, ch10]
+    modality: mandatory
+    pdf_pages: 全篇基准
+    check_slots: [bed_count, total_area, total_investment]
+    exact_text: 政府投资医院项目可研须完整覆盖概述、背景必要性、需求与产出、选址与要素保障、建设方案、运营方案、投融资与财务、影响效果、风险管控与研究结论共十章。
+    requirement_summary: 全篇1–10章结构与核心经济评价要素完整覆盖304号大纲。
+
+  - id: MC-HOSP-16
+    ref_id: GWY-712
+    code: 国务院令第712号
+    clause_no: "第23条"
+    title: 政府投资项目审批与投资概算控制红线
+    chapter_scope: [ch01, ch07, ch10]
+    modality: mandatory
+    pdf_pages: 第23条
+    check_slots: [total_investment, medical_equip_cost]
+    exact_text: 政府投资项目初步设计概算原则上不得超过经批准的可研投资估算；医疗设备购置费须单列核算并严格落实资金来源平衡。
+    requirement_summary: 核查估算完整性、医疗设备单列及财务现金流量/资金筹措平衡。
+
+superseded_standards:
+  - old_code: 建标 110-2008
+    aliases: ["建标110-2008", "JB110-2008", "JB 110-2008"]
+    old_title: 综合医院建设标准（2008年版）
+    new_code: 建标 110-2021
+    new_title: 综合医院建设标准（2021年版）
+    reason: 建标 110-2008 已于 2021 年废止并由现行建标 110-2021 全面替代（床均面积标准已上调至 110–116 m²/床）。
+    severity: blocker
+
+  - old_code: GB 50016-2014
+    aliases: ["GB50016-2014", "GB 50016-2006", "GB50016-2006"]
+    old_title: 建筑设计防火规范（2014版）
+    new_code: GB 55037-2022
+    new_title: 建筑防火通用规范
+    reason: GB 55037-2022 已废止 GB 50016-2014 全部强制性条文，高层医疗建筑防火强条须优先执行 GB 55037-2022。
+    severity: blocker
+
+  - old_code: GBJ50015-2003
+    aliases: ["GBJ 50015-2003", "GB 50015-2003", "GB50015-2003", "GB 50015-2009"]
+    old_title: 建筑给水排水设计规范（2003/2009版）
+    new_code: GB 55020-2021
+    new_title: 建筑给水排水与节水通用规范
+    reason: 旧版给排水规范已废止，强制性内容全面升级为全文强制通用规范 GB 55020-2021（配套 GB 50015-2019）。
+    severity: blocker
+
+  - old_code: GB 50015-2003
+    aliases: ["GB50015-2003"]
+    old_title: 建筑给水排水设计规范（2003版）
+    new_code: GB 55020-2021
+    new_title: 建筑给水排水与节水通用规范
+    reason: 旧版规范已废止，须替换为 GB 55020-2021。
+    severity: blocker
+
+  - old_code: GB 50333-2002
+    aliases: ["GB50333-2002"]
+    old_title: 医院洁净手术部建筑技术规范（2002版）
+    new_code: GB 50333-2013
+    new_title: 医院洁净手术部建筑技术规范（2013版）
+    reason: GB 50333-2002 已被现行 GB 50333-2013 替代。
+    severity: blocker
+
+  - old_code: JGJ 49-88
+    aliases: ["JGJ49-88", "JGJ 49-1988"]
+    old_title: 综合医院建筑设计规范（1988版）
+    new_code: GB 51039-2014
+    new_title: 综合医院建筑设计规范
+    reason: JGJ 49-88 已被现行国标 GB 51039-2014 全面替代。
+    severity: blocker
+
+  - old_code: GB 50034-2013
+    aliases: ["GB50034-2013"]
+    old_title: 建筑照明设计标准（2013版）
+    new_code: GB 50034-2024
+    new_title: 建筑照明设计标准（2024版）
+    reason: GB 50034-2024 已实施并代替 GB 50034-2013。
+    severity: major
+
+  - old_code: GB 50500-2013
+    aliases: ["GB50500-2013"]
+    old_title: 建设工程工程量清单计价规范（2013版）
+    new_code: GB/T 50500-2024
+    new_title: 建设工程工程量清单计价标准
+    reason: GB/T 50500-2024 已实施并代替 GB 50500-2013。
+    severity: major
+
+  - old_code: 计价格〔2002〕10号
+    aliases: ["计价格[2002]10号", "计价格〔1999〕1283号", "发改价格〔2007〕670号"]
+    old_title: 原勘察设计/前期咨询/监理政府指导价文件
+    new_code: 发改价格〔2015〕299号
+    new_title: 关于进一步放开建设项目专业服务价格的通知
+    reason: 建设项目专业服务收费已放开实行市场调节价，不得作为强制计费依据。
+    severity: major
+
+  - old_code: 发改投资规〔2022〕632号
+    aliases: ["发改投资规[2022]632号"]
+    old_title: 国家发展改革委投资咨询评估管理办法（2022版）
+    new_code: 发改投资规〔2025〕1362号
+    new_title: 国家发展改革委关于修订印发委托投资咨询评估管理办法的通知
+    reason: 已由发改投资规〔2025〕1362号替代。
+    severity: major

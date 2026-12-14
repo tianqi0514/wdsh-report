@@ -1,0 +1,841 @@
+pack_id: hospital
+display_name: 综合医院及医疗卫生建筑可行性研究报告
+version: "0.3.0"
+outline_standard: 发改投资规〔2023〕304号
+vitals_primary_slot: bed_count
+vitals_primary_unit: 床
+context_token_budget: 28000
+
+files:
+  mandatory_official: mandatory_official.yaml
+  forbidden_terms: industry_forbidden_terms.yaml
+  review_rubric: review_rubric.yaml
+  standards_kb: standards_kb.json
+
+default_folder_categories:
+  - 01_立项与规划条件
+  - 02_卫健委批复与评审纪要
+  - 03_地勘、院感与专项评估
+  - 04_参考历史报告（禁串数）
+
+default_slots:
+  - slot_key: bed_count
+    group_name: 医疗规模
+    label: 编制床位数
+    unit: 床
+    formula: ""
+  - slot_key: outpatient_daily
+    group_name: 医疗规模
+    label: 日门急诊人次
+    unit: 人次/日
+    formula: ""
+  - slot_key: site_area
+    group_name: 用地与建筑
+    label: 总用地面积
+    unit: m²
+    formula: ""
+  - slot_key: above_ground_area
+    group_name: 用地与建筑
+    label: 地上建筑面积
+    unit: m²
+    formula: ""
+  - slot_key: underground_area
+    group_name: 用地与建筑
+    label: 地下建筑面积
+    unit: m²
+    formula: ""
+  - slot_key: total_area
+    group_name: 用地与建筑
+    label: 总建筑面积
+    unit: m²
+    formula: "above_ground_area + underground_area"
+    derived: true
+  - slot_key: far
+    group_name: 用地与建筑
+    label: 容积率
+    unit: ""
+    formula: "above_ground_area / site_area"
+    derived: true
+  - slot_key: area_per_bed
+    group_name: 用地与建筑
+    label: 床均建筑面积
+    unit: m²/床
+    formula: "total_area / bed_count"
+    derived: true
+  - slot_key: building_floors
+    group_name: 用地与建筑
+    label: 医疗主楼地上层数
+    unit: 层
+    formula: ""
+  - slot_key: building_height
+    group_name: 用地与建筑
+    label: 建筑控制高度
+    unit: m
+    formula: ""
+  - slot_key: civil_defense_area
+    group_name: 用地与建筑
+    label: 配建人防面积
+    unit: m²
+    formula: "above_ground_area × 9%"
+    derived: true
+  - slot_key: parking_spaces
+    group_name: 用地与建筑
+    label: 机动车停车位
+    unit: 个
+    formula: ""
+  - slot_key: seismic_intensity
+    group_name: 地勘与安全
+    label: 抗震设防烈度
+    unit: 度
+    formula: ""
+  - slot_key: seismic_category
+    group_name: 地勘与安全
+    label: 抗震设防类别
+    unit: ""
+    formula: ""
+  - slot_key: green_star
+    group_name: 地勘与安全
+    label: 绿色建筑星级
+    unit: ""
+    formula: ""
+  - slot_key: geotech_bearing
+    group_name: 地勘与安全
+    label: 地基承载力特征值
+    unit: kPa
+    formula: ""
+  - slot_key: duration_months
+    group_name: 地勘与安全
+    label: 建设工期
+    unit: 个月
+    formula: ""
+  - slot_key: eng_cost
+    group_name: 投资与财务
+    label: 建筑安装工程费
+    unit: 万元
+    formula: ""
+  - slot_key: medical_equip_cost
+    group_name: 投资与财务
+    label: 医疗设备购置费
+    unit: 万元
+    formula: ""
+  - slot_key: other_cost
+    group_name: 投资与财务
+    label: 工程建设其他费
+    unit: 万元
+    formula: ""
+  - slot_key: contingency_cost
+    group_name: 投资与财务
+    label: 基本预备费(5%)
+    unit: 万元
+    formula: "(eng_cost + medical_equip_cost + other_cost) × 5%"
+    derived: true
+  - slot_key: total_investment
+    group_name: 投资与财务
+    label: 估算总投资
+    unit: 万元
+    formula: "eng_cost + medical_equip_cost + other_cost + contingency_cost"
+    derived: true
+  - slot_key: annual_medical_revenue
+    group_name: 投资与财务
+    label: 运营期年医疗收入
+    unit: 万元/年
+    formula: ""
+  - slot_key: annual_operating_cost
+    group_name: 投资与财务
+    label: 运营期年经营成本
+    unit: 万元/年
+    formula: ""
+
+default_standards:
+  - ref_id: "304-2023"
+    code: 发改投资规〔2023〕304号
+    title: 政府投资项目可行性研究报告编写通用大纲（2023年版）
+    ref_type: policy
+    mandatory: true
+  - ref_id: GWY-712
+    code: 国务院令第712号
+    title: 政府投资条例
+    ref_type: policy
+    mandatory: true
+  - ref_id: GB51039
+    code: GB 51039-2014
+    title: 综合医院建筑设计规范
+    ref_type: standard
+    mandatory: true
+    mandatory_file: mandatory_official.yaml
+  - ref_id: JB-110-2021
+    code: 建标 110-2021
+    title: 综合医院建设标准
+    ref_type: standard
+    mandatory: true
+  - ref_id: GB50333
+    code: GB 50333-2013
+    title: 医院洁净手术部建筑技术规范
+    ref_type: standard
+    mandatory: true
+  - ref_id: GB50751
+    code: GB 50751-2012
+    title: 医用气体工程技术规范
+    ref_type: standard
+    mandatory: true
+  - ref_id: GB55002
+    code: GB 55002-2021
+    title: 建筑与市政工程抗震通用规范（全文强制）
+    ref_type: standard
+    mandatory: true
+  - ref_id: GB55003
+    code: GB 55003-2021
+    title: 建筑与市政地基基础通用规范（全文强制）
+    ref_type: standard
+    mandatory: true
+  - ref_id: GB55020
+    code: GB 55020-2021
+    title: 建筑给水排水与节水通用规范（全文强制）
+    ref_type: standard
+    mandatory: true
+  - ref_id: GB55037
+    code: GB 55037-2022
+    title: 建筑防火通用规范（全文强制）
+    ref_type: standard
+    mandatory: true
+  - ref_id: GB55024
+    code: GB 55024-2022
+    title: 建筑电气与智能化通用规范（全文强制）
+    ref_type: standard
+    mandatory: true
+  - ref_id: GB55019
+    code: GB 55019-2021
+    title: 建筑与市政工程无障碍通用规范（全文强制）
+    ref_type: standard
+    mandatory: true
+  - ref_id: GB55030
+    code: GB 55030-2022
+    title: 建筑与市政工程防水通用规范（全文强制）
+    ref_type: standard
+    mandatory: true
+  - ref_id: GB55015
+    code: GB 55015-2021
+    title: 建筑节能与可再生能源利用通用规范（全文强制）
+    ref_type: standard
+    mandatory: true
+  - ref_id: GWY-744
+    code: 国务院令第744号
+    title: 建设工程抗震管理条例
+    ref_type: policy
+    mandatory: true
+  - ref_id: GB18466
+    code: GB 18466-2005
+    title: 医疗机构水污染物排放标准
+    ref_type: standard
+    mandatory: true
+  - ref_id: CECA-GC-1
+    code: CECA/GC 1-2015
+    title: 建设项目投资估算编审规程
+    ref_type: standard
+    mandatory: true
+  - ref_id: FG-1325
+    code: 发改投资〔2006〕1325号
+    title: 建设项目经济评价方法与参数（第三版）
+    ref_type: policy
+    mandatory: true
+  - ref_id: CJ-504
+    code: 财建〔2016〕504号
+    title: 基本建设项目建设成本管理规定
+    ref_type: policy
+    mandatory: true
+  - ref_id: FG-2492
+    code: 发改投资〔2012〕2492号
+    title: 重大固定资产投资项目社会稳定风险评估暂行办法
+    ref_type: policy
+    mandatory: true
+
+waves:
+  - wave: 1
+    name: 基础方案层
+    stage_label: 第一阶段 · 基础方案
+    depends_on_waves: []
+    chapters:
+      - ch02
+      - ch03
+      - ch04
+      - ch05
+    post_wave_hook: sync_facts_and_recalc
+  - wave: 2
+    name: 测算与评估层
+    stage_label: 第二阶段 · 评估测算
+    depends_on_waves:
+      - 1
+    chapters:
+      - ch06
+      - ch07
+      - ch08
+      - ch09
+    post_wave_hook: sync_facts_and_recalc
+  - wave: 3
+    name: 总纲收口层
+    stage_label: 第三阶段 · 总纲收口
+    depends_on_waves:
+      - 1
+      - 2
+    chapters:
+      - ch01
+      - ch10
+    post_wave_hook: final_consistency_lint
+
+subsection_groups:
+  ch03:
+    - id: ch03_hosp_group_a
+      group: A
+      name: 区域医疗需求与床位规模论证
+      subsections:
+        - 3.1 区域医疗服务需求与床位缺口预测
+        - 3.2 医院功能定位、床位规模与门急诊量论证
+      target_chars: 2800
+      required_slots: [bed_count, outpatient_daily, site_area]
+      required_clauses:
+        - 建标 110-2021#第三章
+        - GB 51039-2014#4.1.1
+      schedule_tables: [T1]
+      guidance: 结合区域常住人口千人床位数、急危重症救治半径与日门急诊诊疗需求，定量论证编制床位数及重点临床专科设置方案。
+    - id: ch03_hosp_group_b
+      group: B
+      name: 七项医疗基本用房分配与建标对标
+      subsections:
+        - 3.3 七项医疗基本用房面积分配与建标110-2021对标
+        - 3.4 医疗专科产出指标与缺口清单
+      target_chars: 2800
+      required_slots: [above_ground_area, underground_area, total_area, area_per_bed, civil_defense_area, parking_spaces]
+      required_clauses:
+        - 建标 110-2021#第三章
+        - GB 51039-2014#4.1.1
+      schedule_tables: [T2]
+      guidance: 严格对齐表3-1七项医疗基本用房（急诊/门诊/医技/住院/保障/行政/院内生活）及地下车库人防面积分配表，核验床均建筑面积是否符合建标110-2021（110–116 m²/床），列出缺口清单。
+
+  ch05:
+    - id: ch05_hosp_group_a
+      group: A
+      name: 医疗工艺流线、总图建筑与减隔震专项
+      subsections:
+        - 5.1 总平面布局、洁污分流与医疗工艺流线设计
+        - 5.2 结构体系与高烈度区医疗建筑减隔震专项
+      target_chars: 3400
+      required_slots: [bed_count, outpatient_daily, site_area, above_ground_area, underground_area, total_area, building_floors, building_height, seismic_intensity, seismic_category, geotech_bearing]
+      required_clauses:
+        - GB 51039-2014#4.1.1
+        - GB 51039-2014#5.1.1
+        - GB 55002-2021#2.1.1
+        - GB 55003-2021#2.1.1
+        - 国务院令第744号#16
+      schedule_tables: [T1, T2]
+      guidance: 详述“门急诊—医技—住院”三级医疗街组织、医患分流、洁污分流及发热门诊独立下风向布置；专项论述8度区乙类医疗建筑隔震支座/阻尼器减隔震措施与地勘前置条件。
+    - id: ch05_hosp_group_b
+      group: B
+      name: 洁净手术部、医用气体、污水处理与双电源供电
+      subsections:
+        - 5.3 洁净手术部、ICU与感染性疾病科专项净化
+        - 5.4 医用气体系统、给排水及医疗污水处理方案
+        - 5.5 暖通空调、一级负荷双电源及智慧医院弱电
+      target_chars: 3600
+      required_slots: [bed_count, total_area, medical_equip_cost]
+      required_clauses:
+        - GB 50333-2013#4.0.1
+        - GB 50751-2012#3.0.1
+        - GB 55020-2021#3.1.1
+        - GB 18466-2005#4.1.1
+        - GB 55037-2022#2.1.1
+        - GB 55024-2022#3.1.1
+      schedule_tables: []
+      guidance: 详述百级/千级/万级洁净手术部及负压病房气流组织、医用氧气/真空吸引/压缩空气双路冗余、医疗废水预消毒与GB 18466达标排放、手术室/ICU一级特别重要负荷双回路供电+柴油发电机+UPS与医院物流/HIS智能化系统。
+    - id: ch05_hosp_group_c
+      group: C
+      name: 绿色医院节能防水、人防无障碍与建设工期
+      subsections:
+        - 5.6 绿色医院节能、一级防水与医疗辐射防护
+        - 5.7 人防工程、无障碍设计及分阶段建设工期
+      target_chars: 2800
+      required_slots: [above_ground_area, underground_area, total_area, civil_defense_area, parking_spaces, green_star, duration_months]
+      required_clauses:
+        - GB 55015-2021#2.0.1
+        - GB 55030-2022#2.0.1
+        - GB 55019-2021#2.1.1
+        - GBZ 130-2020#4.1
+      schedule_tables: [T1]
+      guidance: 详述绿色医院（二星/三星级）围护与高效机房、地下核医学/放疗直线加速器混凝土屏蔽防护与一级防水、人防急救医院/掩蔽平战结合、病床电梯与无障碍流线及总工期进度安排。
+
+  ch07:
+    - id: ch07_hosp_group_a
+      group: A
+      name: 投资估算构成、医疗设备单列与二类费测算
+      subsections:
+        - 7.1 投资估算编制依据、建安工程费与医疗设备购置费单列
+        - 7.2 工程建设其他费与5%预备费测算
+      target_chars: 3000
+      required_slots: [bed_count, total_area, eng_cost, medical_equip_cost, other_cost, contingency_cost, total_investment]
+      required_clauses:
+        - 发改投资规〔2023〕304号#7
+        - CECA/GC 1-2015#3.1.1
+        - 财建〔2016〕504号#1
+        - 国卫规划发〔2018〕12号#1
+      schedule_tables: [T3]
+      guidance: 严格对齐表7-1建设投资估算总表，单列建筑工程费、医疗专项安装费（洁净/医气/防辐射/污水处理）、医疗设备购置费（区分甲乙类大型医用设备配置许可要求）、工程建设其他费及5%基本预备费。
+    - id: ch07_hosp_group_b
+      group: B
+      name: 资金筹措与全投资FIRR/FNPV财务现金流量分析
+      subsections:
+        - 7.3 资金筹措方案与分年投入计划
+        - 7.4 全投资财务现金流量、FIRR/FNPV与敏感性分析
+      target_chars: 2800
+      required_slots: [total_investment, annual_medical_revenue, annual_operating_cost, duration_months]
+      required_clauses:
+        - 发改投资〔2006〕1325号#7.1
+        - 国务院令第712号#23
+      schedule_tables: [T4, T5]
+      guidance: 严格对齐表7-2分年资金使用计划与筹措平衡表、表7-3全投资财务现金流量表，直接引用 calc.py 确定性测算的 FIRR（%）、FNPV（折现率5%）与静态投资回收期，开展收入/成本/投资 ±10% 敏感性分析。
+
+chapters:
+  - id: ch01
+    slug: ch01_overview
+    num: 1
+    title: 概述
+    wave: 3
+    stage_label: 第三阶段 · 总纲收口
+    skill: 1212zz-ch01-overview
+    context_token_budget: 28000
+    required_clauses:
+      - 发改投资规〔2023〕304号#总纲
+      - 国务院令第712号#9
+      - 建标 110-2021#第三章
+    required_slots:
+      - bed_count
+      - outpatient_daily
+      - site_area
+      - above_ground_area
+      - underground_area
+      - total_area
+      - far
+      - area_per_bed
+      - total_investment
+      - duration_months
+    default_blocks:
+      - title: 1.1 医院项目概况与核心技术经济指标
+        required_slot_keys: [bed_count, outpatient_daily, site_area, above_ground_area, underground_area, total_area, far, area_per_bed, total_investment]
+        ref_ids: ["304-2023", "GWY-712", "JB-110-2021"]
+    never_do:
+      - 禁止出现中小学/教学班/教室/操场/生均面积等跨行业串词
+      - 禁止汇总总投资与第7章及表7-1口径不一致
+
+  - id: ch02
+    slug: ch02_background
+    num: 2
+    title: 项目背景和建设必要性
+    wave: 1
+    stage_label: 第一阶段 · 基础方案
+    skill: 1212zz-ch02-background
+    context_token_budget: 28000
+    required_clauses:
+      - 发改投资规〔2023〕304号#总纲
+      - 国务院令第712号#9
+      - 国办发〔2021〕18号#1
+    required_slots:
+      - bed_count
+      - outpatient_daily
+    default_blocks:
+      - title: 2.1 区域医疗卫生规划背景与公立医院高质量发展必要性
+        required_slot_keys: [bed_count, outpatient_daily]
+        ref_ids: ["304-2023", "GWY-712", "GBF-2021-18"]
+    never_do:
+      - 禁止无来源编造区域医保结算或流行病学统计数据
+      - 禁止混入教育/住宅等非医疗行业表述
+
+  - id: ch03
+    slug: ch03_demand
+    num: 3
+    title: 需求分析与产出方案
+    wave: 1
+    stage_label: 第一阶段 · 基础方案
+    skill: 1212zz-ch03-demand
+    context_token_budget: 28000
+    required_clauses:
+      - 建标 110-2021#第三章
+      - GB 51039-2014#4.1.1
+    required_slots:
+      - bed_count
+      - outpatient_daily
+      - above_ground_area
+      - underground_area
+      - total_area
+      - area_per_bed
+      - civil_defense_area
+      - parking_spaces
+    subsection_groups:
+      - id: ch03_hosp_group_a
+        group: A
+        name: 区域医疗需求与床位规模论证
+        subsections:
+          - 3.1 区域医疗服务需求与床位缺口预测
+          - 3.2 医院功能定位、床位规模与门急诊量论证
+        target_chars: 2800
+        required_slots: [bed_count, outpatient_daily, site_area]
+        required_clauses: ["建标 110-2021#第三章", "GB 51039-2014#4.1.1"]
+        schedule_tables: [T1]
+      - id: ch03_hosp_group_b
+        group: B
+        name: 七项医疗基本用房分配与建标对标
+        subsections:
+          - 3.3 七项医疗基本用房面积分配与建标110-2021对标
+          - 3.4 医疗专科产出指标与缺口清单
+        target_chars: 2800
+        required_slots: [above_ground_area, underground_area, total_area, area_per_bed, civil_defense_area, parking_spaces]
+        required_clauses: ["建标 110-2021#第三章", "GB 51039-2014#4.1.1"]
+        schedule_tables: [T2]
+    default_blocks:
+      - title: 3.1 区域诊疗需求预测与七项医疗用房产出方案
+        required_slot_keys: [bed_count, outpatient_daily, total_area, area_per_bed]
+        ref_ids: ["JB-110-2021", "GB51039"]
+    never_do:
+      - 禁止引用已废止的建标 110-2008，必须对标现行建标 110-2021（床均 110–116 m²/床）
+      - 禁止大模型手算床均面积或人防9%面积，必须引用 calc.py 派生槽位
+
+  - id: ch04
+    slug: ch04_site
+    num: 4
+    title: 项目选址与要素保障
+    wave: 1
+    stage_label: 第一阶段 · 基础方案
+    skill: 1212zz-ch04-site
+    context_token_budget: 28000
+    required_clauses:
+      - GB 51039-2014#4.1.1
+      - GB 55003-2021#2.1.1
+      - GB 55002-2021#2.1.1
+    required_slots:
+      - site_area
+      - far
+      - building_floors
+      - building_height
+      - seismic_intensity
+      - geotech_bearing
+    default_blocks:
+      - title: 4.1 医院选址交通可达性、院感防护与工程地质条件
+        required_slot_keys: [site_area, far, building_height, geotech_bearing]
+        ref_ids: ["GB51039", "GB55003", "GB55002"]
+    never_do:
+      - 禁止缺失正式工程地质勘察报告时编造地基承载力特征值(kPa)或写“地质条件满足要求”
+      - 禁止遗漏急救车流线独立通道与感染楼下风向卫生间距核查
+
+  - id: ch05
+    slug: ch05_scheme
+    num: 5
+    title: 项目建设方案
+    wave: 1
+    stage_label: 第一阶段 · 基础方案
+    skill: 1212zz-ch05-scheme
+    context_token_budget: 28000
+    required_clauses:
+      - GB 51039-2014#4.1.1
+      - GB 51039-2014#5.1.1
+      - 建标 110-2021#第三章
+      - GB 50333-2013#4.0.1
+      - GB 50751-2012#3.0.1
+      - GB 55002-2021#2.1.1
+      - GB 55003-2021#2.1.1
+      - GB 55020-2021#3.1.1
+      - GB 55037-2022#2.1.1
+      - GB 55024-2022#3.1.1
+      - GB 55019-2021#2.1.1
+      - GB 55030-2022#2.0.1
+      - 国务院令第744号#16
+      - GB 18466-2005#4.1.1
+    required_slots:
+      - bed_count
+      - outpatient_daily
+      - site_area
+      - above_ground_area
+      - underground_area
+      - total_area
+      - building_floors
+      - building_height
+      - seismic_intensity
+      - seismic_category
+      - green_star
+      - geotech_bearing
+      - civil_defense_area
+      - parking_spaces
+      - duration_months
+    subsection_groups:
+      - id: ch05_hosp_group_a
+        group: A
+        name: 医疗工艺流线、总图建筑与减隔震专项
+        subsections:
+          - 5.1 总平面布局、洁污分流与医疗工艺流线设计
+          - 5.2 结构体系与高烈度区医疗建筑减隔震专项
+        target_chars: 3400
+        required_slots: [bed_count, outpatient_daily, site_area, above_ground_area, underground_area, total_area, building_floors, building_height, seismic_intensity, seismic_category, geotech_bearing]
+        required_clauses: ["GB 51039-2014#4.1.1", "GB 51039-2014#5.1.1", "GB 55002-2021#2.1.1", "GB 55003-2021#2.1.1", "国务院令第744号#16"]
+        schedule_tables: [T1, T2]
+      - id: ch05_hosp_group_b
+        group: B
+        name: 洁净手术部、医用气体、污水处理与双电源供电
+        subsections:
+          - 5.3 洁净手术部、ICU与感染性疾病科专项净化
+          - 5.4 医用气体系统、给排水及医疗污水处理方案
+          - 5.5 暖通空调、一级负荷双电源及智慧医院弱电
+        target_chars: 3600
+        required_slots: [bed_count, total_area, medical_equip_cost]
+        required_clauses: ["GB 50333-2013#4.0.1", "GB 50751-2012#3.0.1", "GB 55020-2021#3.1.1", "GB 18466-2005#4.1.1", "GB 55037-2022#2.1.1", "GB 55024-2022#3.1.1"]
+        schedule_tables: []
+      - id: ch05_hosp_group_c
+        group: C
+        name: 绿色医院节能防水、人防无障碍与建设工期
+        subsections:
+          - 5.6 绿色医院节能、一级防水与医疗辐射防护
+          - 5.7 人防工程、无障碍设计及分阶段建设工期
+        target_chars: 2800
+        required_slots: [above_ground_area, underground_area, total_area, civil_defense_area, parking_spaces, green_star, duration_months]
+        required_clauses: ["GB 55015-2021#2.0.1", "GB 55030-2022#2.0.1", "GB 55019-2021#2.1.1", "GBZ 130-2020#4.1"]
+        schedule_tables: [T1]
+    default_blocks:
+      - title: 5.1 医疗工艺流线、洁污分流与抗震减隔震方案
+        required_slot_keys: [bed_count, total_area, building_floors, building_height, seismic_intensity, seismic_category]
+        ref_ids: ["GB51039", "GB55002", "GWY-744"]
+      - title: 5.3 洁净手术部、医用气体与一级负荷双电源保障
+        required_slot_keys: [bed_count, total_area, medical_equip_cost]
+        ref_ids: ["GB50333", "GB50751", "GB55024", "GB55020", "GB55037", "GB18466"]
+    never_do:
+      - 禁止出现教室、教学班、生均面积、跑道、操场等学校行业脏词
+      - 禁止引用废止旧标 GB 50016-2014 强制条文、GBJ50015-2003、建标 110-2008
+      - 禁止将洁净手术部或发热门诊与普通门诊共用排风竖井或未明确洁污分流
+
+  - id: ch06
+    slug: ch06_operation
+    num: 6
+    title: 项目运营方案
+    wave: 2
+    stage_label: 第二阶段 · 评估测算
+    skill: 1212zz-ch06-operation
+    context_token_budget: 28000
+    required_clauses:
+      - 发改投资规〔2023〕304号#总纲
+      - GB 55037-2022#2.1.1
+      - 国家发展改革委令第16号#5
+      - WS/T 511-2016#1
+    required_slots:
+      - bed_count
+      - outpatient_daily
+      - parking_spaces
+      - duration_months
+    default_blocks:
+      - title: 6.1 医院运营管理架构、医护人员配置、院感应急与招标计划
+        required_slot_keys: [bed_count, outpatient_daily, parking_spaces, duration_months]
+        ref_ids: ["304-2023", "GB55037", "NDRC-16", "WST511"]
+    never_do:
+      - 禁止将医院卫生技术人员误写为教职工编制
+
+  - id: ch07
+    slug: ch07_finance
+    num: 7
+    title: 投融资与财务方案
+    wave: 2
+    stage_label: 第二阶段 · 评估测算
+    skill: 1212zz-ch07-finance
+    context_token_budget: 28000
+    required_clauses:
+      - 发改投资规〔2023〕304号#总纲
+      - CECA/GC 1-2015#3.1.1
+      - 财建〔2016〕504号#1
+      - 发改投资〔2006〕1325号#7.1
+      - 国务院令第712号#23
+    required_slots:
+      - eng_cost
+      - medical_equip_cost
+      - other_cost
+      - contingency_cost
+      - total_investment
+      - annual_medical_revenue
+      - annual_operating_cost
+      - duration_months
+    subsection_groups:
+      - id: ch07_hosp_group_a
+        group: A
+        name: 投资估算构成、医疗设备单列与二类费测算
+        subsections:
+          - 7.1 投资估算编制依据、建安工程费与医疗设备购置费单列
+          - 7.2 工程建设其他费与5%预备费测算
+        target_chars: 3000
+        required_slots: [bed_count, total_area, eng_cost, medical_equip_cost, other_cost, contingency_cost, total_investment]
+        required_clauses: ["发改投资规〔2023〕304号#总纲", "CECA/GC 1-2015#3.1.1", "财建〔2016〕504号#1", "国卫规划发〔2018〕12号#1"]
+        schedule_tables: [T3]
+      - id: ch07_hosp_group_b
+        group: B
+        name: 资金筹措与全投资FIRR/FNPV财务现金流量分析
+        subsections:
+          - 7.3 资金筹措方案与分年投入计划
+          - 7.4 全投资财务现金流量、FIRR/FNPV与敏感性分析
+        target_chars: 2800
+        required_slots: [total_investment, annual_medical_revenue, annual_operating_cost, duration_months]
+        required_clauses: ["发改投资〔2006〕1325号#7.1", "国务院令第712号#23"]
+        schedule_tables: [T4, T5]
+    default_blocks:
+      - title: 7.1 投资估算（含医疗设备单列）与全投资FIRR/FNPV财务分析
+        required_slot_keys: [eng_cost, medical_equip_cost, other_cost, contingency_cost, total_investment, annual_medical_revenue, annual_operating_cost]
+        ref_ids: ["CECA-GC-1", "CJ-504", "FG-1325", "GWY-712"]
+    never_do:
+      - 禁止手算预备费(5%)、总投资、FIRR 或 FNPV，必须直接引用 calc.py 与表7-1/7-2/7-3计算结果
+      - 禁止遗漏大型医用设备配置许可证前置审批说明
+
+  - id: ch08
+    slug: ch08_impact
+    num: 8
+    title: 影响效果分析
+    wave: 2
+    stage_label: 第二阶段 · 评估测算
+    skill: 1212zz-ch08-impact
+    context_token_budget: 28000
+    required_clauses:
+      - GB 18466-2005#4.1.1
+      - GB 55015-2021#2.0.1
+      - 发改投资〔2012〕2492号#核心条款
+      - 国务院令第380号#1
+    required_slots:
+      - bed_count
+      - total_area
+      - green_star
+    default_blocks:
+      - title: 8.1 医疗污水处理、医废安全处置、绿色节能与社会效益评价
+        required_slot_keys: [bed_count, total_area, green_star]
+        ref_ids: ["GB18466", "GB55015", "FG-2492", "GWY-380"]
+    never_do:
+      - 禁止遗漏医疗废物分类暂存与医疗废水独立消毒达标分析
+
+  - id: ch09
+    slug: ch09_risk
+    num: 9
+    title: 项目风险管控方案
+    wave: 2
+    stage_label: 第二阶段 · 评估测算
+    skill: 1212zz-ch09-risk
+    context_token_budget: 28000
+    required_clauses:
+      - 发改投资规〔2023〕304号#总纲
+      - 发改投资〔2012〕2492号#核心条款
+      - 国务院令第744号#16
+    required_slots:
+      - total_investment
+      - medical_equip_cost
+      - duration_months
+      - geotech_bearing
+    default_blocks:
+      - title: 9.1 院感防控、设备配置审批、投资工期与地质风险管控
+        required_slot_keys: [total_investment, medical_equip_cost, duration_months, geotech_bearing]
+        ref_ids: ["304-2023", "FG-2492", "GWY-744"]
+    never_do:
+      - 禁止漏列大型医疗设备采购延期、院感环评与地勘留白风险
+
+  - id: ch10
+    slug: ch10_conclusion
+    num: 10
+    title: 研究结论及建议
+    wave: 3
+    stage_label: 第三阶段 · 总纲收口
+    skill: 1212zz-ch10-conclusion
+    context_token_budget: 28000
+    required_clauses:
+      - 发改投资规〔2023〕304号#总纲
+      - 国务院令第712号#9
+    required_slots:
+      - bed_count
+      - outpatient_daily
+      - total_area
+      - area_per_bed
+      - total_investment
+      - duration_months
+      - geotech_bearing
+    default_blocks:
+      - title: 10.1 综合研究结论与前置实施建议
+        required_slot_keys: [bed_count, outpatient_daily, total_area, area_per_bed, total_investment, duration_months, geotech_bearing]
+        ref_ids: ["304-2023", "GWY-712"]
+    never_do:
+      - 禁止在缺失正式地勘报告或环评/卫健配置批复时写成“全部前置手续已办结”
+
+chapter_specs:
+  ch01:
+    title: 第1章 概述
+    wave: 3
+    context_token_budget: 28000
+    required_clauses: ["发改投资规〔2023〕304号#总纲", "国务院令第712号#9", "建标 110-2021#第三章"]
+  ch02:
+    title: 第2章 项目背景和建设必要性
+    wave: 1
+    context_token_budget: 28000
+    required_clauses: ["发改投资规〔2023〕304号#总纲", "国务院令第712号#9", "国办发〔2021〕18号#1"]
+  ch03:
+    title: 第3章 需求分析与产出方案
+    wave: 1
+    context_token_budget: 28000
+    required_clauses: ["建标 110-2021#第三章", "GB 51039-2014#4.1.1"]
+    subsection_groups:
+      - id: ch03_hosp_group_a
+        group: A
+        subsections: ["3.1 区域医疗服务需求与床位缺口预测", "3.2 医院功能定位、床位规模与门急诊量论证"]
+        schedule_tables: [T1]
+      - id: ch03_hosp_group_b
+        group: B
+        subsections: ["3.3 七项医疗基本用房面积分配与建标110-2021对标", "3.4 医疗专科产出指标与缺口清单"]
+        schedule_tables: [T2]
+  ch04:
+    title: 第4章 项目选址与要素保障
+    wave: 1
+    context_token_budget: 28000
+    required_clauses: ["GB 51039-2014#4.1.1", "GB 55003-2021#2.1.1", "GB 55002-2021#2.1.1"]
+  ch05:
+    title: 第5章 项目建设方案
+    wave: 1
+    context_token_budget: 28000
+    required_clauses: ["GB 51039-2014#4.1.1", "GB 51039-2014#5.1.1", "建标 110-2021#第三章", "GB 50333-2013#4.0.1", "GB 50751-2012#3.0.1", "GB 55002-2021#2.1.1", "GB 55020-2021#3.1.1", "GB 55037-2022#2.1.1", "GB 55024-2022#3.1.1", "国务院令第744号#16", "GB 18466-2005#4.1.1"]
+    subsection_groups:
+      - id: ch05_hosp_group_a
+        group: A
+        subsections: ["5.1 总平面布局、洁污分流与医疗工艺流线设计", "5.2 结构体系与高烈度区医疗建筑减隔震专项"]
+        schedule_tables: [T1, T2]
+      - id: ch05_hosp_group_b
+        group: B
+        subsections: ["5.3 洁净手术部、ICU与感染性疾病科专项净化", "5.4 医用气体系统、给排水及医疗污水处理方案", "5.5 暖通空调、一级负荷双电源及智慧医院弱电"]
+        schedule_tables: []
+      - id: ch05_hosp_group_c
+        group: C
+        subsections: ["5.6 绿色医院节能、一级防水与医疗辐射防护", "5.7 人防工程、无障碍设计及分阶段建设工期"]
+        schedule_tables: [T1]
+  ch06:
+    title: 第6章 项目运营方案
+    wave: 2
+    context_token_budget: 28000
+    required_clauses: ["发改投资规〔2023〕304号#总纲", "GB 55037-2022#2.1.1", "国家发展改革委令第16号#5", "WS/T 511-2016#1"]
+  ch07:
+    title: 第7章 投融资与财务方案
+    wave: 2
+    context_token_budget: 28000
+    required_clauses: ["发改投资规〔2023〕304号#总纲", "CECA/GC 1-2015#3.1.1", "财建〔2016〕504号#1", "发改投资〔2006〕1325号#7.1", "国务院令第712号#23"]
+    subsection_groups:
+      - id: ch07_hosp_group_a
+        group: A
+        subsections: ["7.1 投资估算编制依据、建安工程费与医疗设备购置费单列", "7.2 工程建设其他费与5%预备费测算"]
+        schedule_tables: [T3]
+      - id: ch07_hosp_group_b
+        group: B
+        subsections: ["7.3 资金筹措方案与分年投入计划", "7.4 全投资财务现金流量、FIRR/FNPV与敏感性分析"]
+        schedule_tables: [T4, T5]
+  ch08:
+    title: 第8章 影响效果分析
+    wave: 2
+    context_token_budget: 28000
+    required_clauses: ["GB 18466-2005#4.1.1", "GB 55015-2021#2.0.1", "发改投资〔2012〕2492号#核心条款", "国务院令第380号#1"]
+  ch09:
+    title: 第9章 项目风险管控方案
+    wave: 2
+    context_token_budget: 28000
+    required_clauses: ["发改投资规〔2023〕304号#总纲", "发改投资〔2012〕2492号#核心条款", "国务院令第744号#16"]
+  ch10:
+    title: 第10章 研究结论及建议
+    wave: 3
+    context_token_budget: 28000
+    required_clauses: ["发改投资规〔2023〕304号#总纲", "国务院令第712号#9"]

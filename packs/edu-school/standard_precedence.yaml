@@ -1,0 +1,613 @@
+pack_id: edu-school
+version: "0.6.0"
+updated_at: "2026-12-14"
+description: 教育建筑（中小学校）可研报告确定性标准优先级、新旧替代、地方优先与章节两级剪枝规则（102本标准 -> 每章4-6本权威优先标准）
+
+precedence_hierarchy:
+  - tier: gb55_full_mandatory
+    label: 全文强制工程建设通用规范（GB 55xxx）
+    weight: 100
+    description: 国家全文强制通用规范，强制性效力高于所有旧版 GB 50xxx 对应强条。
+  - tier: national_law_policy
+    label: 国家法律、行政法规及发改财政部委核心文件
+    weight: 90
+    description: 如《政府投资条例》《建设工程抗震管理条例》、发改投资规〔2023〕304号等上位法规与政策。
+  - tier: local_mandatory
+    label: 地方强制标准与专项管理规定（北京地标/委办局硬红线）
+    weight: 85
+    description: 严于或细化国标的地方强制要求（如京人防发〔2020〕106号9%人防红线、北京市绿建三星、京教建〔2018〕11号）。
+  - tier: national_standard
+    label: 现行国家标准与建设标准（GB 50xxx / 建标）
+    weight: 70
+    description: 现行有效专项设计规范与建设标准（如 GB 50099-2011、建标 109-2008）。
+  - tier: local_guideline
+    label: 地方指导性标准与参考技术规程
+    weight: 60
+    description: 地方补充技术指南与参考定额。
+  - tier: superseded
+    label: 已废止或被替代旧标准（严禁作为现行依据）
+    weight: 0
+    description: 命中时自动标红拦截并置顶现行替代标准。
+
+supersedes:
+  - old_code: GB 50016-2014
+    old_aliases: ["GB 50016-2014（2018年版）", "GB50016-2014", "GB 50016-2006", "GB50016-2006"]
+    old_title: 建筑设计防火规范（2014/2018版强制性条文已废止）
+    new_code: GB 55037-2022
+    new_ref_id: GB55037
+    new_title: 建筑防火通用规范（全文强制）
+    scope: 教学楼耐火等级、防火分区、安全出口、疏散距离与疏散楼梯间全部强制性条文
+    severity: blocker
+    reason: GB 55037-2022 自 2023-06-01 施行并全面废止 GB 50016-2014 全部强制性条文，教学楼防火底线必须优先执行 GB 55037-2022（未废止非强条仅作配套技术参考）。
+
+  - old_code: GBJ50015-2003
+    old_aliases: ["GBJ 50015-2003", "GB 50015-2003", "GB50015-2003", "GB 50015-2009"]
+    old_title: 建筑给水排水设计规范（2003/2009年版 · 已废止）
+    new_code: GB 55020-2021
+    new_ref_id: GB55020
+    new_title: 建筑给水排水与节水通用规范（全文强制）
+    scope: 校园给排水防污染、二次供水安全、排水通畅及一级水效节水器具强制要求
+    severity: blocker
+    reason: 旧版给排水规范已废止，强制性内容全面升级为全文强制通用规范 GB 55020-2021（现行非强制技术配套为 GB 50015-2019）。
+
+  - old_code: GB 50189-2015
+    old_aliases: ["GB50189-2015", "GB 50189-2005"]
+    old_title: 公共建筑节能设计标准（强制性条文已被替代）
+    new_code: GB 55015-2021
+    new_ref_id: GB55015
+    new_title: 建筑节能与可再生能源利用通用规范（全文强制）
+    scope: 围护结构热工性能、暖通空调能效、建筑碳排放计算与可再生能源强制利用
+    severity: blocker
+    reason: GB 55015-2021 已全面替代 GB 50189-2015 强制性条文，并强制要求开展建筑碳排放计算及太阳能/地热等可再生能源应用。
+
+  - old_code: GB 50108-2008
+    old_aliases: ["GB50108-2008"]
+    old_title: 地下工程防水技术规范（强制性条文已被替代）
+    new_code: GB 55030-2022
+    new_ref_id: GB55030
+    new_title: 建筑与市政工程防水通用规范（全文强制）
+    scope: 地下车库/设备层防水设计工作年限（与结构同寿命）、一级防水≥3道设防及屋面≥20年防水年限
+    severity: blocker
+    reason: GB 55030-2022 自 2023-04-01 实施并替代 GB 50108-2008 强制条文，显著提高地下工程及校园屋面防水设防等级与设计年限。
+
+  - old_code: GB 50011-2010
+    old_aliases: ["GB 50011-2010（2016年版）", "GB50011-2010", "GB 50011-2001"]
+    old_title: 建筑抗震设计规范（强制性条文已被替代）
+    new_code: GB 55002-2021
+    new_ref_id: GB55002
+    new_title: 建筑与市政工程抗震通用规范（全文强制）
+    scope: 抗震设防分类（中小学教学楼不低于重点设防类乙类）、地震动参数与抗震构造强制底线
+    severity: major
+    reason: GB 55002-2021 已废止 GB 50011-2010 强制性条文，中小学抗震强条须优先引用 GB 55002-2021 及国务院令第744号（GB 50011 非强条仅作配套计算细则）。
+
+  - old_code: GB 50034-2013
+    old_aliases: ["GB50034-2013"]
+    old_title: 建筑照明设计标准（2013年版 · 已废止）
+    new_code: GB 50034-2024
+    new_ref_id: STD-57
+    new_title: 建筑照明设计标准（2024年版）
+    scope: 教室课桌面照度（≥300lx）、黑板照度（≥500lx）、显色指数与照明功率密度限值
+    severity: major
+    reason: GB 50034-2024 已正式实施并全面代替 GB 50034-2013。
+
+  - old_code: GB 50500-2013
+    old_aliases: ["GB50500-2013"]
+    old_title: 建设工程工程量清单计价规范（2013年版 · 已废止）
+    new_code: GB/T 50500-2024
+    new_ref_id: STD-20
+    new_title: 建设工程工程量清单计价标准
+    scope: 国有资金投资项目工程量清单编制、招标控制价与造价风险管控
+    severity: major
+    reason: GB/T 50500-2024 已代替 GB 50500-2013。
+
+  - old_code: 计价格〔2002〕10号
+    old_aliases: ["计价格[2002]10号", "计价格〔1999〕1283号", "发改价格〔2007〕670号", "计价格〔2002〕1980号"]
+    old_title: 原勘察设计/前期咨询/监理政府指导价收费文件（已放开）
+    new_code: 发改价格〔2015〕299号
+    new_ref_id: STD-06
+    new_title: 关于进一步放开建设项目专业服务价格的通知
+    scope: 工程前期咨询、勘察设计、工程监理及招标代理等二类费计费口径
+    severity: major
+    reason: 建设项目专业服务收费已全面放开实行市场调节价，严禁再按已废止的政府指导价文件作为强制计费依据。
+
+local_overrides_national:
+  - id: LOV-BJ-RF106
+    region: 北京市
+    local_code: 京人防发〔2020〕106号
+    local_ref_id: RF-106
+    local_title: 结合建设项目配建人防工程面积指标计算规则（试行）
+    national_code: GB 50038-2005
+    national_ref_id: STD-68
+    national_title: 人民防空地下室设计规范
+    override_type: overrides
+    alert_badge: "⚡ 优先适用：京人防发〔2020〕106号 优先于 GB 50038-2005（北京地上总建面×9%配建底线）"
+    rule_summary: 北京市行政区域内新建学校（规划容积率 r ≤ 1.5），配建防空地下室建筑面积不得小于地上总建筑面积的 9%，须以北京地标公式优先核算配建规模，再按 GB 50038-2005 开展防护单元工程设计。
+    formula_expression: "civil_defense_area >= above_ground_area * 0.09"
+    key_clauses: ["1", "2.1", "3", "4"]
+    chapter_scope: [ch01, ch03, ch04, ch05, ch07, ch10]
+
+  - id: LOV-BJ-EDU11
+    region: 北京市
+    local_code: 京教建〔2018〕11号
+    local_ref_id: EDU-01
+    local_title: 北京市中小学校办学条件标准（建设部分—试行）
+    national_code: 建标 109-2008
+    national_ref_id: JB-109
+    national_title: 城市普通中小学校校舍建设标准
+    override_type: supplements_and_tightens
+    alert_badge: "⚡ 北京地方严于国标：京教建〔2018〕11号 补充并细化 建标 109-2008（小学≤40人、中学≤45人及使用面积系数）"
+    rule_summary: 在建标 109-2008 国家基准之上，北京地区中小学须按京教建〔2018〕11号执行更严格的班额控制（小学≤40人/班、中学≤45人/班，严于 GB 50099-2011 的≤45/50人）、生均用地/建面指标及使用面积折算系数（教学0.55、办公0.70、生活0.75）。
+    formula_expression: "total_students <= class_count * 45 (中学) / 40 (小学)"
+    key_clauses: ["5.2"]
+    chapter_scope: [ch01, ch02, ch03, ch04, ch10]
+
+  - id: LOV-BJ-1309
+    region: 北京市
+    local_code: 京发改〔2023〕1309号
+    local_ref_id: BJ-1309
+    local_title: 全面推进新能源供热高质量发展实施意见
+    national_code: GB 55015-2021
+    national_ref_id: GB55015
+    national_title: 建筑节能与可再生能源利用通用规范
+    override_type: governs_subsidy
+    alert_badge: "⚡ 北京新能源专项政策：京发改〔2023〕1309号（禁新建独立燃气锅炉 + 装机≥60%享30%市政府投资补助）"
+    rule_summary: 在满足 GB 55015-2021 节能底线基础上，北京市政府投资学校禁止新建独立燃气锅炉，采用地源热泵/空气源热泵等可再生能源供热且装机占比≥60%的，享受新能源建设投资 30% 的市政府固定资产投资补助并接入市新能源监管平台。
+    formula_expression: "renewable_subsidy = renewable_energy_cost * 0.30 (当新能源供热装机占比 >= 60%)"
+    key_clauses: ["全篇核心条款"]
+    chapter_scope: [ch01, ch05, ch07, ch08, ch10]
+
+  - id: LOV-BJ-GREEN
+    region: 北京市
+    local_code: 北京市建筑绿色发展条例
+    local_ref_id: BJ-GREEN
+    local_title: 北京市建筑绿色发展条例
+    national_code: GB/T 50378-2019
+    national_ref_id: STD-65
+    national_title: 绿色建筑评价标准
+    override_type: overrides
+    alert_badge: "⚡ 北京地方法规严于国标：北京市建筑绿色发展条例（政府投资新建学校强制绿建三星）"
+    rule_summary: 北京市政府投资新建学校须强制达到绿色建筑三星级标准、外墙保温采用A级不燃材料、绿色建材应用比例不低于70%，并在第7章投资估算中单列绿建三星增量费用。
+    formula_expression: "green_building_materials_ratio >= 70% & green_star == 三星级"
+    key_clauses: ["政府投资绿建三星要求"]
+    chapter_scope: [ch05, ch07, ch08]
+
+  - id: LOV-BJ-DB11-685
+    region: 北京市
+    local_code: DB11/685-2021
+    local_ref_id: DB11-685
+    local_title: 雨水控制与利用工程设计规范（海绵城市 · 北京地标）
+    national_code: GB 55020-2021
+    national_ref_id: GB55020
+    national_title: 建筑给水排水与节水通用规范
+    override_type: supplements_and_tightens
+    alert_badge: "⚡ 北京海绵城市量化红线：DB11/685-2021（≥50m³/千平米硬化面积调蓄池 + 年径流控制率≥85%）"
+    rule_summary: 北京市建设用地硬化面积超过10000m²的新建学校，须在 GB 55020-2021 基础上严格按每千平方米硬化面积配建不少于50m³雨水调蓄设施，年径流总量控制率≥85%。
+    formula_expression: "rainwater_tank_m3 >= (hardened_area_m2 / 1000) * 50"
+    key_clauses: ["4.2.3"]
+    chapter_scope: [ch04, ch05, ch08]
+
+  - id: LOV-BJ-EDU02
+    region: 北京市
+    local_code: 京教建〔2022〕2号
+    local_ref_id: EDU-02
+    local_title: 关于厉行勤俭节约进一步明确中小学校功能建设标准的意见
+    national_code: 建标 109-2008
+    national_ref_id: JB-109
+    national_title: 城市普通中小学校校舍建设标准
+    override_type: supplements_and_tightens
+    alert_badge: "⚡ 北京勤俭办学红线：京教建〔2022〕2号（设备用房面积占比≤7%）"
+    rule_summary: 在建标 109-2008 面积体系内，北京市中小学校设备用房建筑面积占比不得超过总建筑面积的 7%，严控非必要豪华装修与超标准辅助用房。
+    formula_expression: "equipment_room_area / total_area <= 0.07"
+    key_clauses: ["设备用房占比上限"]
+    chapter_scope: [ch03, ch05]
+
+chapter_pruning_map:
+  ch01:
+    chapter_id: ch01
+    chapter_title: 第1章 概述
+    pruning_summary: 聚焦立项审批总纲、学校办学规模与北京生均/人防/新能源补助核心汇总口径（102本 -> 6本）
+    priority_standards:
+      - code: 发改投资规〔2023〕304号
+        ref_id: "304-2023"
+        title: 政府投资项目可行性研究报告编写通用大纲（2023年版）
+        tier: national_law_policy
+        reason: 确定第1章概述编制深度、主要技术经济指标总表结构与全篇十章收口口径。
+        key_clauses: ["总纲"]
+      - code: 国务院令第712号
+        ref_id: GWY-712
+        title: 政府投资条例
+        tier: national_law_policy
+        reason: 政府投资学校项目立项审批与规模投资核定上位法规。
+        key_clauses: ["第9条", "第23条"]
+      - code: GB 50099-2011
+        ref_id: GB50099
+        title: 中小学校设计规范
+        tier: national_standard
+        reason: 汇总校核办学班额、主要教学用房层数与建筑控高≤24m核心指标。
+        key_clauses: ["3.2.1", "4.3.2"]
+      - code: 建标 109-2008
+        ref_id: JB-109
+        title: 城市普通中小学校校舍建设标准
+        tier: national_standard
+        reason: 汇总对标生均用地面积与生均校舍建筑面积国家定额。
+        key_clauses: ["18", "21"]
+      - code: 京教建〔2018〕11号
+        ref_id: EDU-01
+        title: 北京市中小学校办学条件标准（建设部分—试行）
+        tier: local_mandatory
+        reason: 北京地区班额上限（≤40/45人）与生均指标地方优先口径。
+        key_clauses: ["5.2"]
+      - code: 京发改〔2023〕1309号
+        ref_id: BJ-1309
+        title: 全面推进新能源供热高质量发展实施意见
+        tier: local_mandatory
+        reason: 汇总资金筹措中的新能源30%市政府投资补助核心政策。
+        key_clauses: ["全篇核心条款"]
+    superseded_watch: ["GB 50016-2014", "GBJ50015-2003"]
+    local_overrides: ["LOV-BJ-EDU11", "LOV-BJ-RF106", "LOV-BJ-1309"]
+
+  ch02:
+    chapter_id: ch02
+    chapter_title: 第2章 项目背景和建设必要性
+    pruning_summary: 聚焦政府投资立项依据、义务教育/普通高中优质均衡政策与区域学位供给紧迫性（102本 -> 4本）
+    priority_standards:
+      - code: 发改投资规〔2023〕304号
+        ref_id: "304-2023"
+        title: 政府投资项目可行性研究报告编写通用大纲（2023年版）
+        tier: national_law_policy
+        reason: 规范第2章政策契合度、规划衔接与项目建设必要性论证框架。
+        key_clauses: ["总纲"]
+      - code: 国务院令第712号
+        ref_id: GWY-712
+        title: 政府投资条例
+        tier: national_law_policy
+        reason: 明确政府投资公共教育基础设施建设的法定立项原则。
+        key_clauses: ["第9条"]
+      - code: 京教建〔2018〕11号
+        ref_id: EDU-01
+        title: 北京市中小学校办学条件标准（建设部分—试行）
+        tier: local_mandatory
+        reason: 支撑北京市义务教育就近入学服务半径（中学≤1000m）与标准班额供给缺口分析。
+        key_clauses: ["5.2"]
+      - code: 建标 109-2008
+        ref_id: JB-109
+        title: 城市普通中小学校校舍建设标准
+        tier: national_standard
+        reason: 支撑区域现有学校校舍生均短板与新建达标紧迫性对比。
+        key_clauses: ["18", "21"]
+    superseded_watch: []
+    local_overrides: ["LOV-BJ-EDU11"]
+
+  ch03:
+    chapter_id: ch03
+    chapter_title: 第3章 需求分析与产出方案
+    pruning_summary: 聚焦学位预测、班额上限、生均用地/生均建面定额、教室面积附表及人防9%规模核定（102本 -> 6本）
+    priority_standards:
+      - code: GB 50099-2011
+        ref_id: GB50099
+        title: 中小学校设计规范
+        tier: national_standard
+        reason: 提供普通教室与专用教室生均使用面积附表（§5.1.1/§5.2.1）及班额控制基准（§3.2.1）。
+        key_clauses: ["3.2.1", "5.1.1", "5.2.1"]
+      - code: 建标 109-2008
+        ref_id: JB-109
+        title: 城市普通中小学校校舍建设标准
+        tier: national_standard
+        reason: 提供国家生均用地（§18）、生均校舍建筑面积（§21）及九年一贯制生均折算公式。
+        key_clauses: ["18", "21", "24"]
+      - code: 京教建〔2018〕11号
+        ref_id: EDU-01
+        title: 北京市中小学校办学条件标准（建设部分—试行）
+        tier: local_mandatory
+        reason: 北京地方优先班额上限（小学≤40人、中学≤45人）与使用面积折算系数（0.55/0.70/0.75）。
+        key_clauses: ["5.2"]
+      - code: 京教建〔2022〕2号
+        ref_id: EDU-02
+        title: 关于厉行勤俭节约进一步明确中小学校功能建设标准的意见
+        tier: local_mandatory
+        reason: 刚性约束设备用房面积占比≤7%及厉行节约面积核定红线。
+        key_clauses: ["设备用房占比上限"]
+      - code: 京人防发〔2020〕106号
+        ref_id: RF-106
+        title: 结合建设项目配建人防工程面积指标计算规则（试行）
+        tier: local_mandatory
+        reason: 确定地下建筑面积中人防配建面积 ≥ 地上总建面 × 9%（优先于国标通用口径）。
+        key_clauses: ["1", "2.1", "3"]
+      - code: 发改投资规〔2023〕304号
+        ref_id: "304-2023"
+        title: 政府投资项目可行性研究报告编写通用大纲（2023年版）
+        tier: national_law_policy
+        reason: 规定第3章需求预测、产出指标表及资料缺口清单输出结构。
+        key_clauses: ["3"]
+    superseded_watch: []
+    local_overrides: ["LOV-BJ-EDU11", "LOV-BJ-EDU02", "LOV-BJ-RF106"]
+
+  ch04:
+    chapter_id: ch04
+    chapter_title: 第4章 项目选址与要素保障
+    pruning_summary: 聚焦选址安全隔离、日照与运动场间距、岩土勘察诚实留白、乙类抗震场地与海绵雨水要素（102本 -> 5本）
+    priority_standards:
+      - code: GB 50099-2011
+        ref_id: GB50099
+        title: 中小学校设计规范
+        tier: national_standard
+        reason: 核查校园选址安全隔离（§4.1.2）、功能分区（§4.2.1）、层数控高（§4.3.2）、冬至日日照≥2h（§4.3.5）及运动场≥25m间距（§4.3.8）。
+        key_clauses: ["4.1.2", "4.2.1", "4.3.2", "4.3.5", "4.3.8"]
+      - code: GB 55003-2021
+        ref_id: GB55003
+        title: 建筑与市政地基基础通用规范（全文强制）
+        tier: gb55_full_mandatory
+        reason: 强制要求设计前取得正式岩土勘察报告，缺地勘时必须诚实留白，严禁编造承载力。
+        key_clauses: ["2.1.1"]
+      - code: GB 55002-2021
+        ref_id: GB55002
+        title: 建筑与市政工程抗震通用规范（全文强制）
+        tier: gb55_full_mandatory
+        reason: 明确教学楼重点设防类（乙类）抗震标准与场地地震安全评价要求。
+        key_clauses: ["2.1.1"]
+      - code: 京教建〔2018〕11号
+        ref_id: EDU-01
+        title: 北京市中小学校办学条件标准（建设部分—试行）
+        tier: local_mandatory
+        reason: 校核选址服务半径（中学≤1000m）及用地紧缺条件下的集约论证口径。
+        key_clauses: ["5.2"]
+      - code: DB11/685-2021
+        ref_id: DB11-685
+        title: 雨水控制与利用工程设计规范（海绵城市 · 北京地标）
+        tier: local_mandatory
+        reason: 核查场地竖向排水、雨水调蓄与年径流总量控制率≥85%要素条件。
+        key_clauses: ["4.2.3"]
+    superseded_watch: ["GB 50011-2010", "GBJ50015-2003"]
+    local_overrides: ["LOV-BJ-EDU11", "LOV-BJ-DB11-685"]
+
+  ch05:
+    chapter_id: ch05
+    chapter_title: 第5章 项目建设方案
+    pruning_summary: 聚焦建筑层数日照疏散、全文强制防火/给排水/节能、两区八大类减隔震及北京人防9%硬红线（102本 -> 6本核心主标）
+    priority_standards:
+      - code: GB 50099-2011
+        ref_id: GB50099
+        title: 中小学校设计规范
+        tier: national_standard
+        reason: 校园总图、主要教学用房层数与控高≤24m（§4.3.2）、日照（§4.3.5）、运动场间距（§4.3.8）、教室附表（§5.1.1/§5.2.1）、实验室通风（§5.3.25）及疏散走道出口（§8.2.2/§8.7.2）。
+        key_clauses: ["4.2.1", "4.3.2", "4.3.5", "4.3.8", "5.1.1", "5.2.1", "5.3.25", "8.2.2", "8.7.2"]
+      - code: GB 55037-2022
+        ref_id: GB55037
+        title: 建筑防火通用规范（全文强制）
+        tier: gb55_full_mandatory
+        reason: 全面替代 GB 50016-2014 强条，约束教学楼耐火等级（§4.1.3）、安全出口（§7.1.2）、疏散距离（§7.1.4）及楼梯间形式（§7.4.1）。
+        key_clauses: ["2.1.1", "4.1.3", "7.1.2", "7.1.4", "7.4.1"]
+      - code: GB 55020-2021
+        ref_id: GB55020
+        title: 建筑给水排水与节水通用规范（全文强制）
+        tier: gb55_full_mandatory
+        reason: 全面替代 GBJ50015-2003 / GB 50015-2003，约束校园给水防污染、排水及一级水效节水。
+        key_clauses: ["3.1.1"]
+      - code: GB 55015-2021
+        ref_id: GB55015
+        title: 建筑节能与可再生能源利用通用规范（全文强制）
+        tier: gb55_full_mandatory
+        reason: 全面替代 GB 50189-2015 强条，联动京发改〔2023〕1309号与北京市绿建三星要求。
+        key_clauses: ["2.0.1"]
+      - code: 国务院令第744号
+        ref_id: GWY-744
+        title: 建设工程抗震管理条例
+        tier: national_law_policy
+        reason: 联动 GB 55002-2021 强制落实北京8度区“两区八大类”新建学校减隔震技术。
+        key_clauses: ["第16条"]
+      - code: 京人防发〔2020〕106号
+        ref_id: RF-106
+        title: 结合建设项目配建人防工程面积指标计算规则（试行）
+        tier: local_mandatory
+        reason: 优先于 GB 50038-2005 确定人防配建面积 ≥ 地上总建面 × 9% 及平战结合车位。
+        key_clauses: ["1", "2.1", "3", "4"]
+    superseded_watch: ["GB 50016-2014", "GBJ50015-2003", "GB 50189-2015", "GB 50108-2008", "GB 50011-2010", "GB 50034-2013"]
+    local_overrides: ["LOV-BJ-RF106", "LOV-BJ-1309", "LOV-BJ-GREEN", "LOV-BJ-DB11-685", "LOV-BJ-EDU02"]
+
+  ch06:
+    chapter_id: ch06
+    chapter_title: 第6章 项目运营方案
+    pruning_summary: 聚焦学校组织运行管理、校园消防安全运维与工程依法公开招标限额（102本 -> 5本）
+    priority_standards:
+      - code: 发改投资规〔2023〕304号
+        ref_id: "304-2023"
+        title: 政府投资项目可行性研究报告编写通用大纲（2023年版）
+        tier: national_law_policy
+        reason: 规范学校管理体制、教职工及运维保障、安全应急与招标方案结构。
+        key_clauses: ["总纲"]
+      - code: 国家发展改革委令第16号
+        ref_id: EDU-06
+        title: 必须招标的工程项目规定
+        tier: national_law_policy
+        reason: 明确施工≥400万、设备≥200万、勘察设计监理≥100万依法必须公开招标。
+        key_clauses: ["第5条"]
+      - code: GB 55037-2022
+        ref_id: GB55037
+        title: 建筑防火通用规范（全文强制）
+        tier: gb55_full_mandatory
+        reason: 支撑校园日常消防疏散通道管理与微型消防站应急预案。
+        key_clauses: ["4.1.3", "7.1.2", "7.4.1"]
+      - code: GB 55036-2022
+        ref_id: GB55036
+        title: 消防设施通用规范（全文强制）
+        tier: gb55_full_mandatory
+        reason: 支撑校园消防水池、喷淋报警设施日常维保与检测制度。
+        key_clauses: ["3.0.1"]
+      - code: GB/T 50500-2024
+        ref_id: STD-20
+        title: 建设工程工程量清单计价标准
+        tier: national_standard
+        reason: 替代 GB 50500-2013，规范校园建设工程量清单招标与合同造价管控。
+        key_clauses: ["总则"]
+    superseded_watch: ["GB 50016-2014", "GB 50500-2013"]
+    local_overrides: []
+
+  ch07:
+    chapter_id: ch07
+    chapter_title: 第7章 投融资与财务方案
+    pruning_summary: 聚焦投资估算构成与5%预备费、二类费市场调节价、减隔震/绿建三星增量及新能源30%补助测算（102本 -> 6本）
+    priority_standards:
+      - code: 发改投资规〔2023〕304号
+        ref_id: "304-2023"
+        title: 政府投资项目可行性研究报告编写通用大纲（2023年版）
+        tier: national_law_policy
+        reason: 规范第7章投资估算构成、5%基本预备费闭合公式与资金筹措平衡分析。
+        key_clauses: ["7"]
+      - code: CECA/GC 1-2015
+        ref_id: STD-16
+        title: 建设项目投资估算编审规程
+        tier: national_standard
+        reason: 投资估算工程费、工程建设其他费与基本预备费编制技术规程。
+        key_clauses: ["3.1.1"]
+      - code: 财建〔2016〕504号
+        ref_id: STD-27
+        title: 基本建设项目建设成本管理规定
+        tier: national_law_policy
+        reason: 严格控制建设单位管理费及二类费归集口径（专业服务费同步遵循发改价格〔2015〕299号市场调节价）。
+        key_clauses: ["核心规定"]
+      - code: 发改投资〔2006〕1325号
+        ref_id: STD-13
+        title: 建设项目经济评价方法与参数（第三版）
+        tier: national_law_policy
+        reason: 政府投资非经营性教育项目的全生命周期费用效益与财政可承受能力评价方法。
+        key_clauses: ["7.1"]
+      - code: 京发改〔2023〕1309号
+        ref_id: BJ-1309
+        title: 全面推进新能源供热高质量发展实施意见
+        tier: local_mandatory
+        reason: 定量测算新能源装机≥60%可申请的30%市政府固定资产投资补助资金。
+        key_clauses: ["全篇核心条款"]
+      - code: 国务院令第744号
+        ref_id: GWY-744
+        title: 建设工程抗震管理条例
+        tier: national_law_policy
+        reason: 确保投资估算完整计列北京8度区新建学校减隔震专项增量造价（并联动绿建三星增量）。
+        key_clauses: ["第16条"]
+    superseded_watch: ["计价格〔2002〕10号", "发改价格〔2007〕670号", "GB 50500-2013"]
+    local_overrides: ["LOV-BJ-1309", "LOV-BJ-GREEN"]
+
+  ch08:
+    chapter_id: ch08
+    chapter_title: 第8章 影响效果分析
+    pruning_summary: 聚焦建筑节能碳排放、新能源供热减碳、北京绿建三星、海绵城市雨水控制与社会稳定评价（102本 -> 6本）
+    priority_standards:
+      - code: GB 55015-2021
+        ref_id: GB55015
+        title: 建筑节能与可再生能源利用通用规范（全文强制）
+        tier: gb55_full_mandatory
+        reason: 开展校园建筑能耗与碳排放定量计算，替代旧版 GB 50189-2015 强条。
+        key_clauses: ["2.0.1"]
+      - code: 京发改〔2023〕1309号
+        ref_id: BJ-1309
+        title: 全面推进新能源供热高质量发展实施意见
+        tier: local_mandatory
+        reason: 评估地源热泵等可再生能源替代化石燃料供热的节能降碳效益。
+        key_clauses: ["全篇核心条款"]
+      - code: 北京市建筑绿色发展条例
+        ref_id: BJ-GREEN
+        title: 北京市建筑绿色发展条例
+        tier: local_mandatory
+        reason: 核查政府投资学校绿建三星与≥70%绿色建材应用生态效益。
+        key_clauses: ["政府投资绿建三星要求"]
+      - code: DB11/685-2021
+        ref_id: DB11-685
+        title: 雨水控制与利用工程设计规范（海绵城市 · 北京地标）
+        tier: local_mandatory
+        reason: 量化评价校园海绵城市雨水调蓄（≥50m³/千平米硬化面积）与年径流控制率≥85%。
+        key_clauses: ["4.2.3"]
+      - code: GB 55020-2021
+        ref_id: GB55020
+        title: 建筑给水排水与节水通用规范（全文强制）
+        tier: gb55_full_mandatory
+        reason: 替代旧版 GBJ50015-2003，支撑校园节水器具与污废水达标纳管评估。
+        key_clauses: ["3.1.1"]
+      - code: 发改投资〔2012〕2492号
+        ref_id: STD-15
+        title: 重大固定资产投资项目社会稳定风险评估暂行办法
+        tier: national_law_policy
+        reason: 评估校园建设对周边社区学位供给、上下学交通疏导及施工期声环境社会影响。
+        key_clauses: ["核心条款"]
+    superseded_watch: ["GB 50189-2015", "GBJ50015-2003"]
+    local_overrides: ["LOV-BJ-1309", "LOV-BJ-GREEN", "LOV-BJ-DB11-685"]
+
+  ch09:
+    chapter_id: ch09
+    chapter_title: 第9章 项目风险管控方案
+    pruning_summary: 聚焦稳评风险、地勘缺口与基础沉降风险、减隔震造价风险、防火疏散安全及资金落实风险（102本 -> 5本）
+    priority_standards:
+      - code: 发改投资规〔2023〕304号
+        ref_id: "304-2023"
+        title: 政府投资项目可行性研究报告编写通用大纲（2023年版）
+        tier: national_law_policy
+        reason: 规范第9章全生命周期风险识别、评估等级与缓释矩阵框架。
+        key_clauses: ["总纲"]
+      - code: 发改投资〔2012〕2492号
+        ref_id: STD-15
+        title: 重大固定资产投资项目社会稳定风险评估暂行办法
+        tier: national_law_policy
+        reason: 指导施工期噪声扰民、上下学高峰交通拥堵与征拆邻避社会稳定风险闭环管控。
+        key_clauses: ["核心条款"]
+      - code: 国务院令第744号
+        ref_id: GWY-744
+        title: 建设工程抗震管理条例
+        tier: national_law_policy
+        reason: 防控北京8度区减隔震专项审查、工期协调与造价超支风险。
+        key_clauses: ["第16条"]
+      - code: GB 55003-2021
+        ref_id: GB55003
+        title: 建筑与市政地基基础通用规范（全文强制）
+        tier: gb55_full_mandatory
+        reason: 防控未取得正式岩土工程勘察报告导致的基础方案变更与沉降安全风险。
+        key_clauses: ["2.1.1"]
+      - code: GB 55037-2022
+        ref_id: GB55037
+        title: 建筑防火通用规范（全文强制）
+        tier: gb55_full_mandatory
+        reason: 防控校园人员密集场所消防疏散与地下车库防火安全运营风险。
+        key_clauses: ["4.1.3", "7.1.2", "7.1.4"]
+    superseded_watch: ["GB 50016-2014", "GB 50011-2010"]
+    local_overrides: ["LOV-BJ-RF106"]
+
+  ch10:
+    chapter_id: ch10
+    chapter_title: 第10章 研究结论及建议
+    pruning_summary: 聚焦304号收口结论、初设概算不超估算10%红线、生均/层数/人防9%合规确认与前置缺口清单（102本 -> 6本）
+    priority_standards:
+      - code: 发改投资规〔2023〕304号
+        ref_id: "304-2023"
+        title: 政府投资项目可行性研究报告编写通用大纲（2023年版）
+        tier: national_law_policy
+        reason: 规范第10章研究结论、前置审批缺口诚实清单与下阶段建议要求。
+        key_clauses: ["10"]
+      - code: 国务院令第712号
+        ref_id: GWY-712
+        title: 政府投资条例
+        tier: national_law_policy
+        reason: 强调初设概算原则上不得超过核定可研估算（超10%须重报可研）的限额设计建议。
+        key_clauses: ["第9条", "第23条"]
+      - code: GB 50099-2011
+        ref_id: GB50099
+        title: 中小学校设计规范
+        tier: national_standard
+        reason: 终审确认层数控高≤24m、日照≥2h与安全疏散全面合规。
+        key_clauses: ["4.3.2", "4.3.5", "8.2.2"]
+      - code: 建标 109-2008
+        ref_id: JB-109
+        title: 城市普通中小学校校舍建设标准
+        tier: national_standard
+        reason: 终审确认生均用地、生均建筑面积与京教建〔2018〕11号对标结论。
+        key_clauses: ["18", "21"]
+      - code: 京人防发〔2020〕106号
+        ref_id: RF-106
+        title: 结合建设项目配建人防工程面积指标计算规则（试行）
+        tier: local_mandatory
+        reason: 终审确认人防配建面积≥地上建面×9%或前置人防审批办理建议。
+        key_clauses: ["2.1", "3", "4"]
+      - code: 京发改〔2023〕1309号
+        ref_id: BJ-1309
+        title: 全面推进新能源供热高质量发展实施意见
+        tier: local_mandatory
+        reason: 终审确认新能源装机≥60%与30%市政府补助申报前置节点建议。
+        key_clauses: ["全篇核心条款"]
+    superseded_watch: ["GB 50016-2014", "GBJ50015-2003", "GB 50189-2015"]
+    local_overrides: ["LOV-BJ-RF106", "LOV-BJ-EDU11", "LOV-BJ-1309"]

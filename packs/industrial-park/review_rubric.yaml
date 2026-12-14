@@ -1,0 +1,55 @@
+pack_id: industrial-park
+version: "0.4.0"
+updated_at: "2026-12-14"
+description: 产业园区及标准厂房专项债可研团队常驻可复用专家审校清单（新建产业园项目自动继承 is_team_pinned=true 条目）
+
+rubrics:
+  - id: rb_park_01
+    category: 工业用地控制指标与7%配套红线
+    question: 园区容积率下限、亩均固定资产投资强度（万元/亩）以及行政办公及生活服务设施用地面积占比（≤7%）是否严格符合自然资发〔2023〕72号，且未误用已废止的国土资发〔2008〕24号？
+    scope_chapters: [ch01, ch03, ch04, ch05]
+    is_team_pinned: true
+    status: pending
+    finding_detail: 核查表1-1与表3-1面积分项与用地占比，确认行政办公及生活服务设施用地占比严格 ≤7% 且严禁变相建设成套商品住宅或宾馆。
+    suggested_patch_block_id: ""
+    suggested_patch_html: ""
+
+  - id: rb_park_02
+    category: 丙类厂房耐火等级与大跨度荷载
+    question: 丙类标准厂房耐火等级（二级/高层一级）、防火分区与自动喷淋配置是否全面满足 GB 55037-2022 / GB 55036-2022，首层与标准层大跨度重荷载、层高及工业货梯是否匹配入驻智能制造产业需求？
+    scope_chapters: [ch05]
+    is_team_pinned: true
+    status: pending
+    finding_detail: 核查丙类厂房防火间距、环形消防车道、自动喷水灭火系统以及首层/标准层楼面活荷载与柱网尺度论证。
+    suggested_patch_block_id: ""
+    suggested_patch_html: ""
+
+  - id: rb_park_03
+    category: 地方政府专项债本息覆盖倍数≥1.2倍
+    question: 拟发行地方政府专项债券额度、期限、利率、资本金比例及存续期内可用净现金流对债券还本付息总额的覆盖倍数（DSCR）是否严格达到财预〔2020〕94号 ≥1.20 倍红线，且还款来源合法合规？
+    scope_chapters: [ch01, ch07, ch10]
+    is_team_pinned: true
+    status: pending
+    finding_detail: 核查表7-2专项债平衡表与表7-3全投资现金流测算口径完全一致，收入来源于真实厂房/研发租金及物业停车服务费，严禁虚增收入或违规兜底。
+    suggested_patch_block_id: ""
+    suggested_patch_html: ""
+
+  - id: rb_park_04
+    category: 出租率与租金下行敏感性压力测试
+    question: 第7章财务分析与第9章风险管控是否针对招商出租率下降（如 -10%/-15%）、租金单价波动与建安成本超支开展压力测试，验证极端情景下专项债 DSCR 仍 ≥1.0 且具备缓释预案？
+    scope_chapters: [ch07, ch09]
+    is_team_pinned: true
+    status: pending
+    finding_detail: 核查出租率爬坡假设（如运营第1年75%、第2年85%、第3年达稳态）是否审慎合理，敏感性分析表与招商兜底措施是否完整。
+    suggested_patch_block_id: ""
+    suggested_patch_html: ""
+
+  - id: rb_park_05
+    category: 园区入驻产业环保与能耗双控准入
+    question: 园区是否明确入驻企业环保负面清单、工业废水预处理纳管、VOCs废气治理、危废合规暂存、排污许可管理（国务院令第736号）以及屋顶分布式光伏与能耗双控指标？
+    scope_chapters: [ch05, ch08, ch09]
+    is_team_pinned: true
+    status: pending
+    finding_detail: 核查雨污分流、生产废水预处理、绿色工业建筑节能措施与入驻企业环评/排污许可衔接机制。
+    suggested_patch_block_id: ""
+    suggested_patch_html: ""

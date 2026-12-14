@@ -1,0 +1,55 @@
+pack_id: hospital
+version: "0.3.0"
+updated_at: "2026-12-13"
+description: 综合医院可研团队常驻可复用专家审校清单（新建医院项目自动继承 is_team_pinned=true 条目）
+
+rubrics:
+  - id: rb_hosp_01
+    category: 洁污分流与院感流线
+    question: 总图布局与医疗工艺流线是否严格落实 GB 51039-2014 洁污分流、医患分流、急诊独立出入口及发热门诊/感染科独立下风向“三区两通道”院感要求？
+    scope_chapters: [ch04, ch05, ch08]
+    is_team_pinned: true
+    status: pending
+    finding_detail: 核查门诊/医技/住院三级医疗街洁污通道是否物理隔离，洁净手术部与消毒供应中心是否设专用洁净/污物电梯，感染楼排风及预消毒污水是否独立设置。
+    suggested_patch_block_id: ""
+    suggested_patch_html: ""
+
+  - id: rb_hosp_02
+    category: 床均面积对标建标110-2021
+    question: 总建筑面积、床均建筑面积及七项医疗基本用房（急诊/门诊/医技/住院/保障/行政/院内生活）面积比例是否严格对标现行建标 110-2021（110–116 m²/床），有无误用已废止建标 110-2008？
+    scope_chapters: [ch01, ch03, ch05]
+    is_team_pinned: true
+    status: pending
+    finding_detail: 核查表1-1与表3-1面积分项之和是否与地上/地下总建筑面积精确闭合，超出基础指标的科研教学、发热门诊、地下车库及人防增量是否单列说明。
+    suggested_patch_block_id: ""
+    suggested_patch_html: ""
+
+  - id: rb_hosp_03
+    category: 大型医疗设备配置证与单列造价
+    question: 医疗设备购置费是否在投资估算表（表7-1）中与建筑安装工程费清晰单列，CT/MRI/PET-CT/直线加速器等甲乙类大型医用设备是否说明卫健委配置许可前置条件及机房屏蔽造价？
+    scope_chapters: [ch05, ch07, ch09]
+    is_team_pinned: true
+    status: pending
+    finding_detail: 核查医疗设备购置费单列与5%预备费计取基数一致，核医学/放疗直线加速器混凝土屏蔽防护和大型设备配置许可证审批风险均已揭示。
+    suggested_patch_block_id: ""
+    suggested_patch_html: ""
+
+  - id: rb_hosp_04
+    category: 双回路一级负荷与医用气体冗余
+    question: 洁净手术部、ICU、急诊抢救等一级负荷中特别重要负荷是否落实双路独立市电+应急柴油发电机+在线UPS（GB 55024-2022），医用氧气/真空吸引/压缩空气是否满足主/备/应急三源冗余（GB 50751-2012）？
+    scope_chapters: [ch05, ch06]
+    is_team_pinned: true
+    status: pending
+    finding_detail: 核查双电源切换时间、手术部IT隔离电源、柴油发电机储油与续航时间，以及医用气体站房安全间距与双路管网冗余设计。
+    suggested_patch_block_id: ""
+    suggested_patch_html: ""
+
+  - id: rb_hosp_05
+    category: 高烈度医疗建筑减隔震依据
+    question: 高烈度设防地区（8度区）新建综合医院是否依据国务院令第744号第16条与GB 55002-2021按重点设防类（乙类）采用隔震支座或减震阻尼器技术，并在表7-1中单列减隔震增量投资？
+    scope_chapters: [ch05, ch07, ch09]
+    is_team_pinned: true
+    status: pending
+    finding_detail: 核查门诊楼、医技楼、住院楼抗震设防类别与减隔震技术路线，确保发生设防地震时医院核心医疗救治功能不中断，且增量造价完整计入估算。
+    suggested_patch_block_id: ""
+    suggested_patch_html: ""

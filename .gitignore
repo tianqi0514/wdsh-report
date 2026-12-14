@@ -1,0 +1,39 @@
+# Python caches & build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# Node / frontend tooling
+node_modules/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Generated exports, runtime state & databases
+outputs/
+runtime_data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.log
+
+# Local packaging outputs (keep plugin/dist/ tracked!)
+/dist/
+build/
+*.tar.gz
+*.tgz
+
+# Local secrets (NEVER commit)
+.env
+.env.*
+.credentials.yaml

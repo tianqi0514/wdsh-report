@@ -1,0 +1,394 @@
+pack_id: edu-school
+version: "1.0.0"
+updated_at: "2026-12-12"
+
+# 确定性标准效力优先级（高 -> 低）：严禁由轻量模型自行猜优先级
+precedence_order:
+  - gb55_full_mandatory
+  - national_law_policy
+  - local_mandatory
+  - national_standard
+  - local_guideline
+  - superseded
+
+mandatory_clauses:
+  - id: MC-GB50099-4.3.2
+    ref_id: GB50099
+    code: GB 50099-2011
+    clause_no: "4.3.2"
+    title: 主要教学用房层数限制
+    chapter_scope: [ch04, ch05]
+    modality: mandatory
+    pdf_pages: p.17
+    check_slots: [building_height]
+    exact_text: 各类小学的主要教学用房不应设在四层以上，各类中学的主要教学用房不应设在五层以上。
+    requirement_summary: 中学主要教学用房≤5层、小学≤4层；须结合建筑控高与单体层数逐栋校核。
+
+  - id: MC-GB50099-4.2.3
+    ref_id: GB50099
+    code: GB 50099-2011
+    clause_no: "4.2.3"
+    title: 校园选址与周边环境安全卫生防护
+    chapter_scope: [ch04]
+    modality: mandatory
+    pdf_pages: p.14
+    check_slots: [site_area]
+    exact_text: 学校选址应避开地质灾害危险区、高压输电线路走廊、易燃易爆危险品仓库及污染噪声源，并满足安全防护与卫生隔离距离要求。
+    requirement_summary: 选址阶段须核查高压线、危险源、噪声、古树名木与地质安全边界。
+
+  - id: MC-GB50099-5.3.25
+    ref_id: GB50099
+    code: GB 50099-2011
+    clause_no: "5.3.25"
+    title: 实验室通风排风与安全疏散要求
+    chapter_scope: [ch05]
+    modality: mandatory
+    pdf_pages: p.28
+    check_slots: [above_ground_area]
+    exact_text: 化学实验室及其药品室应设置机械排风设施与事故通风系统，并配置紧急冲洗装置及安全疏散通道；有害气体排放须满足环保标准。
+    requirement_summary: 1#实验楼等实验教学用房须明确排风、事故通风与安全防护措施。
+
+  - id: MC-GB50099-3.2.1
+    ref_id: GB50099
+    code: GB 50099-2011
+    clause_no: "3.2.1"
+    title: 中小学校班额上限控制
+    chapter_scope: [ch01, ch03]
+    modality: mandatory
+    pdf_pages: p.10
+    check_slots: [class_count, students_per_class, total_students]
+    exact_text: 完全中学每班学生数不宜超过50人，北京市近期按每班不超过45人控制。
+    requirement_summary: 核定办学规模与在校生总数须严格遵循班额上限（北京完中≤45人/班）。
+
+  - id: MC-GB55020-3.1.1
+    ref_id: GB55020
+    code: GB 55020-2021
+    clause_no: "3.1.1"
+    title: 建筑给水排水与节水通用规范（全文强制）
+    chapter_scope: [ch05, ch08]
+    modality: mandatory
+    pdf_pages: p.4
+    check_slots: [total_area]
+    exact_text: 建筑给水排水与节水工程应满足供水安全、排水通畅、防止污染及高效节水要求，新建民用建筑全部采用节水型用水器具（优先一级水效）。
+    requirement_summary: 全文强制通用规范，已替代旧版 GBJ50015-2003 / GB 50015-2003 强制性条文。
+
+  - id: MC-GB55037-2.1.1
+    ref_id: GB55037
+    code: GB 55037-2022
+    clause_no: "2.1.1"
+    title: 建筑防火通用规范（全文强制优先）
+    chapter_scope: [ch05, ch06]
+    modality: mandatory
+    pdf_pages: p.5
+    check_slots: [above_ground_area, underground_area, building_height]
+    exact_text: 建筑防火设计应依据建筑使用性质、高度及耐火等级确定防火分区、安全疏散、消防救援与灭火设施配置，全文强制效力高于旧版 GB 50016-2014 对应条文。
+    requirement_summary: 全文强制防火底线，校核地下耐火一级、地上二级、消防水池容积及自动喷淋/报警系统。
+
+  - id: MC-GB55001-2.1.1
+    ref_id: GB55001
+    code: GB 55001-2021
+    clause_no: "2.1.1"
+    title: 工程结构通用规范（设计工作年限与安全等级）
+    chapter_scope: [ch05]
+    modality: mandatory
+    pdf_pages: p.3
+    check_slots: [above_ground_area, building_height]
+    exact_text: 普通房屋和构筑物主体结构设计工作年限不应低于50年；人员密集的教育建筑须按重点设防要求确定结构安全等级与可靠性指标。
+    requirement_summary: 结构体系方案须明确50年设计工作年限与安全等级。
+
+  - id: MC-GB55002-2.1.1
+    ref_id: GB55002
+    code: GB 55002-2021
+    clause_no: "2.1.1"
+    title: 建筑与市政工程抗震通用规范（教育建筑重点设防）
+    chapter_scope: [ch04, ch05]
+    modality: mandatory
+    pdf_pages: p.3
+    check_slots: [geotech_bearing]
+    exact_text: 中小学校教学用房、学生宿舍和食堂等人员密集教育建筑的抗震设防类别不应低于重点设防类（乙类），须按规定采取抗震与减隔震构造措施。
+    requirement_summary: 重点设防类（乙类）抗震设计，须结合场地类别与地勘报告复核抗震构造措施。
+
+  - id: MC-GB55003-2.1.1
+    ref_id: GB55003
+    code: GB 55003-2021
+    clause_no: "2.1.1"
+    title: 建筑与市政地基基础通用规范（岩土勘察前置要求）
+    chapter_scope: [ch04, ch05]
+    modality: mandatory
+    pdf_pages: p.3
+    check_slots: [geotech_bearing]
+    exact_text: 地基基础工程设计前必须进行岩土工程勘察，未取得正式工程地质勘察报告前不得编造地基承载力特征值及持力层结论。
+    requirement_summary: 校核地基承载力特征值来源；缺失正式地勘报告时必须诚实留白。
+
+  - id: MC-GB55024-3.1.1
+    ref_id: GB55024
+    code: GB 55024-2022
+    clause_no: "3.1.1"
+    title: 建筑电气与智能化通用规范（负荷分级与双电源供电）
+    chapter_scope: [ch05]
+    modality: mandatory
+    pdf_pages: p.4
+    check_slots: [hvac_load_kw]
+    exact_text: 民用建筑供配电系统应按负荷重要性分级供电；消防用电设备与重要机房应具备可靠双电源保障，变配电装机容量须满足暖通地源热泵冬季峰值配电负荷。
+    requirement_summary: 核查供配电负荷等级、双电源保障及变压器装机容量与暖通负荷接口一致。
+
+  - id: MC-GB55019-2.1.1
+    ref_id: GB55019
+    code: GB 55019-2021
+    clause_no: "2.1.1"
+    title: 建筑与市政工程无障碍通用规范（教育建筑无障碍流线）
+    chapter_scope: [ch05]
+    modality: mandatory
+    pdf_pages: p.4
+    check_slots: [total_area]
+    exact_text: 新建中小学校主要出入口、教学楼、实验楼、风雨操场及室外场地应设置连贯无障碍通行流线，无障碍坡道坡度不应大于1:12，并配置无障碍电梯与卫生间。
+    requirement_summary: 校核教学楼与地下车库无障碍坡道、无障碍电梯及无障碍卫生间配置。
+
+  - id: MC-GB55030-2.0.1
+    ref_id: GB55030
+    code: GB 55030-2022
+    clause_no: "2.0.1"
+    title: 建筑与市政工程防水通用规范（地下与屋面防水年限）
+    chapter_scope: [ch05]
+    modality: mandatory
+    pdf_pages: p.3
+    check_slots: [underground_area]
+    exact_text: 地下工程防水设计工作年限不应低于工程结构设计工作年限，建筑屋面工程防水设计工作年限不应低于20年，地下车库及屋面运动场按一级防水设防。
+    requirement_summary: 校核地下室与屋面运动场一级防水设防道数及相应估算费用。
+
+  - id: MC-GB55036-3.0.1
+    ref_id: GB55036
+    code: GB 55036-2022
+    clause_no: "3.0.1"
+    title: 消防设施通用规范（消防给水与水池水箱）
+    chapter_scope: [ch05, ch06]
+    modality: mandatory
+    pdf_pages: p.5
+    check_slots: [total_area]
+    exact_text: 消防给水系统应保证火灾延续时间内的消防用水量与水压，设置有效容积达标的地下消防水池及屋顶高位消防水箱（多层公共建筑不应小于18m³）。
+    requirement_summary: 校核消防水池容积、屋顶高位消防水箱及自动喷淋/报警配置。
+
+  - id: MC-GWY-744-16
+    ref_id: GWY-744
+    code: 国务院令第744号
+    clause_no: "第16条"
+    title: 建设工程抗震管理条例（两区八大类减隔震强条）
+    chapter_scope: [ch05, ch07, ch09]
+    modality: mandatory
+    pdf_pages: 第16条
+    check_slots: [above_ground_area, eng_cost]
+    exact_text: 位于高烈度设防地区（如北京8度区）、地震重点监视防御区的新建学校、幼儿园、医院等“两区八大类”建筑，应当按照国家有关规定采用隔震减震等技术，保证发生设防地震时能够满足正常使用要求。
+    requirement_summary: 北京8度区新建学校强制采用阻尼器/屈曲约束支撑等减隔震技术，并在投资估算中计列专项增量。
+
+  - id: MC-BJ-1309
+    ref_id: BJ-1309
+    code: 京发改〔2023〕1309号
+    clause_no: "全篇核心条款"
+    title: 新能源供热高质量发展与 30% 市政府投资补助
+    chapter_scope: [ch05, ch07, ch08]
+    modality: mandatory
+    pdf_pages: 全文
+    check_slots: [hvac_load_kw, renewable_energy_cost, renewable_subsidy]
+    exact_text: 禁止新建独立燃气锅炉；耦合常规能源供热方案中新能源和可再生能源装机占比不低于60%，达到60%及以上给予新能源建设投资30%的市政府固定资产投资补助支持，并接入市新能源监管平台。
+    requirement_summary: 核查可再生能源供热装机占比（≥60%）及 30% 补助资金测算与监管平台接入要求。
+
+  - id: MC-DB11-685-4.2.3
+    ref_id: DB11-685
+    code: DB11/685-2021
+    clause_no: "4.2.3"
+    title: 雨水控制与利用工程设计规范（海绵城市调蓄与控制率）
+    chapter_scope: [ch05, ch08]
+    modality: mandatory
+    pdf_pages: §4.2.3
+    check_slots: [site_area]
+    exact_text: 建设用地硬化面积超过10000m²的新建项目，应按每千平方米硬化面积配建不少于50m³的雨水调蓄设施，年径流总量控制率达到85%及以上。
+    requirement_summary: 核查硬化面积、雨水调蓄池容积（≥50m³/1000m²硬化面积）、下凹绿地与透水铺装率。
+
+  - id: MC-BJ-GREEN
+    ref_id: BJ-GREEN
+    code: 北京市建筑绿色发展条例
+    clause_no: "政府投资绿建三星要求"
+    title: 北京市政府投资学校绿色建筑三星标准
+    chapter_scope: [ch05, ch07, ch08]
+    modality: mandatory
+    pdf_pages: 全文
+    check_slots: [total_area, eng_cost]
+    exact_text: 北京市政府投资新建学校应执行绿色建筑三星标准，外墙保温采用A级不燃材料，绿色建材应用比例不低于70%，并在投资估算中统筹落实增量费用。
+    requirement_summary: 核查绿建三星技术路线、≥70% 绿色建材应用及估算单列增量费用。
+
+  - id: MC-RF-106-2.1
+    ref_id: RF-106
+    code: 京人防发〔2020〕106号
+    clause_no: "2.1"
+    title: 配建人防工程面积指标计算规则（9%底线）
+    chapter_scope: [ch03, ch05]
+    modality: mandatory
+    pdf_pages: 第2.1条
+    check_slots: [above_ground_area, far, civil_defense_area, air_defense_parking]
+    exact_text: 规划容积率 r ≤ 1.5 时，新建民用建筑配建人防工程面积指标不小于地上建筑面积的 9%。
+    requirement_summary: 确定性校核人防配建面积 ≥ 地上建面 × 9% 及平战结合车位口径一致。
+
+  - id: MC-EDU-01-5.2
+    ref_id: EDU-01
+    code: 京教建〔2018〕11号
+    clause_no: "5.2"
+    title: 北京市中小学校办学条件标准（使用面积系数与用地指标）
+    chapter_scope: [ch03, ch04]
+    modality: mandatory
+    pdf_pages: 第5.2条
+    check_slots: [site_area, above_ground_area, land_per_student, area_per_student]
+    exact_text: 中学服务半径不大于1000m、每班不超过45人；教学用房使用面积系数取0.55，办公管理用房取0.70，生活服务用房取0.75。
+    requirement_summary: 核对生均用地、生均建面与使用面积折算系数，用地不足时须论证地下复合利用方案。
+
+  - id: MC-EDU-02
+    ref_id: EDU-02
+    code: 京教建〔2022〕2号
+    clause_no: "设备用房占比上限"
+    title: 勤俭节约中小学校功能建设红线（设备用房≤7%）
+    chapter_scope: [ch03, ch05]
+    modality: mandatory
+    pdf_pages: 全文
+    check_slots: [total_area, underground_area]
+    exact_text: 周边市政条件基本完善时，中小学校设备用房建筑面积原则上不超过总建筑面积的 7%。
+    requirement_summary: 核查地下设备机房面积占比不突破 7% 财评审查红线。
+
+  - id: MC-BJ-16
+    ref_id: BJ-16
+    code: 京政办发〔2022〕16号
+    clause_no: "装配式预制率要求"
+    title: 政府投资新建建筑装配式实施意见
+    chapter_scope: [ch05, ch07]
+    modality: mandatory
+    pdf_pages: 全文
+    check_slots: [above_ground_area]
+    exact_text: 新立项政府投资的地上建筑面积3000m²以上新建建筑应采用装配式建筑，单体预制装配率不低于40%。
+    requirement_summary: 核查各教学/实验/综合楼单体装配式构件范围与 ≥40% 预制率。
+
+  - id: MC-GB55015-2.0.1
+    ref_id: GB55015
+    code: GB 55015-2021
+    clause_no: "2.0.1"
+    title: 建筑节能与可再生能源利用通用规范（全文强制）
+    chapter_scope: [ch05, ch08]
+    modality: mandatory
+    pdf_pages: p.3
+    check_slots: [total_area]
+    exact_text: 新建建筑应开展建筑碳排放计算分析，落实围护结构热工性能与可再生能源利用强制要求。
+    requirement_summary: 第5章节能与第8章影响效果分析须包含建筑能耗与碳排放定量分析。
+
+# V10 废止/被替代旧标准自动拦截与一键升级映射表
+superseded_standards:
+  - old_code: GBJ50015-2003
+    aliases: ["GBJ 50015-2003"]
+    old_title: 建筑给水排水设计规范（2003版）
+    new_code: GB 55020-2021
+    new_title: 建筑给水排水与节水通用规范
+    companion_code: GB 50015-2019
+    reason: 旧版给排水规范 GBJ50015-2003 已废止，强制性内容全面升级为全文强制通用规范 GB 55020-2021（配套 GB 50015-2019）。
+    severity: blocker
+
+  - old_code: GB 50015-2003
+    aliases: ["GB50015-2003", "GB 50015-2009"]
+    old_title: 建筑给水排水设计规范（2003/2009版）
+    new_code: GB 55020-2021
+    new_title: 建筑给水排水与节水通用规范
+    companion_code: GB 50015-2019
+    reason: 旧版给排水规范已废止，须执行全文强制通用规范 GB 55020-2021（配套 GB 50015-2019）。
+    severity: blocker
+
+  - old_code: GB 50016-2014
+    aliases: ["GB50016-2014", "GB 50016-2006", "GB50016-2006"]
+    old_title: 建筑设计防火规范（2014版）
+    new_code: GB 55037-2022
+    new_title: 建筑防火通用规范
+    companion_code: GB 50016-2014（2018年版非强条参考）
+    reason: GB 55037-2022 已自 2023-06-01 起实施并废止 GB 50016-2014 全部强制性条文，可研强条引用须优先升级为 GB 55037-2022。
+    severity: blocker
+
+  - old_code: GB50016-2014
+    aliases: []
+    old_title: 建筑设计防火规范（2014版）
+    new_code: GB 55037-2022
+    new_title: 建筑防火通用规范
+    reason: 防火强制条文已由 GB 55037-2022 全文强制通用规范替代。
+    severity: blocker
+
+  - old_code: GBJ99-86
+    aliases: ["GBJ 99-86", "GBJ99-1986"]
+    old_title: 中小学校建筑设计规范（1986版）
+    new_code: GB 50099-2011
+    new_title: 中小学校设计规范
+    reason: GBJ 99-86 已被现行 GB 50099-2011 全面替代。
+    severity: blocker
+
+  - old_code: GB 50034-2013
+    aliases: ["GB50034-2013"]
+    old_title: 建筑照明设计标准（2013版）
+    new_code: GB 50034-2024
+    new_title: 建筑照明设计标准（2024版）
+    reason: GB 50034-2024 已实施并代替 GB 50034-2013。
+    severity: major
+
+  - old_code: GB 50500-2013
+    aliases: ["GB50500-2013"]
+    old_title: 建设工程工程量清单计价规范（2013版）
+    new_code: GB/T 50500-2024
+    new_title: 建设工程工程量清单计价标准
+    reason: GB/T 50500-2024 自 2025-09-01 实施并代替 GB 50500-2013。
+    severity: major
+
+  - old_code: CECA/GC 2-2015
+    aliases: ["CECA/GC2-2015"]
+    old_title: 建设项目设计概算编审规程（2015版）
+    new_code: T/CCEAS 005-2023
+    new_title: 建设项目设计概算编审规范
+    reason: 已被 T/CCEAS 005-2023 替代。
+    severity: major
+
+  - old_code: DB11/685-2013
+    aliases: ["DB11 685-2013", "DB11/685-2009"]
+    old_title: 雨水控制与利用工程设计规范（旧版）
+    new_code: DB11/685-2021
+    new_title: 雨水控制与利用工程设计规范（2021版）
+    reason: 北京市雨水海绵地方标准已更新至 DB11/685-2021。
+    severity: blocker
+
+  - old_code: 计价格〔1999〕1283号
+    aliases: ["计价格[1999]1283号"]
+    old_title: 建设项目前期工作咨询收费暂行规定
+    new_code: 发改价格〔2015〕299号
+    new_title: 关于进一步放开建设项目专业服务价格的通知
+    reason: 计价格〔1999〕1283号已正式废止，前期咨询费实行市场调节价。
+    severity: major
+
+  - old_code: 计价格〔2002〕10号
+    aliases: ["计价格[2002]10号"]
+    old_title: 工程勘察设计收费管理规定
+    new_code: 发改价格〔2015〕299号
+    new_title: 关于进一步放开建设项目专业服务价格的通知
+    reason: 勘察设计收费已放开实行市场调节价，不得作为强制计费依据。
+    severity: major
+
+  - old_code: 发改价格〔2007〕670号
+    aliases: ["发改价格[2007]670号"]
+    old_title: 建设工程监理与相关服务收费管理规定
+    new_code: 发改价格〔2015〕299号
+    new_title: 关于进一步放开建设项目专业服务价格的通知
+    reason: 监理服务收费已放开实行市场调节价，不得作为强制计费依据。
+    severity: major
+
+  - old_code: 计价格〔2002〕1980号
+    aliases: ["计价格[2002]1980号"]
+    old_title: 招标代理服务收费管理暂行办法
+    new_code: 发改价格〔2015〕299号
+    new_title: 关于进一步放开建设项目专业服务价格的通知
+    reason: 招标代理服务费已放开实行市场调节价。
+    severity: major
+
+  - old_code: 发改投资规〔2022〕632号
+    aliases: ["发改投资规[2022]632号"]
+    old_title: 国家发展改革委投资咨询评估管理办法（2022版）
+    new_code: 发改投资规〔2025〕1362号
+    new_title: 国家发展改革委关于修订印发委托投资咨询评估管理办法的通知
+    reason: 已由发改投资规〔2025〕1362号替代。
+    severity: major

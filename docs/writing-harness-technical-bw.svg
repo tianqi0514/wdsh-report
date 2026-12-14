@@ -1,0 +1,327 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1520 1000" width="1520" height="1000" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', ui-monospace, SFMono-Regular, Menlo, monospace">
+  <defs>
+    <!-- 实心黑色箭头 -->
+    <marker id="arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 8.5 5 L 0 8.8 z" fill="#111111"/>
+    </marker>
+    <!-- 灰色箭头（虚线/辅助流） -->
+    <marker id="arrGray" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 8.5 5 L 0 8.8 z" fill="#52525B"/>
+    </marker>
+  </defs>
+
+  <!-- 纯白画布 -->
+  <rect width="1520" height="1000" fill="#FFFFFF"/>
+
+  <!-- ==================== 顶部标题栏 ==================== -->
+  <rect x="24" y="16" width="1472" height="58" fill="#111111"/>
+  <text x="40" y="42" fill="#FFFFFF" font-size="18.5" font-weight="700" letter-spacing="0.6">可研报告智能写作系统（Writing Harness）— 技术架构全景图（统一方案 C · 黑白工程版）</text>
+  <text x="40" y="62" fill="#D4D4D8" font-size="11.5">唯一事实真相源（报告上下文.db）· 50 份标准双层检索 · 3 波次 Python 确定性调度 · DeepSeek Flash (90%) + Reasoner (10%)</text>
+
+  <!-- 四栏列标题 -->
+  <text x="32" y="96" fill="#111111" font-size="12.5" font-weight="700">第一栏：外部输入与多源知识检索</text>
+  <line x1="32" y1="102" x2="332" y2="102" stroke="#111111" stroke-width="1.5"/>
+
+  <text x="372" y="96" fill="#111111" font-size="12.5" font-weight="700">第二栏：行业资产包、事实库与计算运行时</text>
+  <line x1="372" y1="102" x2="692" y2="102" stroke="#111111" stroke-width="1.5"/>
+
+  <text x="732" y="96" fill="#111111" font-size="12.5" font-weight="700">第三栏：波次调度、写作执行与硬拦截门禁</text>
+  <line x1="732" y1="102" x2="1152" y2="102" stroke="#111111" stroke-width="1.5"/>
+
+  <text x="1192" y="96" fill="#111111" font-size="12.5" font-weight="700">第四栏：独立盲审、交付编译与回读闭环</text>
+  <line x1="1192" y1="102" x2="1488" y2="102" stroke="#111111" stroke-width="1.5"/>
+
+  <!-- ==================== 第一栏：外部输入与多源检索 ==================== -->
+  <!-- 节点1：客户原始输入 -->
+  <rect x="32" y="116" width="300" height="106" fill="#FFFFFF" stroke="#111111" stroke-width="1.5"/>
+  <rect x="32" y="116" width="300" height="24" fill="#F4F4F5" stroke="#111111" stroke-width="1.5"/>
+  <text x="42" y="132" fill="#111111" font-size="12" font-weight="700">节点1. 客户原始资料目录 (inputs/)</text>
+  <text x="42" y="158" fill="#18181B" font-size="11">• PDF / Word / Excel（批复、规划条件、地勘）</text>
+  <text x="42" y="176" fill="#18181B" font-size="11">• 解析入库 → materials 原文表（带页码行号）</text>
+  <text x="42" y="194" fill="#52525B" font-size="10.5">• 一级权威事实来源 · 只读原件严禁覆盖</text>
+
+  <!-- 节点2：技术标准库 -->
+  <rect x="32" y="246" width="300" height="186" fill="#FFFFFF" stroke="#111111" stroke-width="1.5"/>
+  <rect x="32" y="246" width="300" height="24" fill="#F4F4F5" stroke="#111111" stroke-width="1.5"/>
+  <text x="42" y="262" fill="#111111" font-size="12" font-weight="700">节点2. 技术标准库（约 50 本 / 2.5 万条款）</text>
+  <text x="42" y="286" fill="#18181B" font-size="11" font-weight="700">标准 JSONL 图谱包（只读事实源）</text>
+  <text x="42" y="304" fill="#18181B" font-size="11">• standard.json（版本哈希 + 检索写作契约）</text>
+  <text x="42" y="321" fill="#18181B" font-size="11">• sources.jsonl（唯一权威原文 + PDF 页码）</text>
+  <text x="42" y="338" fill="#18181B" font-size="11">• 目录树 / 规则强条 / 附表 / 计算公式</text>
+  <text x="42" y="355" fill="#18181B" font-size="11">• relations.jsonl（条文说明/附表/例外关联边）</text>
+  <text x="42" y="372" fill="#18181B" font-size="11">• standard_precedence.yaml（替代优先级表）</text>
+  <text x="42" y="392" fill="#52525B" font-size="10.5">  全文强制 GB 55xxx &gt; 地方强标 &gt; 现行国标 &gt; 废止</text>
+  <text x="42" y="410" fill="#52525B" font-size="10.5">• mandatory_official.yaml（人工核定强条清单）</text>
+
+  <!-- 节点3：L2 混合检索工具 -->
+  <rect x="32" y="458" width="300" height="218" fill="#FFFFFF" stroke="#111111" stroke-width="2"/>
+  <rect x="32" y="458" width="300" height="26" fill="#111111"/>
+  <text x="42" y="475" fill="#FFFFFF" font-size="12" font-weight="700">节点3. 二级冷检索工具: std_query (20ms)</text>
+  <text x="42" y="502" fill="#18181B" font-size="11" font-weight="700">切片粒度：1 条正文条款 = 1 个检索文档</text>
+  <text x="42" y="520" fill="#18181B" font-size="11">1. 专业硬过滤：50 本 → 本小节 3–6 本（&lt;1ms）</text>
+  <text x="42" y="538" fill="#18181B" font-size="11">2. 词法路：SQLite FTS5 + jieba 分词（~2ms）</text>
+  <text x="42" y="556" fill="#18181B" font-size="11">3. 向量路：50MB 内存向量点积（~10ms）</text>
+  <text x="42" y="574" fill="#18181B" font-size="11">4. 融合排序：RRF + GB 55xxx 优先级加权</text>
+  <text x="42" y="592" fill="#18181B" font-size="11">5. 邻接表 O(1) 图谱扩展（~1ms）：</text>
+  <text x="42" y="609" fill="#52525B" font-size="10.5">   自动拼装正文 + 条文说明 + 整表 + 公式 + 页码</text>
+  <rect x="42" y="622" width="280" height="42" fill="#F4F4F5" stroke="#111111" stroke-width="1"/>
+  <text x="50" y="639" fill="#111111" font-size="10.5" font-weight="700">接口：std_query(查询词, 专业, top_k=3)</text>
+  <text x="50" y="655" fill="#52525B" font-size="10">直返前 3 条完整原文（约 1.5K 字 · 零二次失真）</text>
+
+  <!-- 节点4：外部多源检索 -->
+  <rect x="32" y="704" width="300" height="156" fill="#FFFFFF" stroke="#111111" stroke-width="1.5"/>
+  <rect x="32" y="704" width="300" height="24" fill="#F4F4F5" stroke="#111111" stroke-width="1.5"/>
+  <text x="42" y="720" fill="#111111" font-size="12" font-weight="700">节点4. 多源检索：内库与公网搜索</text>
+  <text x="42" y="746" fill="#18181B" font-size="11">• 二级权威：官方公网（.gov.cn / 统计年鉴）</text>
+  <text x="42" y="764" fill="#52525B" font-size="10.5">  强制记录原文链接与发布日期</text>
+  <text x="42" y="784" fill="#18181B" font-size="11">• 三级权威：企业内部库（历史案例 / 造价库）</text>
+  <text x="42" y="802" fill="#52525B" font-size="10.5">  仅复用论证框架与单价区间，严禁搬运历史数值</text>
+  <text x="42" y="822" fill="#18181B" font-size="11">• 四级权威：一般公网（研报/报价，仅作背景）</text>
+  <text x="42" y="844" fill="#111111" font-size="10.5" font-weight="700">冲突铁律：低级别来源严禁覆盖一级客户与国标</text>
+
+  <!-- ==================== 第二栏：行业包、唯一事实库与计算 ==================== -->
+  <!-- 节点5：行业资产包 -->
+  <rect x="372" y="116" width="320" height="196" fill="#FFFFFF" stroke="#111111" stroke-width="1.5"/>
+  <rect x="372" y="116" width="320" height="24" fill="#F4F4F5" stroke="#111111" stroke-width="1.5"/>
+  <text x="382" y="132" fill="#111111" font-size="12" font-weight="700">节点5. 行业资产包 packs/&lt;行业&gt;/ (物理隔离)</text>
+  <text x="382" y="156" fill="#18181B" font-size="11">• pack.yaml：波次映射 / 专业→3–6本标准剪枝</text>
+  <text x="382" y="174" fill="#18181B" font-size="11">• 章节规范：10行法定清单 + 5条负向禁令</text>
+  <text x="382" y="192" fill="#18181B" font-size="11">• examples/：过审脱敏标杆范例章</text>
+  <rect x="382" y="204" width="300" height="58" fill="#F4F4F5" stroke="#111111" stroke-width="1.2"/>
+  <text x="392" y="221" fill="#111111" font-size="11" font-weight="700">一级编译热引用：references/hot_standards.md</text>
+  <text x="392" y="238" fill="#18181B" font-size="10.5">按高频条号清单从节点2自动编译（≤4K 字）</text>
+  <text x="392" y="253" fill="#52525B" font-size="10">覆盖80%高频条款 · 零检索 · 命中提示词缓存</text>
+  <text x="382" y="280" fill="#18181B" font-size="11">• review_cases/：历史专家评审意见回归集</text>
+  <text x="382" y="298" fill="#18181B" font-size="11">• reference.docx：政府报批 Word 排版模板</text>
+
+  <!-- 节点6：报告上下文.db -->
+  <rect x="372" y="336" width="320" height="184" fill="#FFFFFF" stroke="#111111" stroke-width="2.2"/>
+  <rect x="372" y="336" width="320" height="26" fill="#111111"/>
+  <text x="382" y="353" fill="#FFFFFF" font-size="12" font-weight="700">节点6. 报告上下文.db（唯一事实真相源）</text>
+  <text x="382" y="380" fill="#18181B" font-size="11">• materials 表：客户原文切片与页码出处</text>
+  <text x="382" y="398" fill="#18181B" font-size="11">• slots 表：原始事实 + 派生指标（含缺失标记）</text>
+  <text x="382" y="416" fill="#18181B" font-size="11">• blanks / v_conflicts：资料缺口与冲突台账</text>
+  <text x="382" y="434" fill="#18181B" font-size="11">• evaluations 表：独立审核判定单落库</text>
+  <line x1="382" y1="446" x2="682" y2="446" stroke="#D4D4D8" stroke-width="1"/>
+  <text x="382" y="464" fill="#18181B" font-size="11">• section_contract.yaml：跨章核心方案契约</text>
+  <text x="382" y="482" fill="#18181B" font-size="11">• decisions.log：客户决策指令追加日志</text>
+  <text x="382" y="502" fill="#52525B" font-size="10.5">• xref_index.json：编译期自动派生倒排索引</text>
+
+  <!-- 节点7：确定性计算模块 -->
+  <rect x="372" y="544" width="320" height="132" fill="#FFFFFF" stroke="#111111" stroke-width="1.5"/>
+  <rect x="372" y="544" width="320" height="24" fill="#F4F4F5" stroke="#111111" stroke-width="1.5"/>
+  <text x="382" y="560" fill="#111111" font-size="12" font-weight="700">节点7. 分专业确定性计算模块 (calc)</text>
+  <text x="382" y="586" fill="#18181B" font-size="11">• 读 slots → 0.1秒重算面积/容积率/投资/IRR</text>
+  <text x="382" y="604" fill="#18181B" font-size="11">• 写回 slots 并自动生成全篇标准附表</text>
+  <text x="382" y="622" fill="#18181B" font-size="11">• 缺失值传播：遇缺项优雅标缺失、绝不填 0</text>
+  <text x="382" y="640" fill="#18181B" font-size="11">• 敏感性分析：自动排序影响最大的前 5 项事实</text>
+  <text x="382" y="660" fill="#52525B" font-size="10.5">彻底杜绝 DeepSeek Flash 心算或跨表插值</text>
+
+  <!-- 节点8：运行时与工作区服务 -->
+  <rect x="372" y="704" width="320" height="156" fill="#FFFFFF" stroke="#111111" stroke-width="1.5"/>
+  <rect x="372" y="704" width="320" height="24" fill="#F4F4F5" stroke="#111111" stroke-width="1.5"/>
+  <text x="382" y="720" fill="#111111" font-size="12" font-weight="700">节点8. 报告运行时与工作区服务 (MCP)</text>
+  <text x="382" y="746" fill="#18181B" font-size="11">• 版本管理：状态查看 / 差异比对 / 打快照 /</text>
+  <text x="382" y="763" fill="#18181B" font-size="11">            构建输出 (report-runtime)</text>
+  <text x="382" y="784" fill="#18181B" font-size="11">• 写作接口：取节数据包 / 交稿 (submit_draft)</text>
+  <text x="382" y="802" fill="#18181B" font-size="11">• 改稿保护：补丁提议（锁定人工修改段落）</text>
+  <text x="382" y="820" fill="#18181B" font-size="11">• 台账管理：回改任务 / 影响面分析 /</text>
+  <text x="382" y="838" fill="#18181B" font-size="11">            留白清单 / 冲突列表</text>
+
+  <!-- ==================== 第三栏：调度、写作与硬门禁 ==================== -->
+  <!-- 节点9：3波次确定性调度器 -->
+  <rect x="732" y="116" width="420" height="132" fill="#FFFFFF" stroke="#111111" stroke-width="1.5"/>
+  <rect x="732" y="116" width="420" height="24" fill="#F4F4F5" stroke="#111111" stroke-width="1.5"/>
+  <text x="742" y="132" fill="#111111" font-size="12" font-weight="700">节点9. 三波次确定性调度脚本（取代常驻主理人）</text>
+  <text x="742" y="156" fill="#18181B" font-size="11">• 第一波（基础方案）：第2/3/4/5章 → 回写工程量 + 重算</text>
+  <text x="742" y="174" fill="#18181B" font-size="11">• 第二波（测算评估）：第6/7/8/9章（多分支并行撰稿）</text>
+  <text x="742" y="192" fill="#18181B" font-size="11">• 第三波（总纲收口）：第1章概述、第10章结论与建议</text>
+  <text x="742" y="212" fill="#52525B" font-size="10.5">• 仅在“开工定契约 / 跨章重大冲突”按需调强模型或总工拍板</text>
+  <text x="742" y="230" fill="#52525B" font-size="10.5">• 零 Token 调度开销 · 根除主理人越权串台风险</text>
+
+  <!-- 节点10：确定性上下文装配器 -->
+  <rect x="732" y="270" width="420" height="122" fill="#FFFFFF" stroke="#111111" stroke-width="1.5"/>
+  <rect x="732" y="270" width="420" height="24" fill="#F4F4F5" stroke="#111111" stroke-width="1.5"/>
+  <text x="742" y="286" fill="#111111" font-size="12" font-weight="700">节点10. 上下文装配器（严控 ≤28K 字 · 缓存优先）</text>
+  <text x="742" y="310" fill="#18181B" font-size="11">固定前缀（命中缓存）：写作宪章 + 核心事实 + 跨章方案契约</text>
+  <text x="742" y="328" fill="#18181B" font-size="11">本章注入：一级热标准（≤4K）+ 1份标杆范例 + 5条负向禁令</text>
+  <text x="742" y="346" fill="#18181B" font-size="11">防堆料补丁：写前 3–5 条极简论点提纲（取代重型映射 JSON）</text>
+  <text x="742" y="364" fill="#52525B" font-size="10.5">预留约 6K 空间给正文生成与自愈，确保 Flash 处于黄金窗口</text>
+
+  <!-- 节点11：通用章节写手 -->
+  <rect x="732" y="416" width="420" height="170" fill="#FFFFFF" stroke="#111111" stroke-width="2"/>
+  <rect x="732" y="416" width="420" height="26" fill="#111111"/>
+  <text x="742" y="433" fill="#FFFFFF" font-size="12" font-weight="700">节点11. 章节写手（模型一：DeepSeek Flash · 90%流量）</text>
+  <text x="742" y="460" fill="#18181B" font-size="11">• 写入章节正文：teams/write/&lt;节号&gt;.md（一次只写指定节）</text>
+  <text x="742" y="478" fill="#18181B" font-size="11">• 内联锚点：{{变量槽位}} + [^std:标准#条号 "逐字摘录"]</text>
+  <text x="742" y="496" fill="#18181B" font-size="11">• 合规标签：&lt;!-- verdict: 条款=...; 结论=六态; 依赖=... --&gt;</text>
+  <text x="742" y="514" fill="#18181B" font-size="11">• 80% 高频直读一级热引用；20% 长尾直调节点3冷检索</text>
+  <rect x="742" y="526" width="400" height="48" fill="#F4F4F5" stroke="#111111" stroke-width="1" stroke-dasharray="4,2"/>
+  <text x="752" y="544" fill="#111111" font-size="11" font-weight="700">按需临时探索子代理（15% 复杂多跳场景 · 用完即销毁）</text>
+  <text x="752" y="562" fill="#52525B" font-size="10.5">跨 6–8 本标准交叉排查 / 大 PDF (&gt;15页) / 公网调研 → 返回 ≤800字摘要</text>
+
+  <!-- 节点12：交稿硬拦截门禁 -->
+  <rect x="732" y="616" width="420" height="244" fill="#FFFFFF" stroke="#111111" stroke-width="2.2"/>
+  <rect x="732" y="616" width="420" height="26" fill="#111111"/>
+  <text x="742" y="633" fill="#FFFFFF" font-size="12" font-weight="700">节点12. 交稿硬拦截门禁（原质检角色下沉为代码）</text>
+  <text x="742" y="658" fill="#18181B" font-size="11" font-weight="700">合并 4 个机检脚本至 submit_draft 服务端（&lt;3秒 · 零 Token）</text>
+  <text x="742" y="678" fill="#18181B" font-size="11">• V1 引文核验：逐字摘录须命中原文库，自动登记 PDF 页码</text>
+  <text x="742" y="696" fill="#18181B" font-size="11">• V2 数值追踪：正文数字必须来自事实槽位/计算或同句摘录</text>
+  <text x="742" y="714" fill="#18181B" font-size="11">• V3 缺口双向诚实：缺事实必标“资料不足”；已确认禁标</text>
+  <text x="742" y="732" fill="#18181B" font-size="11">• V4 四级权威度防串值 · V5 全篇同条款合规结论一致性</text>
+  <text x="742" y="750" fill="#18181B" font-size="11">• V6 强条覆盖率达标 · V7 人工修改段落保护锁</text>
+  <line x1="742" y1="762" x2="1142" y2="762" stroke="#111111" stroke-width="1"/>
+  <text x="742" y="780" fill="#111111" font-size="11" font-weight="700">失败自愈路由（三段式精准报错：位置 + 原因 + 替换动作）：</text>
+  <text x="742" y="798" fill="#18181B" font-size="10.5">• 第 1–2 轮：回流 DeepSeek Flash 定向局部修补</text>
+  <text x="742" y="815" fill="#18181B" font-size="10.5">• 第 3 轮：自动升级 DeepSeek Reasoner 兜底修复</text>
+  <text x="742" y="832" fill="#52525B" font-size="10.5">• 满 3 轮仍未过：输出升级说明交人工处理，绝不死循环</text>
+  <text x="742" y="850" fill="#52525B" font-size="10">注：常规节过硬门禁后，附加 1 次低成本 Flash 文体与越界快筛</text>
+
+  <!-- ==================== 第四栏：独立盲审、交付与回读 ==================== -->
+  <!-- 节点13：独立盲审员 -->
+  <rect x="1192" y="116" width="296" height="224" fill="#FFFFFF" stroke="#111111" stroke-width="2"/>
+  <rect x="1192" y="116" width="296" height="26" fill="#111111"/>
+  <text x="1202" y="133" fill="#FFFFFF" font-size="12" font-weight="700">节点13. 独立审核员（模型二：Reasoner）</text>
+  <text x="1202" y="160" fill="#18181B" font-size="11" font-weight="700">独立上下文盲审 · 10% 流量 · 只判不改</text>
+  <text x="1202" y="178" fill="#18181B" font-size="11">• 禁读机检评分脚本与写手修复记录</text>
+  <text x="1202" y="196" fill="#18181B" font-size="11">• 原样消费确定性门禁结果与哈希证据</text>
+  <text x="1202" y="216" fill="#18181B" font-size="11" font-weight="700">高风险靶向盲审（审核成本降 ~70%）：</text>
+  <text x="1202" y="234" fill="#18181B" font-size="11">• 强条结论独立盲重推（仅给事实+原文）</text>
+  <text x="1202" y="252" fill="#18181B" font-size="11">• 跨章重大冲突 + 核心规模与投资论证</text>
+  <text x="1202" y="270" fill="#18181B" font-size="11">• 常规节按 20% 比例强模型随机抽检</text>
+  <rect x="1202" y="284" width="276" height="44" fill="#F4F4F5" stroke="#111111" stroke-width="1"/>
+  <text x="1210" y="302" fill="#111111" font-size="10.5" font-weight="700">输出：evaluations 落库 + 独立审核判定单</text>
+  <text x="1210" y="319" fill="#52525B" font-size="10">不通过（严重缺陷≥1 或 较大缺陷≥3）→ 回边返修</text>
+
+  <!-- 节点14：编译交付 -->
+  <rect x="1192" y="366" width="296" height="174" fill="#FFFFFF" stroke="#111111" stroke-width="1.5"/>
+  <rect x="1192" y="366" width="296" height="24" fill="#F4F4F5" stroke="#111111" stroke-width="1.5"/>
+  <text x="1202" y="382" fill="#111111" font-size="12" font-weight="700">节点14. 报告编译与交付 (report_build)</text>
+  <text x="1202" y="408" fill="#18181B" font-size="11">• 报批 Word 报告（带节书签锚点）</text>
+  <text x="1202" y="426" fill="#52525B" font-size="10.5">  封面约定：请仅用批注，勿直接开修订改字</text>
+  <text x="1202" y="446" fill="#18181B" font-size="11">• 风险分级审校简报（高风险项置顶）</text>
+  <text x="1202" y="464" fill="#18181B" font-size="11">• 待核原 PDF 页码清单（供总工快速复核）</text>
+  <text x="1202" y="482" fill="#18181B" font-size="11">• 客户补充提资单（按影响面自动排序）</text>
+  <text x="1202" y="504" fill="#111111" font-size="10.5" font-weight="700">→ 交付总工与客户审校（支持一键回滚）</text>
+  <text x="1202" y="524" fill="#52525B" font-size="10">严格绑定具体版本检查点快照</text>
+
+  <!-- 节点15：Word 批注回读 -->
+  <rect x="1192" y="566" width="296" height="130" fill="#FFFFFF" stroke="#111111" stroke-width="1.5"/>
+  <rect x="1192" y="566" width="296" height="24" fill="#F4F4F5" stroke="#111111" stroke-width="1.5"/>
+  <text x="1202" y="582" fill="#111111" font-size="12" font-weight="700">节点15. Word 批注回读 (import_comments)</text>
+  <text x="1202" y="608" fill="#18181B" font-size="11">• 仅解析回传 Word 中的批注记录</text>
+  <text x="1202" y="626" fill="#18181B" font-size="11">• 按节书签映射 → 自动生成回改任务</text>
+  <text x="1202" y="644" fill="#18181B" font-size="11">• 写决策日志 → 更新事实槽位 + 0.1秒重算</text>
+  <text x="1202" y="662" fill="#18181B" font-size="11">• 查倒排索引 → 仅局部修补受影响段落</text>
+  <text x="1202" y="682" fill="#52525B" font-size="10.5">若检测到修订改字不盲合，仅输出差异报告</text>
+
+  <!-- 节点16：持续评测闭环 -->
+  <rect x="1192" y="722" width="296" height="138" fill="#FFFFFF" stroke="#111111" stroke-width="1.5" stroke-dasharray="5,3"/>
+  <rect x="1192" y="722" width="296" height="24" fill="#F4F4F5" stroke="#111111" stroke-width="1.5"/>
+  <text x="1202" y="738" fill="#111111" font-size="12" font-weight="700">节点16. 持续评测与进化闭环（二期）</text>
+  <text x="1202" y="764" fill="#18181B" font-size="11">• 北极星指标：专家改动率（每千字改动量）</text>
+  <text x="1202" y="782" fill="#18181B" font-size="11">• 蜕变测试：扰动输入事实，验证结论随动</text>
+  <text x="1202" y="800" fill="#18181B" font-size="11">• 历史评审意见回归集（防同类问题复发）</text>
+  <text x="1202" y="818" fill="#18181B" font-size="11">• 机检误报率持续监控（目标 ≤ 5%）</text>
+  <text x="1202" y="840" fill="#52525B" font-size="10.5">同类专家修正 ≥2次 → 沉淀为新规则或范例</text>
+
+  <!-- ==================== 节点连线 ==================== -->
+  <!-- 节点1 -> 节点6 -->
+  <path d="M 332 168 L 352 168 L 352 380 L 368 380" fill="none" stroke="#111111" stroke-width="1.5" marker-end="url(#arr)"/>
+  <text x="352" y="160" fill="#111111" font-size="9.5" text-anchor="middle">解析入库</text>
+
+  <!-- 节点2 -> 节点3 -->
+  <path d="M 182 432 L 182 454" fill="none" stroke="#111111" stroke-width="1.6" marker-end="url(#arr)"/>
+  <text x="234" y="447" fill="#111111" font-size="9.5">派生混合索引</text>
+
+  <!-- 节点2 -> 节点5 (编译一级热引用) -->
+  <path d="M 332 280 L 358 280 L 358 232 L 368 232" fill="none" stroke="#111111" stroke-width="1.5" marker-end="url(#arr)"/>
+  <text x="352" y="294" fill="#111111" font-size="9.5" text-anchor="middle">编译热库</text>
+
+  <!-- 节点6 <-> 节点7 -->
+  <path d="M 500 520 L 500 540" fill="none" stroke="#111111" stroke-width="1.5" marker-end="url(#arr)"/>
+  <path d="M 564 544 L 564 524" fill="none" stroke="#111111" stroke-width="1.5" marker-end="url(#arr)"/>
+  <text x="488" y="534" fill="#111111" font-size="9.5" text-anchor="end">读槽位</text>
+  <text x="572" y="534" fill="#111111" font-size="9.5">写回+附表</text>
+
+  <!-- 节点6 <-> 节点8 -->
+  <path d="M 392 520 L 392 700" fill="none" stroke="#52525B" stroke-width="1.3" stroke-dasharray="3,2" marker-end="url(#arrGray)"/>
+  <path d="M 672 704 L 672 524" fill="none" stroke="#52525B" stroke-width="1.3" stroke-dasharray="3,2" marker-end="url(#arrGray)"/>
+
+  <!-- 节点5 -> 节点9 -->
+  <path d="M 692 160 L 728 160" fill="none" stroke="#111111" stroke-width="1.5" marker-end="url(#arr)"/>
+  <text x="710" y="152" fill="#111111" font-size="9.5" text-anchor="middle">波次配置</text>
+
+  <!-- 节点5 -> 节点10 -->
+  <path d="M 692 250 L 712 250 L 712 310 L 728 310" fill="none" stroke="#111111" stroke-width="1.5" marker-end="url(#arr)"/>
+
+  <!-- 节点6 -> 节点10 -->
+  <path d="M 692 380 L 712 380 L 712 346 L 728 346" fill="none" stroke="#111111" stroke-width="1.5" marker-end="url(#arr)"/>
+
+  <!-- 节点9 -> 节点10 -->
+  <path d="M 942 248 L 942 266" fill="none" stroke="#111111" stroke-width="1.6" marker-end="url(#arr)"/>
+  <text x="984" y="261" fill="#111111" font-size="9.5">按波次派发</text>
+
+  <!-- 节点10 -> 节点11 -->
+  <path d="M 942 392 L 942 412" fill="none" stroke="#111111" stroke-width="1.6" marker-end="url(#arr)"/>
+  <text x="984" y="406" fill="#111111" font-size="9.5">≤28K上下文</text>
+
+  <!-- 节点3 <-> 节点11 -->
+  <path d="M 332 560 L 352 560 L 352 690 L 712 690 L 712 496 L 728 496" fill="none" stroke="#111111" stroke-width="1.5" stroke-dasharray="5,3" marker-end="url(#arr)"/>
+  <text x="532" y="685" fill="#111111" font-size="9.5" text-anchor="middle">20% 长尾直调冷检索 std_query（直返前3条原文）</text>
+
+  <!-- 节点4 -> 节点11 探索子代理 -->
+  <path d="M 182 860 L 182 888 L 718 888 L 718 552 L 728 552" fill="none" stroke="#52525B" stroke-width="1.4" stroke-dasharray="4,3" marker-end="url(#arrGray)"/>
+  <text x="450" y="883" fill="#52525B" font-size="9.5" text-anchor="middle">15% 跨专业 / 公网 / 内库调研 → 临时探索子代理</text>
+
+  <!-- 节点11 -> 节点12 -->
+  <path d="M 982 586 L 982 612" fill="none" stroke="#111111" stroke-width="1.8" marker-end="url(#arr)"/>
+  <text x="1034" y="603" fill="#111111" font-size="9.5" font-weight="700">交稿触发硬检</text>
+
+  <!-- 节点12 失败 -> 节点11 自愈回路 -->
+  <path d="M 880 616 L 880 590" fill="none" stroke="#111111" stroke-width="1.6" stroke-dasharray="4,2" marker-end="url(#arr)"/>
+  <text x="872" y="604" fill="#111111" font-size="9.5" font-weight="700" text-anchor="end">未过自愈（1-2轮 Flash / 第3轮 Reasoner）</text>
+
+  <!-- 节点8 -> 节点12 -->
+  <path d="M 692 784 L 728 784" fill="none" stroke="#111111" stroke-width="1.5" marker-end="url(#arr)"/>
+
+  <!-- 节点12 通过 -> 节点13 -->
+  <path d="M 1152 670 L 1172 670 L 1172 220 L 1188 220" fill="none" stroke="#111111" stroke-width="1.8" marker-end="url(#arr)"/>
+  <text x="1172" y="450" fill="#111111" font-size="9.5" font-weight="700" text-anchor="middle" transform="rotate(-90 1172 450)">硬检通过 → 独立靶向盲审</text>
+
+  <!-- 节点13 不通过 -> 节点11 返修 -->
+  <path d="M 1192 310 L 1164 310 L 1164 468 L 1156 468" fill="none" stroke="#52525B" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arrGray)"/>
+  <text x="1160" y="388" fill="#52525B" font-size="9" text-anchor="middle" transform="rotate(-90 1160 388)">审核不通过回边返修</text>
+
+  <!-- 节点13 通过 -> 节点14 -->
+  <path d="M 1340 340 L 1340 362" fill="none" stroke="#111111" stroke-width="1.8" marker-end="url(#arr)"/>
+  <text x="1352" y="355" fill="#111111" font-size="9.5" font-weight="700">审核通过</text>
+
+  <!-- 节点14 -> 节点15 -->
+  <path d="M 1340 540 L 1340 562" fill="none" stroke="#111111" stroke-width="1.6" stroke-dasharray="4,2" marker-end="url(#arr)"/>
+  <text x="1352" y="555" fill="#52525B" font-size="9.5">回传批注 Word</text>
+
+  <!-- 节点15 -> 节点6 & 节点9 底部全局联动闭环 -->
+  <path d="M 1192 696 L 1180 696 L 1180 916 L 532 916 L 532 864" fill="none" stroke="#111111" stroke-width="1.6" marker-end="url(#arr)"/>
+  <path d="M 1180 916 L 942 916 L 942 864" fill="none" stroke="#111111" stroke-width="1.4" stroke-dasharray="4,2"/>
+  <text x="860" y="910" fill="#111111" font-size="10" font-weight="700" text-anchor="middle">局部批注回读 → 更新事实槽位 + 0.1秒重算 + 查倒排索引 → 仅触发受影响节局部修补</text>
+
+  <!-- 节点14/15 -> 节点16 评测 -->
+  <path d="M 1450 540 L 1450 554 L 1502 554 L 1502 790 L 1492 790" fill="none" stroke="#52525B" stroke-width="1.3" stroke-dasharray="3,2" marker-end="url(#arrGray)"/>
+
+  <!-- ==================== 底部图例 ==================== -->
+  <line x1="24" y1="944" x2="1496" y2="944" stroke="#111111" stroke-width="1.2"/>
+  <rect x="32" y="958" width="24" height="14" fill="#111111"/>
+  <text x="64" y="969" fill="#111111" font-size="10.5">核心运行时 / 硬门禁节点</text>
+
+  <rect x="206" y="958" width="24" height="14" fill="#F4F4F5" stroke="#111111" stroke-width="1.2"/>
+  <text x="238" y="969" fill="#111111" font-size="10.5">数据 / 资产 / 脚本模块</text>
+
+  <line x1="370" y1="965" x2="410" y2="965" stroke="#111111" stroke-width="1.6" marker-end="url(#arr)"/>
+  <text x="418" y="969" fill="#111111" font-size="10.5">主控流 / 确定性数据流</text>
+
+  <line x1="566" y1="965" x2="606" y2="965" stroke="#52525B" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arrGray)"/>
+  <text x="614" y="969" fill="#52525B" font-size="10.5">按需检索 / 失败自愈回环 / 异步评测</text>
+
+  <text x="1488" y="969" fill="#52525B" font-size="10.5" text-anchor="end">技术架构全景图 v1.1（纯黑白中文版）· github.com/kenlinwei001-a11y/discussion</text>
+</svg>

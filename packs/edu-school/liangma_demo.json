@@ -1,0 +1,1082 @@
+{
+  "project": {
+    "id": "proj_liangma_demo",
+    "name": "朝阳区将台乡亮马J新建学校项目（示范）",
+    "pack_id": "edu-school",
+    "location": "北京市朝阳区将台乡1016-031地块",
+    "stage_summary": "可研报批审查稿（待核3处评审差异 · 1处地勘留白 · 1份跨专业接口单）",
+    "is_demo": true
+  },
+  "files": [
+    {
+      "id": "f_plan",
+      "folder_cat": "01_立项与规划条件",
+      "filename": "2018规(朝)测字0024号_测量成果.pdf",
+      "ext": ".pdf",
+      "size_bytes": 428600,
+      "page_count": 4,
+      "status": "active",
+      "note": "已应用 3 项指标",
+      "extracted_text": [
+        {
+          "page": 1,
+          "text": "朝阳区将台乡1016-031地块，A331基础教育用地，总用地面积2.4公顷（24000m²）。"
+        },
+        {
+          "page": 2,
+          "text": "规划容积率≤0.8，地上最大计容建筑面积19200m²，建筑控高≤18.0m，绿地率≥30%，建筑密度≤30%。"
+        }
+      ]
+    },
+    {
+      "id": "f_req1",
+      "folder_cat": "02_需求与评审纪要",
+      "filename": "项目建设需求书_v1.pdf",
+      "ext": ".pdf",
+      "size_bytes": 612400,
+      "page_count": 12,
+      "status": "active",
+      "note": "已应用 3 项指标",
+      "extracted_text": [
+        {
+          "page": 2,
+          "text": "引入清华附中合作办学，新建24班完全中学（清华附中朝阳将台校区），每班不超过45人，提供学位1080个。"
+        },
+        {
+          "page": 9,
+          "text": "初版建议总工期23个月，估算工程费用19669.96万元，工程建设其他费1904.13万元。"
+        }
+      ]
+    },
+    {
+      "id": "f_minutes",
+      "folder_cat": "02_需求与评审纪要",
+      "filename": "专家评审修订纪要-202511.pdf",
+      "ext": ".pdf",
+      "size_bytes": 389120,
+      "page_count": 6,
+      "status": "active",
+      "note": "待确认差异 3 项",
+      "extracted_text": [
+        {
+          "page": 2,
+          "text": "补计绿建三星增量、抗震金属剪切型阻尼器及地源热泵监测平台后，工程费用调增至20491.64万元（估算总投资23209.03万元）。"
+        },
+        {
+          "page": 3,
+          "text": "考虑两棵260年清代古树保护、文勘及寒暑假施工窗口，建设工期调整为28个月（2025年9月—2027年12月）；结合地下一层柱网优化，平战结合人防停车位最终核定为45个。"
+        }
+      ]
+    },
+    {
+      "id": "f_geo_miss",
+      "folder_cat": "03_地勘与专项评估",
+      "filename": "正式工程地质勘察报告（待补）",
+      "ext": ".pdf",
+      "size_bytes": 0,
+      "page_count": 0,
+      "status": "missing",
+      "note": "缺失 · 影响 4.2.4 与 5.2.7.4",
+      "extracted_text": []
+    },
+    {
+      "id": "f_hist",
+      "folder_cat": "04_参考历史报告（禁串数）",
+      "filename": "朝阳某旧校改造可研_2023.docx",
+      "ext": ".docx",
+      "size_bytes": 1843200,
+      "page_count": 186,
+      "status": "superseded",
+      "note": "数值已隔离（防13928m²/16087万串数）",
+      "extracted_text": []
+    }
+  ],
+  "file_intake_diffs": [
+    {
+      "id": "diff_plan_site_area",
+      "file_id": "f_plan",
+      "slot_key": "site_area",
+      "slot_label": "总用地面积",
+      "old_val": "24000",
+      "old_file": "规划条件初稿",
+      "new_val": "24000",
+      "unit": "m²",
+      "page": "P1",
+      "quote": "将台乡1016-031地块，A331基础教育用地，面积2.4公顷(24000m²)。",
+      "diff_kind": "UNCHANGED",
+      "decision": "adopt"
+    },
+    {
+      "id": "diff_plan_above_area",
+      "file_id": "f_plan",
+      "slot_key": "above_ground_area",
+      "slot_label": "地上建筑面积",
+      "old_val": "19200",
+      "old_file": "规划条件初稿",
+      "new_val": "19200",
+      "unit": "m²",
+      "page": "P2",
+      "quote": "规划容积率≤0.8，地上计容建面上限19200m²。",
+      "diff_kind": "UNCHANGED",
+      "decision": "adopt"
+    },
+    {
+      "id": "diff_plan_height",
+      "file_id": "f_plan",
+      "slot_key": "building_height",
+      "slot_label": "建筑控制高度",
+      "old_val": "18",
+      "old_file": "规划条件初稿",
+      "new_val": "18",
+      "unit": "m",
+      "page": "P2",
+      "quote": "建筑控高18米，绿地率≥30%，建筑密度≤30%。",
+      "diff_kind": "UNCHANGED",
+      "decision": "adopt"
+    },
+    {
+      "id": "diff_req_class_count",
+      "file_id": "f_req1",
+      "slot_key": "class_count",
+      "slot_label": "办学规模",
+      "old_val": "24",
+      "old_file": "立项需求初稿",
+      "new_val": "24",
+      "unit": "班",
+      "page": "P2",
+      "quote": "引入清华附中，建设24班完全中学，提供学位1080个。",
+      "diff_kind": "UNCHANGED",
+      "decision": "adopt"
+    },
+    {
+      "id": "diff_min_eng_cost",
+      "file_id": "f_minutes",
+      "slot_key": "eng_cost",
+      "slot_label": "工程费用",
+      "old_val": "19669.96",
+      "old_file": "投资估算初版 P9",
+      "new_val": "20491.64",
+      "unit": "万元",
+      "page": "P2",
+      "quote": "补计绿建三星增量、抗震阻尼器及地源热泵监测后，工程费用调增至20491.64万元（总投资23209.03万元）。",
+      "diff_kind": "CONFLICT",
+      "decision": "pending"
+    },
+    {
+      "id": "diff_min_duration",
+      "file_id": "f_minutes",
+      "slot_key": "duration_months",
+      "slot_label": "建设工期",
+      "old_val": "23",
+      "old_file": "项目建设需求书_v1.pdf P9",
+      "new_val": "28",
+      "unit": "个月",
+      "page": "P3",
+      "quote": "考虑古树保护、文勘及寒暑假施工窗口，建设工期调整为28个月（2025年9月—2027年12月）。",
+      "diff_kind": "CONFLICT",
+      "decision": "pending"
+    },
+    {
+      "id": "diff_min_parking",
+      "file_id": "f_minutes",
+      "slot_key": "air_defense_parking",
+      "slot_label": "人防停车位",
+      "old_val": "43",
+      "old_file": "人防测算初稿 P43",
+      "new_val": "45",
+      "unit": "个",
+      "page": "P3",
+      "quote": "结合地下一层柱网优化，平战结合人防停车位最终核定为45个。",
+      "diff_kind": "CONFLICT",
+      "decision": "pending"
+    }
+  ],
+  "slots": [
+    {
+      "slot_key": "class_count",
+      "group_name": "办学规模",
+      "label": "办学规模",
+      "value": 24,
+      "unit": "班",
+      "status": "confirmed",
+      "owner": "human",
+      "locked": true,
+      "source_file": "项目建设需求书_v1.pdf",
+      "source_page": "P2",
+      "source_quote": "新建24班完全中学（清华附中朝阳将台校区），每班不超过45人。",
+      "formula": ""
+    },
+    {
+      "slot_key": "students_per_class",
+      "group_name": "办学规模",
+      "label": "每班人数上限",
+      "value": 45,
+      "unit": "人/班",
+      "status": "confirmed",
+      "owner": "human",
+      "locked": true,
+      "source_file": "京教建〔2018〕11号",
+      "source_page": "第5.2条",
+      "source_quote": "完全中学每班不超过45名学生。",
+      "formula": ""
+    },
+    {
+      "slot_key": "total_students",
+      "group_name": "办学规模",
+      "label": "在校生总数",
+      "value": 1080,
+      "unit": "人",
+      "status": "derived",
+      "owner": "ai",
+      "locked": false,
+      "source_file": "calc.py 自动计算",
+      "source_page": "",
+      "source_quote": "办学规模 × 每班人数上限 = 24 × 45 = 1080人",
+      "formula": "class_count × students_per_class"
+    },
+    {
+      "slot_key": "staff_count",
+      "group_name": "办学规模",
+      "label": "教职工编制",
+      "value": 84,
+      "unit": "人",
+      "status": "derived",
+      "owner": "ai",
+      "locked": false,
+      "source_file": "calc.py 自动计算",
+      "source_page": "",
+      "source_quote": "城市高中每班教师2.9人 + 职工0.6人 = 3.5 × 24 = 84人",
+      "formula": "(2.9 + 0.6) × class_count"
+    },
+    {
+      "slot_key": "site_area",
+      "group_name": "用地与建筑",
+      "label": "总用地面积",
+      "value": 24000,
+      "unit": "m²",
+      "status": "confirmed",
+      "owner": "human",
+      "locked": true,
+      "source_file": "2018规(朝)测字0024号_测量成果.pdf",
+      "source_page": "P1",
+      "source_quote": "朝阳区将台乡1016-031地块，A331基础教育用地，2.4公顷(24000m²)。",
+      "formula": ""
+    },
+    {
+      "slot_key": "above_ground_area",
+      "group_name": "用地与建筑",
+      "label": "地上建筑面积",
+      "value": 19200,
+      "unit": "m²",
+      "status": "confirmed",
+      "owner": "human",
+      "locked": true,
+      "source_file": "2018规(朝)测字0024号_测量成果.pdf",
+      "source_page": "P2",
+      "source_quote": "容积率0.8，地上最大计容建筑面积19200m²。",
+      "formula": ""
+    },
+    {
+      "slot_key": "underground_area",
+      "group_name": "用地与建筑",
+      "label": "地下建筑面积",
+      "value": 8228,
+      "unit": "m²",
+      "status": "confirmed",
+      "owner": "human",
+      "locked": true,
+      "source_file": "方案设计总说明",
+      "source_page": "P59",
+      "source_quote": "地下建筑面积8228m²（含人防车库、风雨操场及设备机房）。",
+      "formula": ""
+    },
+    {
+      "slot_key": "total_area",
+      "group_name": "用地与建筑",
+      "label": "总建筑面积",
+      "value": 27428,
+      "unit": "m²",
+      "status": "derived",
+      "owner": "ai",
+      "locked": false,
+      "source_file": "calc.py 自动计算",
+      "source_page": "",
+      "source_quote": "地上19200 + 地下8228 = 27428m²",
+      "formula": "above_ground_area + underground_area"
+    },
+    {
+      "slot_key": "building_height",
+      "group_name": "用地与建筑",
+      "label": "建筑控制高度",
+      "value": 18,
+      "unit": "m",
+      "status": "confirmed",
+      "owner": "human",
+      "locked": true,
+      "source_file": "2018规(朝)测字0024号_测量成果.pdf",
+      "source_page": "P2",
+      "source_quote": "建筑高度≤18.0m（地上4层、地下1层）。",
+      "formula": ""
+    },
+    {
+      "slot_key": "far",
+      "group_name": "用地与建筑",
+      "label": "容积率",
+      "value": 0.8,
+      "unit": "",
+      "status": "derived",
+      "owner": "ai",
+      "locked": false,
+      "source_file": "calc.py 自动计算",
+      "source_page": "",
+      "source_quote": "地上建筑面积 ÷ 总用地面积 = 19200 / 24000 = 0.80",
+      "formula": "above_ground_area / site_area"
+    },
+    {
+      "slot_key": "land_per_student",
+      "group_name": "用地与建筑",
+      "label": "生均用地面积",
+      "value": 22.22,
+      "unit": "m²/人",
+      "status": "derived",
+      "owner": "ai",
+      "locked": false,
+      "source_file": "calc.py 自动计算",
+      "source_page": "",
+      "source_quote": "总用地面积 ÷ 在校生总数 = 24000 / 1080 = 22.22 m²/人",
+      "formula": "site_area / total_students"
+    },
+    {
+      "slot_key": "area_per_student",
+      "group_name": "用地与建筑",
+      "label": "生均地上建筑面积",
+      "value": 17.78,
+      "unit": "m²/人",
+      "status": "derived",
+      "owner": "ai",
+      "locked": false,
+      "source_file": "calc.py 自动计算",
+      "source_page": "",
+      "source_quote": "地上建筑面积 ÷ 在校生总数 = 19200 / 1080 = 17.78 m²/人",
+      "formula": "above_ground_area / total_students"
+    },
+    {
+      "slot_key": "civil_defense_area",
+      "group_name": "用地与建筑",
+      "label": "配建人防面积",
+      "value": 1728,
+      "unit": "m²",
+      "status": "derived",
+      "owner": "ai",
+      "locked": false,
+      "source_file": "calc.py 自动计算（京人防发〔2020〕106号）",
+      "source_page": "",
+      "source_quote": "容积率≤1.5时按地上建面9%配建：19200 × 9% = 1728m²",
+      "formula": "above_ground_area × 9%"
+    },
+    {
+      "slot_key": "air_defense_parking",
+      "group_name": "用地与建筑",
+      "label": "人防停车位",
+      "value": 43,
+      "unit": "个",
+      "status": "conflict",
+      "owner": "ai",
+      "locked": false,
+      "source_file": "人防测算初稿",
+      "source_page": "P43",
+      "source_quote": "按40m²/辆测算约43辆（专家评审修订纪要拟核定45个）。",
+      "formula": ""
+    },
+    {
+      "slot_key": "geotech_bearing",
+      "group_name": "地勘与专项",
+      "label": "地基承载力特征值",
+      "value": null,
+      "unit": "kPa",
+      "status": "missing",
+      "owner": "ai",
+      "locked": false,
+      "source_file": "缺失（待正式地勘报告）",
+      "source_page": "",
+      "source_quote": "4.2.4 标注“设计：地勘报告后替换”，目前尚未进场详勘。",
+      "formula": ""
+    },
+    {
+      "slot_key": "hvac_load_kw",
+      "group_name": "地勘与专项",
+      "label": "暖通地源热泵负荷",
+      "value": 502,
+      "unit": "kW",
+      "status": "confirmed",
+      "owner": "ai",
+      "locked": false,
+      "source_file": "暖通专业提资单",
+      "source_page": "P106",
+      "source_quote": "5.2.7 暖通地源热泵机房冬季配电需求由 414kW 调增至 502kW（+88kW）。",
+      "formula": ""
+    },
+    {
+      "slot_key": "duration_months",
+      "group_name": "地勘与专项",
+      "label": "建设工期",
+      "value": 23,
+      "unit": "个月",
+      "status": "conflict",
+      "owner": "ai",
+      "locked": false,
+      "source_file": "项目建设需求书_v1.pdf",
+      "source_page": "P9",
+      "source_quote": "初版建议总工期23个月（专家评审修订纪要调整为28个月）。",
+      "formula": ""
+    },
+    {
+      "slot_key": "eng_cost",
+      "group_name": "投资与补助",
+      "label": "工程费用",
+      "value": 19669.96,
+      "unit": "万元",
+      "status": "conflict",
+      "owner": "ai",
+      "locked": false,
+      "source_file": "投资估算初版",
+      "source_page": "P9",
+      "source_quote": "工程费用19669.96万元（专家评审修订纪要拟调增至20491.64万元）。",
+      "formula": ""
+    },
+    {
+      "slot_key": "other_cost",
+      "group_name": "投资与补助",
+      "label": "工程建设其他费",
+      "value": 1904.13,
+      "unit": "万元",
+      "status": "confirmed",
+      "owner": "ai",
+      "locked": false,
+      "source_file": "投资估算初版",
+      "source_page": "P9",
+      "source_quote": "工程建设其他费1904.13万元。",
+      "formula": ""
+    },
+    {
+      "slot_key": "contingency_cost",
+      "group_name": "投资与补助",
+      "label": "基本预备费(5%)",
+      "value": 1078.7,
+      "unit": "万元",
+      "status": "derived",
+      "owner": "ai",
+      "locked": false,
+      "source_file": "calc.py 自动计算",
+      "source_page": "",
+      "source_quote": "(工程费用 + 其他费) × 5% = 1078.70 万元",
+      "formula": "(eng_cost + other_cost) × 5%"
+    },
+    {
+      "slot_key": "total_investment",
+      "group_name": "投资与补助",
+      "label": "估算总投资",
+      "value": 22652.79,
+      "unit": "万元",
+      "status": "derived",
+      "owner": "ai",
+      "locked": false,
+      "source_file": "calc.py 自动计算",
+      "source_page": "",
+      "source_quote": "工程费用 + 其他费 + 5%预备费 = 22652.79 万元（按评审纪要更新后为23209.03万元）",
+      "formula": "eng_cost + other_cost + contingency_cost"
+    },
+    {
+      "slot_key": "renewable_energy_cost",
+      "group_name": "投资与补助",
+      "label": "新能源建设投资",
+      "value": 1860,
+      "unit": "万元",
+      "status": "confirmed",
+      "owner": "ai",
+      "locked": false,
+      "source_file": "方案设计总说明",
+      "source_page": "P106",
+      "source_quote": "地源热泵（180孔×150m）及空气源热泵复合新能源供热系统建安投资约1860万元。",
+      "formula": ""
+    },
+    {
+      "slot_key": "renewable_subsidy",
+      "group_name": "投资与补助",
+      "label": "新能源30%市级补助",
+      "value": 558,
+      "unit": "万元",
+      "status": "derived",
+      "owner": "ai",
+      "locked": false,
+      "source_file": "calc.py 自动计算（京发改〔2023〕1309号）",
+      "source_page": "",
+      "source_quote": "可再生能源供热装机占比100%≥60%，按30%测算市级资金补助：1860 × 30% = 558万元",
+      "formula": "renewable_energy_cost × 30% (京发改〔2023〕1309号)"
+    }
+  ],
+  "chapters": [
+    {
+      "id": "ch01",
+      "num": 1,
+      "title": "概述",
+      "wave": 3,
+      "stage_label": "第三阶段 · 总纲收口",
+      "blocks": [
+        {
+          "id": "blk_ch01_1",
+          "chapter_id": "ch01",
+          "seq": 1,
+          "title": "1.1 项目概况与规模投资",
+          "stage": "ready",
+          "owner": "ai",
+          "locked": false,
+          "is_collapsed": false,
+          "html_content": "<p><strong>1.1 项目概况与规模投资：</strong>朝阳区将台乡亮马J新建学校项目（1016-031地块）总用地 <span class=\"slot-chip\" data-slot-key=\"site_area\">24,000 m²</span>，新建 <span class=\"slot-chip\" data-slot-key=\"class_count\">24 班</span> 完全中学（<span class=\"slot-chip\" data-slot-key=\"total_students\">1,080 人</span>），总建筑面积 <span class=\"slot-chip\" data-slot-key=\"total_area\">27,428 m²</span>（地上 <span class=\"slot-chip\" data-slot-key=\"above_ground_area\">19,200 m²</span>，地下 <span class=\"slot-chip\" data-slot-key=\"underground_area\">8,228 m²</span>），建设工期 <span class=\"slot-chip\" data-slot-key=\"duration_months\">23 个月</span>，估算总投资 <span class=\"slot-chip\" data-slot-key=\"total_investment\">22,652.79 万元</span> <span class=\"cite-pill\" data-ref-id=\"304-2023\">发改投资规〔2023〕304号</span>。</p>",
+          "raw_summary_html": "<p><strong>1.1 项目概况摘要：</strong>亮马J新建 <span class=\"slot-chip\" data-slot-key=\"class_count\">24 班</span> 完中，总建面 <span class=\"slot-chip\" data-slot-key=\"total_area\">27,428 m²</span>，估算总投资 <span class=\"slot-chip\" data-slot-key=\"total_investment\">22,652.79 万元</span>。</p>",
+          "slot_keys": ["site_area", "class_count", "total_students", "total_area", "above_ground_area", "underground_area", "duration_months", "total_investment"],
+          "ref_ids": ["304-2023", "GB50099"],
+          "blank_meta": null,
+          "verdict": {"result": "符合", "clause": "发改投资规〔2023〕304号", "note": "全篇核心口径唯一同步"},
+          "suggestion": null
+        },
+        {
+          "id": "blk_ch01_2",
+          "chapter_id": "ch01",
+          "seq": 2,
+          "title": "1.4 研究过程与指标总表",
+          "stage": "ready",
+          "owner": "ai",
+          "locked": false,
+          "is_collapsed": false,
+          "html_content": "<p><strong>1.4 研究过程与指标总表：</strong>针对 2.4 公顷紧凑用地采用“地上+地下”复合开发，规划容积率 <span class=\"slot-chip\" data-slot-key=\"far\">0.8</span>，地下一层配置平战结合人防车库（<span class=\"slot-chip\" data-slot-key=\"air_defense_parking\">43 个</span> 车位）与风雨操场。</p><table class=\"legora-table\"><thead><tr><th>指标</th><th>数值</th><th>单位</th><th>备注</th></tr></thead><tbody><tr><td>办学规模 / 学位</td><td><strong>24 班 / 1,080 人</strong></td><td>班/人</td><td>完全中学 ≤45人/班</td></tr><tr><td>总建面（地上/地下）</td><td><strong>27,428</strong>（19,200 / 8,228）</td><td>m²</td><td>容积率 0.80 · 控高 18m</td></tr><tr><td>估算总投资</td><td><strong>22,652.79</strong></td><td>万元</td><td>工程费 + 其他费 + 5%预备费</td></tr></tbody></table>",
+          "raw_summary_html": "<p><strong>1.4 研究过程与指标总表：</strong>采用“地上+地下”复合开发，地下一层配置人防车库（<span class=\"slot-chip\" data-slot-key=\"air_defense_parking\">43 个</span> 车位）与风雨操场。</p>",
+          "slot_keys": ["far", "air_defense_parking", "class_count", "total_students", "total_area", "total_investment"],
+          "ref_ids": ["304-2023"],
+          "blank_meta": null,
+          "verdict": null,
+          "suggestion": null
+        }
+      ]
+    },
+    {
+      "id": "ch02",
+      "num": 2,
+      "title": "项目背景和建设必要性",
+      "wave": 1,
+      "stage_label": "第一阶段 · 基础方案",
+      "blocks": [
+        {
+          "id": "blk_ch02_1",
+          "chapter_id": "ch02",
+          "seq": 1,
+          "title": "2.1–2.3 建设背景与必要性",
+          "stage": "ready",
+          "owner": "ai",
+          "locked": false,
+          "is_collapsed": false,
+          "html_content": "<p><strong>2.1–2.3 建设背景与必要性：</strong>2024 年朝阳区初三毕业生 1.18 万人，中考外流率 40.08%，五环内将台片区优质高中教育资源严重不足；引入清华附中建设 <span class=\"slot-chip\" data-slot-key=\"class_count\">24 班</span> 完全中学（提供 <span class=\"slot-chip\" data-slot-key=\"total_students\">1,080 人</span> 学位），契合首都教育强国战略与朝阳“产居融合”发展规划 <span class=\"cite-pill\" data-ref-id=\"304-2023\">发改投资规〔2023〕304号</span>。</p>",
+          "raw_summary_html": "<p><strong>2.1–2.3 建设背景与必要性：</strong>缓解将台片区优质高中缺口，引入清华附中新建 <span class=\"slot-chip\" data-slot-key=\"class_count\">24 班</span> 完中。</p>",
+          "slot_keys": ["class_count", "total_students"],
+          "ref_ids": ["304-2023"],
+          "blank_meta": null,
+          "verdict": {"result": "符合", "clause": "发改投资规〔2023〕304号", "note": "必要性依据完整"},
+          "suggestion": null
+        }
+      ]
+    },
+    {
+      "id": "ch03",
+      "num": 3,
+      "title": "需求分析与产出方案",
+      "wave": 1,
+      "stage_label": "第一阶段 · 基础方案",
+      "blocks": [
+        {
+          "id": "blk_ch03_1",
+          "chapter_id": "ch03",
+          "seq": 1,
+          "title": "3.2 需求与产出方案",
+          "stage": "ready",
+          "owner": "ai",
+          "locked": false,
+          "is_collapsed": false,
+          "html_content": "<p><strong>3.2 需求与产出方案：</strong>项目 1000m 服务半径内涵盖 25 个居住区、服务人口 88,871 人，周边无现状公办高中；新建 <span class=\"slot-chip\" data-slot-key=\"class_count\">24 班</span> 完全中学，提供 <span class=\"slot-chip\" data-slot-key=\"total_students\">1,080 人</span> 学位（每班 ≤<span class=\"slot-chip\" data-slot-key=\"students_per_class\">45 人/班</span> <span class=\"cite-pill\" data-ref-id=\"EDU-01\">京教建〔2018〕11号</span>）、教职工定员 <span class=\"slot-chip\" data-slot-key=\"staff_count\">84 人</span>；按容积率 ≤1.5 标准配建人防工程 <span class=\"slot-chip\" data-slot-key=\"civil_defense_area\">1,728 m²</span>（平战结合车位 <span class=\"slot-chip\" data-slot-key=\"air_defense_parking\">43 个</span>）<span class=\"cite-pill\" data-ref-id=\"RF-106\">京人防发〔2020〕106号</span>。</p>",
+          "raw_summary_html": "<p><strong>3.2 需求与产出方案：</strong>新建 <span class=\"slot-chip\" data-slot-key=\"class_count\">24 班</span> 完中（<span class=\"slot-chip\" data-slot-key=\"total_students\">1,080 人</span>、定员 <span class=\"slot-chip\" data-slot-key=\"staff_count\">84 人</span>），配建人防 <span class=\"slot-chip\" data-slot-key=\"civil_defense_area\">1,728 m²</span>。</p>",
+          "slot_keys": ["class_count", "total_students", "students_per_class", "staff_count", "civil_defense_area", "air_defense_parking"],
+          "ref_ids": ["EDU-01", "RF-106", "GB50099"],
+          "blank_meta": null,
+          "verdict": {"result": "符合", "clause": "京人防发〔2020〕106号 §2.1", "note": "人防9%指标与学位口径一致"},
+          "suggestion": null
+        }
+      ]
+    },
+    {
+      "id": "ch04",
+      "num": 4,
+      "title": "项目选址与要素保障",
+      "wave": 1,
+      "stage_label": "第一阶段 · 基础方案",
+      "blocks": [
+        {
+          "id": "blk_ch04_1",
+          "chapter_id": "ch04",
+          "seq": 1,
+          "title": "4.1.4 用地规模合理性",
+          "stage": "ready",
+          "owner": "ai",
+          "locked": false,
+          "is_collapsed": false,
+          "html_content": "<p><strong>4.1.4 用地规模合理性：</strong>规划用地 <span class=\"slot-chip\" data-slot-key=\"site_area\">24,000 m²</span>（生均用地 <span class=\"slot-chip\" data-slot-key=\"land_per_student\">22.22 m²/人</span>，生均地上建面 <span class=\"slot-chip\" data-slot-key=\"area_per_student\">17.78 m²/人</span>），通过地下 <span class=\"slot-chip\" data-slot-key=\"underground_area\">8,228 m²</span> 复合利用与屋面运动场叠加，有效弥补 0.91 公顷用地缺口 <span class=\"cite-pill\" data-ref-id=\"GB50099\">GB 50099-2011 §4.2.3</span> <span class=\"cite-pill\" data-ref-id=\"EDU-01\">京教建〔2018〕11号</span>。</p>",
+          "raw_summary_html": "<p><strong>4.1.4 用地规模合理性：</strong>用地 <span class=\"slot-chip\" data-slot-key=\"site_area\">24,000 m²</span>，通过地下 <span class=\"slot-chip\" data-slot-key=\"underground_area\">8,228 m²</span> 复合开发弥补缺口。</p>",
+          "slot_keys": ["site_area", "land_per_student", "area_per_student", "underground_area"],
+          "ref_ids": ["GB50099", "EDU-01"],
+          "blank_meta": null,
+          "verdict": {"result": "符合", "clause": "GB 50099-2011 §4.2.3", "note": "用地对标合理"},
+          "suggestion": null
+        },
+        {
+          "id": "blk_ch04_2",
+          "chapter_id": "ch04",
+          "seq": 2,
+          "title": "4.2.4 工程地质条件（待补地勘报告）",
+          "stage": "pending",
+          "owner": "ai",
+          "locked": false,
+          "is_collapsed": false,
+          "html_content": "<p><strong>4.2.4 工程地质条件（诚实留白）：</strong>原稿标注“设计：地勘报告后替换”。目前尚未取得《正式工程地质勘察报告》，缺失场区地基承载力特征值（<span class=\"slot-chip\" data-slot-key=\"geotech_bearing\">待补充 kPa</span>），严禁编造地基与抗震场地结论；请补传地勘报告或手动补录后自动解锁扩写。</p>",
+          "raw_summary_html": "<p><strong>4.2.4 工程地质条件：</strong>缺《正式工程地质勘察报告》，地基承载力特征值待补充。</p>",
+          "slot_keys": ["geotech_bearing"],
+          "ref_ids": ["GB55003"],
+          "blank_meta": {
+            "missing_slot_key": "geotech_bearing",
+            "missing_label": "地基承载力特征值 (kPa)",
+            "required_doc": "正式工程地质勘察报告",
+            "impact_clauses": ["GB 55003-2021#2.1.1", "GB 55002-2021#2.1.1"],
+            "owner": "建设单位 / 勘察单位",
+            "prompt": "补传《正式工程地质勘察报告》或输入地基承载力特征值（如 185 kPa）"
+          },
+          "verdict": {"result": "资料不足", "clause": "GB 55003-2021", "note": "缺失正式地勘报告，诚实留白"},
+          "suggestion": null
+        },
+        {
+          "id": "blk_ch04_3",
+          "chapter_id": "ch04",
+          "seq": 3,
+          "title": "4.3 市政配套接入条件",
+          "stage": "ready",
+          "owner": "ai",
+          "locked": false,
+          "is_collapsed": false,
+          "html_content": "<p><strong>4.3 市政配套接入条件：</strong>周边驼房营路、酒仙桥南街均具备水、电、气、热、雨污接入条件。供电自南侧壹·亮马开闭站引两路 10kV（1300m）；供水自驼房营路 DN600 接 DN100（0.18MPa）；燃气自酒仙桥南街接入（200m）；污水 1 路（600m）与雨水 2 路（800m）分流排放。</p>",
+          "raw_summary_html": "<p><strong>4.3 市政配套接入条件：</strong>周边驼房营路、酒仙桥南街均具备水、电、气、热、雨污接入条件。</p>",
+          "slot_keys": ["site_area"],
+          "ref_ids": ["304-2023"],
+          "blank_meta": null,
+          "verdict": null,
+          "suggestion": null
+        }
+      ]
+    },
+    {
+      "id": "ch05",
+      "num": 5,
+      "title": "项目建设方案",
+      "wave": 1,
+      "stage_label": "第一阶段 · 基础方案",
+      "blocks": [
+        {
+          "id": "blk_ch05_1",
+          "chapter_id": "ch05",
+          "seq": 1,
+          "title": "5.2.1 总体布局与“高密度立体校园”",
+          "stage": "ready",
+          "owner": "ai",
+          "locked": false,
+          "is_collapsed": false,
+          "html_content": "<p><strong>5.2.1 总体布局与“高密度立体校园”：</strong>本项目拟建 <span class=\"slot-chip\" data-slot-key=\"class_count\">24 班</span>（<span class=\"slot-chip\" data-slot-key=\"total_students\">1,080 人</span>）完全中学，总用地 <span class=\"slot-chip\" data-slot-key=\"site_area\">24,000 m²</span>，总建筑面积 <span class=\"slot-chip\" data-slot-key=\"total_area\">27,428 m²</span>（地上 <span class=\"slot-chip\" data-slot-key=\"above_ground_area\">19,200 m²</span>、地下 <span class=\"slot-chip\" data-slot-key=\"underground_area\">8,228 m²</span>）。教学楼与实验楼均为地上 4 层、地下 1 层（首层 4.5m、标准层 4.2m，总高 17.9m ≤ <span class=\"slot-chip\" data-slot-key=\"building_height\">18 m</span>），完全满足 <span class=\"cite-pill\" data-ref-id=\"GB50099\">GB 50099-2011 §4.3.2</span> 中学主要教学用房不超五层规定；实验楼化学实验室按 <span class=\"cite-pill\" data-ref-id=\"GB50099\">GB 50099-2011 §5.3.25</span> 独立设置机械排风与紧急冲洗装置。</p>",
+          "raw_summary_html": "<p><strong>5.2.1 总体布局：</strong><span class=\"slot-chip\" data-slot-key=\"class_count\">24 班</span> 完中，地上 4 层（17.9m ≤ <span class=\"slot-chip\" data-slot-key=\"building_height\">18 m</span>），满足 GB 50099-2011 §4.3.2。</p>",
+          "slot_keys": ["class_count", "total_students", "site_area", "total_area", "above_ground_area", "underground_area", "building_height"],
+          "ref_ids": ["GB50099"],
+          "blank_meta": null,
+          "verdict": {"result": "符合", "clause": "GB 50099-2011 §4.3.2", "note": "地上4层≤5层上限，建筑总高17.9m≤18m"},
+          "suggestion": null
+        },
+        {
+          "id": "blk_ch05_2",
+          "chapter_id": "ch05",
+          "seq": 2,
+          "title": "5.2.2 空间组织与清华文脉（杨帆总工润色锁定）",
+          "stage": "ready",
+          "owner": "human",
+          "locked": true,
+          "is_collapsed": false,
+          "html_content": "<p><strong>5.2.2 空间组织与清华文脉：</strong>立足 <span class=\"slot-chip\" data-slot-key=\"class_count\">24 班</span> 办学规模与地上 <span class=\"slot-chip\" data-slot-key=\"above_ground_area\">19,200 m²</span> 紧凑计容指标，采用“向地下要空间、向空中要绿化”的集约理念：北侧静区布置 1# 实验楼与 2# 教学楼并通过连廊构成教学综合体；南侧动区将风雨操场置入半地下、屋面叠加田径场；西侧围绕两棵 260 年清代古树打造“杏坛”文化展示区，建筑立面延续清华红砖折板语言。</p>",
+          "raw_summary_html": "<p><strong>5.2.2 空间组织与清华文脉：</strong>北静南动立体布局，保护两棵260年清代古树，延续清华红砖折板立面语言。</p>",
+          "slot_keys": ["class_count", "above_ground_area", "site_area"],
+          "ref_ids": ["GB50099"],
+          "blank_meta": null,
+          "verdict": {"result": "符合", "clause": "人工已锁定", "note": "杨帆总工润色锁定段，AI联动仅出建议态"},
+          "suggestion": null
+        },
+        {
+          "id": "blk_ch05_3",
+          "chapter_id": "ch05",
+          "seq": 3,
+          "title": "5.2.4 结构抗震减震与绿建三星",
+          "stage": "ready",
+          "owner": "ai",
+          "locked": false,
+          "is_collapsed": false,
+          "html_content": "<p><strong>5.2.4 结构抗震减震与绿建三星：</strong>抗震设防 8 度（0.20g），依据 <span class=\"cite-pill\" data-ref-id=\"GWY-744\">国务院令第744号 §16</span> 与 <span class=\"cite-pill\" data-ref-id=\"DB11-2075\">DB11/2075-2022</span> 采用金属剪切型阻尼器与屈曲约束支撑；单体预制装配率 ≥40% <span class=\"cite-pill\" data-ref-id=\"BJ-16\">京政办发〔2022〕16号</span>；全校执行 <strong>绿色建筑三星</strong> 标准 <span class=\"cite-pill\" data-ref-id=\"BJ-GREEN\">北京市建筑绿色发展条例</span>（外墙无机活性保温 A 级，绿色建材 ≥70%）。</p><table class=\"legora-table\"><thead><tr><th>编号</th><th>单体名称</th><th>建筑面积 (m²)</th><th>层数(上/下)</th><th>高度 (m)</th><th>减震措施</th></tr></thead><tbody><tr><td>1#</td><td><strong>实验楼（带连廊）</strong></td><td>8,982</td><td>4 / -1</td><td>17.9</td><td>框架 + 金属剪切型阻尼器</td></tr><tr><td>2#</td><td><strong>教学楼</strong></td><td>10,042</td><td>4 / -1</td><td>17.9</td><td>框架 + 金属剪切型阻尼器</td></tr><tr><td>3#</td><td><strong>综合楼（含风雨操场）</strong></td><td>8,548</td><td>1 / -1</td><td>6.15</td><td>框架(24m大跨) + 屈曲约束支撑</td></tr><tr><td>4#</td><td><strong>门卫</strong></td><td>15</td><td>1</td><td>3.3</td><td>框架 / 独立基础</td></tr></tbody></table>",
+          "raw_summary_html": "<p><strong>5.2.4 结构抗震减震与绿建三星：</strong>8度设防采用金属剪切型阻尼器与屈曲约束支撑，预制装配率≥40%，全校执行绿色建筑三星标准。</p>",
+          "slot_keys": ["above_ground_area", "building_height"],
+          "ref_ids": ["GWY-744", "BJ-GREEN", "BJ-16", "DB11-2075"],
+          "blank_meta": null,
+          "verdict": {"result": "符合", "clause": "国务院令第744号 §16", "note": "减隔震、装配式与绿建三星完整落地"},
+          "suggestion": null
+        },
+        {
+          "id": "blk_ch05_4",
+          "chapter_id": "ch05",
+          "seq": 4,
+          "title": "5.2.5–5.2.7 给排水海绵与复合新能源",
+          "stage": "ready",
+          "owner": "ai",
+          "locked": false,
+          "is_collapsed": false,
+          "html_content": "<p><strong>5.2.5–5.2.7 给排水海绵与复合新能源：</strong>给排水系统全面执行全文强制 <span class=\"cite-pill\" data-ref-id=\"GB55020\">GB 55020-2021</span>，地下设 612m³ 消防水池 <span class=\"cite-pill\" data-ref-id=\"GB55037\">GB 55037-2022</span> 及两座雨水调蓄池（360m³+485m³），年径流总量控制率达 85% <span class=\"cite-pill\" data-ref-id=\"DB11-685\">DB11/685-2021 §4.2.3</span>；冷热源采用“2台地源热泵（180孔×150m）+ 3台空气源热泵”复合系统（地源热泵机房冬季配电负荷 <span class=\"slot-chip\" data-slot-key=\"hvac_load_kw\">502 kW</span>），<strong>可再生能源供热装机占比 100%</strong>，满足 <span class=\"cite-pill\" data-ref-id=\"BJ-1309\">京发改〔2023〕1309号</span> 30% 市政府固定资产投资补助申报条件。</p><table class=\"legora-table\"><thead><tr><th>主机设备</th><th>配置规模</th><th>供冷量 (kW)</th><th>供热量 (kW)</th><th>平衡与政策达标</th></tr></thead><tbody><tr><td><strong>地源热泵机组</strong></td><td>2台 + 180个150m双U换热孔</td><td>1,074 (43.0%)</td><td>1,128 (68.4%)</td><td>年取/排热比 0.98（规范 0.8–1.25）</td></tr><tr><td><strong>空气源热泵机组</strong></td><td>3台（屋面布置，COP&gt;2.5）</td><td>1,560 (62.4%)</td><td>720 (43.6%)</td><td>冬季调峰 + 接入市新能源监管平台</td></tr><tr><td><strong>合计</strong></td><td>总冷负荷 2500kW / 热负荷 1650kW</td><td><strong>2,634 (105.4%)</strong></td><td><strong>1,848 (112.0%)</strong></td><td>可申报 30% 市政府投资补助</td></tr></tbody></table>",
+          "raw_summary_html": "<p><strong>5.2.5–5.2.7 给排水海绵与复合新能源：</strong>612m³消防水池+845m³雨水调蓄池（年径流控制率85%）；地源热泵+空气源热泵实现100%可再生能源供热（负荷 <span class=\"slot-chip\" data-slot-key=\"hvac_load_kw\">502 kW</span>），满足30%市级补助条件。</p>",
+          "slot_keys": ["hvac_load_kw", "renewable_energy_cost", "renewable_subsidy"],
+          "ref_ids": ["GB55020", "GB55037", "DB11-685", "BJ-1309"],
+          "blank_meta": null,
+          "verdict": {"result": "符合", "clause": "京发改〔2023〕1309号", "note": "可再生能源占比100%，海绵85%达标"},
+          "suggestion": null
+        },
+        {
+          "id": "blk_ch05_5",
+          "chapter_id": "ch05",
+          "seq": 5,
+          "title": "5.2.7.4 岩土热响应与地基承载力校核（留白）",
+          "stage": "pending",
+          "owner": "ai",
+          "locked": false,
+          "is_collapsed": false,
+          "html_content": "<p><strong>5.2.7.4 岩土热响应与地基承载力校核（诚实留白）：</strong>当前尚未取得《正式工程地质勘察报告》与岩土热响应测试数据（地基承载力特征值 <span class=\"slot-chip\" data-slot-key=\"geotech_bearing\">待补充 kPa</span>），暂不编造静热储量与 180 个双 U 换热孔最终孔深。补传后点击即可自动解锁生成完整论证。</p>",
+          "raw_summary_html": "<p><strong>5.2.7.4 岩土热响应校核：</strong>缺正式地勘与岩土热响应测试数据，暂留白。</p>",
+          "slot_keys": ["geotech_bearing"],
+          "ref_ids": ["BJ-1309"],
+          "blank_meta": {
+            "missing_slot_key": "geotech_bearing",
+            "missing_label": "地基承载力特征值 & 岩土热响应测试",
+            "required_doc": "正式工程地质勘察报告及岩土热响应测试报告",
+            "impact_clauses": ["京发改〔2023〕1309号", "GB 55003-2021#2.1.1"],
+            "owner": "建设单位 / 地勘单位",
+            "prompt": "补传正式地勘报告与岩土热响应测试数据后自动解锁本段"
+          },
+          "verdict": {"result": "资料不足", "clause": "京发改〔2023〕1309号", "note": "缺少岩土热响应实测数据，诚实留白"},
+          "suggestion": null
+        }
+      ]
+    },
+    {
+      "id": "ch06",
+      "num": 6,
+      "title": "项目运营方案",
+      "wave": 2,
+      "stage_label": "第二阶段 · 评估测算",
+      "blocks": [
+        {
+          "id": "blk_ch06_1",
+          "chapter_id": "ch06",
+          "seq": 1,
+          "title": "6.1–6.3 运营与安全保障",
+          "stage": "ready",
+          "owner": "ai",
+          "locked": false,
+          "is_collapsed": false,
+          "html_content": "<p><strong>6.1–6.3 运营与安全保障：</strong>本项目由清华附中会同朝阳区教委自主运营，按标准配置教职工定员 <span class=\"slot-chip\" data-slot-key=\"staff_count\">84 人</span> <span class=\"cite-pill\" data-ref-id=\"STAFF-STD\">中小学教职工编制标准</span>；建设工期 <span class=\"slot-chip\" data-slot-key=\"duration_months\">23 个月</span>，依法执行公开招标 <span class=\"cite-pill\" data-ref-id=\"EDU-06\">国家发展改革委令第16号</span>；地下设 612m³ 消防水池、七氟丙烷气体灭火及平战结合人防车位 <span class=\"slot-chip\" data-slot-key=\"air_defense_parking\">43 个</span> <span class=\"cite-pill\" data-ref-id=\"GB55037\">GB 55037-2022</span> <span class=\"cite-pill\" data-ref-id=\"DB11-1813\">DB11/T 1813-2020</span>。</p>",
+          "raw_summary_html": "<p><strong>6.1–6.3 运营与安全保障：</strong>清华附中与朝阳教委协同运营，定员 <span class=\"slot-chip\" data-slot-key=\"staff_count\">84 人</span>，落实全楼消防与人车分流管理。</p>",
+          "slot_keys": ["staff_count", "duration_months", "air_defense_parking"],
+          "ref_ids": ["STAFF-STD", "EDU-06", "GB55037", "DB11-1813"],
+          "blank_meta": null,
+          "verdict": {"result": "符合", "clause": "GB 55037-2022", "note": "运营定员与安全管理机制完整"},
+          "suggestion": null
+        }
+      ]
+    },
+    {
+      "id": "ch07",
+      "num": 7,
+      "title": "投融资与财务方案",
+      "wave": 2,
+      "stage_label": "第二阶段 · 评估测算",
+      "blocks": [
+        {
+          "id": "blk_ch07_1",
+          "chapter_id": "ch07",
+          "seq": 1,
+          "title": "7.1 投资估算",
+          "stage": "ready",
+          "owner": "ai",
+          "locked": false,
+          "is_collapsed": false,
+          "html_content": "<p><strong>7.1 投资估算：</strong>依据 <span class=\"cite-pill\" data-ref-id=\"STD-16\">CECA/GC 1-2015</span> 与 <span class=\"cite-pill\" data-ref-id=\"STD-27\">财建〔2016〕504号</span> 编制，项目估算总投资 <span class=\"slot-chip\" data-slot-key=\"total_investment\">22,652.79 万元</span>，其中工程费用 <span class=\"slot-chip\" data-slot-key=\"eng_cost\">19,669.96 万元</span>、工程建设其他费 <span class=\"slot-chip\" data-slot-key=\"other_cost\">1,904.13 万元</span>、基本预备费（按 5% 计）<span class=\"slot-chip\" data-slot-key=\"contingency_cost\">1,078.70 万元</span>。</p>",
+          "raw_summary_html": "<p><strong>7.1 投资估算：</strong>总投资 <span class=\"slot-chip\" data-slot-key=\"total_investment\">22,652.79 万元</span>（工程费 + 其他费 + 5%预备费）。</p>",
+          "slot_keys": ["total_investment", "eng_cost", "other_cost", "contingency_cost"],
+          "ref_ids": ["STD-16", "STD-27"],
+          "blank_meta": null,
+          "verdict": {"result": "符合", "clause": "财建〔2016〕504号", "note": "calc.py 0误差自动核算"},
+          "suggestion": null
+        },
+        {
+          "id": "blk_ch07_2",
+          "chapter_id": "ch07",
+          "seq": 2,
+          "title": "7.2 资金筹措与新能源 30% 补助",
+          "stage": "ready",
+          "owner": "ai",
+          "locked": false,
+          "is_collapsed": false,
+          "html_content": "<p><strong>7.2 资金筹措：</strong>项目属非经营性公益教育设施 <span class=\"cite-pill\" data-ref-id=\"STD-13\">发改投资〔2006〕1325号 §7.2</span>，建设资金由市级财政拨款与朝阳区基本建设资金统筹安排，并叠加申报新能源供热专项补助 <span class=\"cite-pill\" data-ref-id=\"BJ-1309\">京发改〔2023〕1309号</span>。因“地源热泵+空气源热泵”可再生能源供热装机占比达 100%（满足 ≥60% 门槛），对应新能源建设投资 <span class=\"slot-chip\" data-slot-key=\"renewable_energy_cost\">1,860 万元</span>，可申请 30% 市政府固定资产投资补助约 <span class=\"slot-chip\" data-slot-key=\"renewable_subsidy\">558 万元</span>，显著减轻区级财政压力。</p>",
+          "raw_summary_html": "<p><strong>7.2 资金筹措：</strong>市区财政统筹安排，叠加申报京发改〔2023〕1309号新能源30%补助（约 <span class=\"slot-chip\" data-slot-key=\"renewable_subsidy\">558 万元</span>）。</p>",
+          "slot_keys": ["renewable_energy_cost", "renewable_subsidy", "total_investment"],
+          "ref_ids": ["BJ-1309", "STD-13"],
+          "blank_meta": null,
+          "verdict": {"result": "符合", "clause": "京发改〔2023〕1309号", "note": "30%补助测算口径准确"},
+          "suggestion": null
+        }
+      ]
+    },
+    {
+      "id": "ch08",
+      "num": 8,
+      "title": "影响效果分析",
+      "wave": 2,
+      "stage_label": "第二阶段 · 评估测算",
+      "blocks": [
+        {
+          "id": "blk_ch08_1",
+          "chapter_id": "ch08",
+          "seq": 1,
+          "title": "8.1–8.3 绿建能耗与环境影响",
+          "stage": "ready",
+          "owner": "ai",
+          "locked": false,
+          "is_collapsed": false,
+          "html_content": "<p><strong>8.1–8.3 绿建能耗与环境影响：</strong>全校 <span class=\"slot-chip\" data-slot-key=\"total_area\">27,428 m²</span> 执行 <strong>绿色建筑三星</strong> 标准 <span class=\"cite-pill\" data-ref-id=\"BJ-GREEN\">北京市建筑绿色发展条例</span> 与 <span class=\"cite-pill\" data-ref-id=\"GB55015\">GB 55015-2021</span>，年电耗约 153.58 万 kWh，综合能耗 188.75 tce，日均用水 92.93 m³，一级节水器具配置率 100% <span class=\"cite-pill\" data-ref-id=\"GB55020\">GB 55020-2021</span>；海绵城市年径流控制率达 85% <span class=\"cite-pill\" data-ref-id=\"DB11-685\">DB11/685-2021</span>，社会效益显著。</p>",
+          "raw_summary_html": "<p><strong>8.1–8.3 绿建能耗与环境影响：</strong>绿建三星、一级节水器具100%、海绵控制率85%，综合能耗188.75 tce。</p>",
+          "slot_keys": ["total_area"],
+          "ref_ids": ["BJ-GREEN", "GB55015", "GB55020", "DB11-685"],
+          "blank_meta": null,
+          "verdict": {"result": "符合", "clause": "GB 55015-2021", "note": "节能节水与环保分析完整"},
+          "suggestion": null
+        }
+      ]
+    },
+    {
+      "id": "ch09",
+      "num": 9,
+      "title": "项目风险管控方案",
+      "wave": 2,
+      "stage_label": "第二阶段 · 评估测算",
+      "blocks": [
+        {
+          "id": "blk_ch09_1",
+          "chapter_id": "ch09",
+          "seq": 1,
+          "title": "9.1–9.4 风险管控方案",
+          "stage": "ready",
+          "owner": "ai",
+          "locked": false,
+          "is_collapsed": false,
+          "html_content": "<p><strong>9.1–9.4 风险管控方案：</strong>围绕估算总投资 <span class=\"slot-chip\" data-slot-key=\"total_investment\">22,652.79 万元</span> 与建设工期 <span class=\"slot-chip\" data-slot-key=\"duration_months\">23 个月</span> 建立全过程风险矩阵 <span class=\"cite-pill\" data-ref-id=\"304-2023\">发改投资规〔2023〕304号</span>：设计阶段实行限额设计控制造价（占比 85%）；前置落实两棵 260 年清代古树保护评审与古庙遗址文勘手续；尽快补齐正式工程地质勘察与岩土热响应测试以消除地基承载力与换热孔深不确定性风险。</p>",
+          "raw_summary_html": "<p><strong>9.1–9.4 风险管控方案：</strong>限额控造价、前置古树与文勘审批、尽快补做地勘与岩土热响应测试。</p>",
+          "slot_keys": ["total_investment", "duration_months", "geotech_bearing"],
+          "ref_ids": ["304-2023", "STD-15"],
+          "blank_meta": null,
+          "verdict": null,
+          "suggestion": null
+        }
+      ]
+    },
+    {
+      "id": "ch10",
+      "num": 10,
+      "title": "研究结论及建议",
+      "wave": 3,
+      "stage_label": "第三阶段 · 总纲收口",
+      "blocks": [
+        {
+          "id": "blk_ch10_1",
+          "chapter_id": "ch10",
+          "seq": 1,
+          "title": "10.1–10.2 研究结论与建议",
+          "stage": "ready",
+          "owner": "ai",
+          "locked": false,
+          "is_collapsed": false,
+          "html_content": "<p><strong>10.1–10.2 研究结论与建议：</strong>朝阳区将台乡亮马J新建学校项目（<span class=\"slot-chip\" data-slot-key=\"class_count\">24 班</span> / <span class=\"slot-chip\" data-slot-key=\"total_students\">1,080 人</span> / <span class=\"slot-chip\" data-slot-key=\"total_area\">27,428 m²</span> / 估算总投资 <span class=\"slot-chip\" data-slot-key=\"total_investment\">22,652.79 万元</span>，已严格隔离旧校参考报告串数）建设必要、方案合理、资金来源可靠，项目总体可行 <span class=\"cite-pill\" data-ref-id=\"304-2023\">发改投资规〔2023〕304号</span>。建议尽快完成正式工程地质勘察、岩土热响应测试以及古树保护/文勘前置审批。</p>",
+          "raw_summary_html": "<p><strong>10.1–10.2 研究结论与建议：</strong><span class=\"slot-chip\" data-slot-key=\"class_count\">24 班</span> 完中方案可行，建议尽快补齐正式地勘与热响应测试。</p>",
+          "slot_keys": ["class_count", "total_students", "total_area", "total_investment"],
+          "ref_ids": ["304-2023"],
+          "blank_meta": null,
+          "verdict": {"result": "符合", "clause": "发改投资规〔2023〕304号", "note": "全篇10章收口一致，零历史串数"},
+          "suggestion": null
+        }
+      ]
+    }
+  ],
+  "interface_contracts": [
+    {
+      "id": "ic_hvac_elec_01",
+      "from_discipline": "暖通",
+      "from_chapter": "ch05",
+      "to_discipline": "电气",
+      "to_chapter": "ch05",
+      "param_key": "hvac_load_kw",
+      "old_val": "414 kW",
+      "new_val": "502 kW",
+      "impact_note": "系统检测到 5.2.7 暖通地源热泵机房冬季配电需求由 414kW 调增至 502kW（+88kW），已推送跨专业接口条件单请电气专业（5.2.8）复核 10/0.4kV 两处变配电室 4000kVA 变压器余量并签认。",
+      "status": "pending",
+      "signed_by": "",
+      "signed_at": ""
+    }
+  ],
+  "lint_demo_items": [
+    {
+      "id": "demo_lint_v8",
+      "rule_id": "V8",
+      "severity": "blocker",
+      "chapter_id": "ch05",
+      "block_id": "blk_ch05_1",
+      "title": "串项目行业违禁脏词",
+      "detail": "真实旧草稿 p.123 曾出现医疗行业串词“医院/病房/诊察室”，V8 门禁已在导入阶段拦截清零。",
+      "matched_text": "医院/病房/诊察室",
+      "fix_action": "替换为“学校/教室/卫生保健室”",
+      "auto_fixable": true,
+      "status": "fixed"
+    },
+    {
+      "id": "demo_lint_v9_xxxx",
+      "rule_id": "V9",
+      "severity": "blocker",
+      "chapter_id": "ch04",
+      "block_id": "blk_ch04_2",
+      "title": "XX/XXXX 裸占位符拦截",
+      "detail": "原草稿 p.44/48/198 残存 3 处 XXXX 占位符，已转为结构化诚实留白卡片并同步《客户提资单》。",
+      "matched_text": "XXXX",
+      "fix_action": "转换为 BlankBlock 诚实留白并登记提资单",
+      "auto_fixable": true,
+      "status": "fixed"
+    },
+    {
+      "id": "demo_lint_v10",
+      "rule_id": "V10",
+      "severity": "blocker",
+      "chapter_id": "ch05",
+      "block_id": "blk_ch05_4",
+      "title": "废止旧规范自动升级",
+      "detail": "原草稿 p.81 引用已废止的 GBJ50015-2003，已升级为全文强制通用规范 GB 55020-2021。",
+      "matched_text": "GBJ50015-2003",
+      "fix_action": "一键替换为现行全文强制规范 GB 55020-2021",
+      "auto_fixable": true,
+      "status": "fixed"
+    },
+    {
+      "id": "demo_lint_v9_xref",
+      "rule_id": "V9",
+      "severity": "major",
+      "chapter_id": "ch05",
+      "block_id": "blk_ch05_3",
+      "title": "交叉引用断链修复",
+      "detail": "原 Word 草稿存在 11 处图/表 Error! Reference source not found 断链，富媒体块级编号已自动重建。",
+      "matched_text": "Error! Reference source not found",
+      "fix_action": "重建图/表结构化交叉引用",
+      "auto_fixable": true,
+      "status": "fixed"
+    },
+    {
+      "id": "demo_lint_v5",
+      "rule_id": "V5",
+      "severity": "blocker",
+      "chapter_id": "ch10",
+      "block_id": "blk_ch10_1",
+      "title": "跨章口径打架与历史串数拦截",
+      "detail": "已拦截旧草稿第5章1020人笔误与旧校参考报告 13,928.01m² / 16,087.30万 串入第10章，全篇统一绑定唯一真相源。",
+      "matched_text": "1020人 / 13928.01m²",
+      "fix_action": "统一绑定 project_slots 与 calc.py 派生槽位",
+      "auto_fixable": true,
+      "status": "fixed"
+    }
+  ],
+  "review_rubrics": [
+    {
+      "id": "rb_edu_01",
+      "category": "抗震减隔震依据",
+      "question": "高烈度设防地区（8度）新建学校是否依据国务院令第744号第16条与GB 55002-2021明确采用减隔震技术（如金属剪切型阻尼器、屈曲约束支撑）并说明单体落实方案？",
+      "scope_chapters": "ch05,ch07,ch09",
+      "status": "ok",
+      "finding_detail": "已在第5.2.4节明确1#实验楼、2#教学楼采用框架+金属剪切型阻尼器，3#综合楼24m大跨采用屈曲约束支撑，配套执行DB11/2075-2022。",
+      "suggested_patch_block_id": "",
+      "suggested_patch_html": "",
+      "is_team_pinned": 1
+    },
+    {
+      "id": "rb_edu_02",
+      "category": "绿建三星增量造价",
+      "question": "绿色建筑三星标准、抗震减震阻尼器与装配式建筑（预制率≥40%）的专项增量造价是否在投资估算表与附表1中单列说明，防止财评评审核减工程费？",
+      "scope_chapters": "ch05,ch07",
+      "status": "warn",
+      "finding_detail": "第5.2.4节已明确绿建三星与金属阻尼器技术路线，建议在第7.1节投资估算及附表1中单列专项增量造价说明，防止财评会核减建安工程费。",
+      "suggested_patch_block_id": "blk_ch07_1",
+      "suggested_patch_html": "<p><strong>7.1.2 专项政策增量造价单列说明：</strong>本估算工程费用中已单列绿色建筑三星级增量（外墙A级保温、≥70%绿色建材及光伏）、8度区金属剪切型阻尼器与屈曲约束支撑减震增量以及预制装配率≥40%构件增量费用，确保财评评审口径清晰可核。</p>",
+      "is_team_pinned": 1
+    },
+    {
+      "id": "rb_edu_03",
+      "category": "新能源30%补助资金测算",
+      "question": "复合新能源供热系统（地源热泵+空气源热泵）装机占比是否满足京发改〔2023〕1309号（≥60%）并测算30%市政府固定资产投资补助，且明确地源热泵须补做岩土热响应测试？",
+      "scope_chapters": "ch05,ch07,ch08",
+      "status": "ok",
+      "finding_detail": "第5.2.5–5.2.7节与第7.2节已明确100%可再生能源供热装机占比及30%补助申报条件，第5.2.7.4节已对缺失岩土热响应测试执行诚实留白并写入《客户提资单》。",
+      "suggested_patch_block_id": "",
+      "suggested_patch_html": "",
+      "is_team_pinned": 1
+    },
+    {
+      "id": "rb_edu_04",
+      "category": "生均指标与地标对标",
+      "question": "生均用地与生均建面指标是否对标京教建〔2018〕11号与GB 50099-2011；用地紧凑需屋面叠加运动场时，隔声减振楼板与防抛物安全护栏是否充分论证？",
+      "scope_chapters": "ch03,ch04,ch05",
+      "status": "warn",
+      "finding_detail": "第4.1.4节已对标生均用地与地下复合开发方案，但第5.2.2节仅提及屋面设运动场，缺少计权撞击声压级（≤55dB）浮筑隔声楼板与2.4m防攀爬护栏指标论证。",
+      "suggested_patch_block_id": "blk_ch05_2",
+      "suggested_patch_html": "<p><strong>5.2.9 屋面运动场声学隔振与高密度安全专项论证：</strong>针对 2.4 公顷紧凑用地屋面叠加运动场方案，采用浮筑隔声楼板（计权撞击声压级 ≤55dB）消除对下方风雨操场与教学区噪声干扰，屋面周边设置 2.4m 防攀爬安全护栏与防抛物挑檐，全面回应规划评审关注点。</p>",
+      "is_team_pinned": 1
+    },
+    {
+      "id": "rb_edu_05",
+      "category": "车位与交通组织",
+      "question": "地下机动车位配建（DB11/T 1813-2020）、平战结合人防工程面积（京人防发〔2020〕106号 ≥地上9%）及上下学接送流线人车分流组织是否核对一致？",
+      "scope_chapters": "ch03,ch04,ch05,ch06",
+      "status": "ok",
+      "finding_detail": "人防工程按地上建面9%核定为1,728m²，平时作地下车库使用（43–45个车位，待核评审纪要差异），主出入口与接送区实行人车分流。",
+      "suggested_patch_block_id": "",
+      "suggested_patch_html": "",
+      "is_team_pinned": 1
+    }
+  ],
+  "initial_chat_messages": [
+    {
+      "role": "user",
+      "content": "请核对亮马J新建学校《专家评审修订纪要-202511.pdf》，顺便把旧草稿里前后矛盾的数字找出来。",
+      "chapter_id": "ch05"
+    },
+    {
+      "role": "assistant",
+      "content": "已完成全篇冒烟扫描与新纪要比对，发现 3 处新旧口径差异与 1 处地勘留白：\n1. 评审纪要待确认变更：\n• 工程费用：由初版 19,669.96 万元调增至 20,491.64 万元（对应估算总投资由 22,652.79 万元升至 23,209.03 万元）；\n• 建设工期：由 23 个月调整为 28 个月（2025.09–2027.12）；\n• 人防停车位：由 43 个核定为 45 个。\n2. 已拦截的历史串数与缺口：\n• 已隔离旧校参考报告的 13,928.01m² / 16,087.30 万元，防止串入第 10 章；\n• 第 4.2.4 节与 5.2.7.4 节仍缺《正式工程地质勘察报告》，已诚实留白并同步《客户提资单》。",
+      "chapter_id": "ch05"
+    }
+  ]
+}

@@ -1,0 +1,218 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1360 820" width="1360" height="820" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Segoe UI', sans-serif">
+  <defs>
+    <!-- Subtle Dot/Grid Pattern -->
+    <pattern id="bgGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M 24 0 L 0 0 0 24" fill="none" stroke="#E2E8F0" stroke-width="0.6" opacity="0.55"/>
+    </pattern>
+
+    <!-- Soft Card Shadow -->
+    <filter id="cardShadow" x="-4%" y="-4%" width="108%" height="110%">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#0F172A" flood-opacity="0.06"/>
+    </filter>
+
+    <!-- Arrow Markers -->
+    <marker id="arrowBlue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#2563EB"/>
+    </marker>
+    <marker id="arrowEmerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#059669"/>
+    </marker>
+    <marker id="arrowAmber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#D97706"/>
+    </marker>
+    <marker id="arrowRose" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#E11D48"/>
+    </marker>
+    <marker id="arrowPurple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#7C3AED"/>
+    </marker>
+  </defs>
+
+  <!-- Canvas Background -->
+  <rect width="1360" height="820" fill="#F8FAFC"/>
+  <rect width="1360" height="820" fill="url(#bgGrid)"/>
+
+  <!-- ==================== HEADER ==================== -->
+  <rect x="0" y="0" width="1360" height="84" fill="#0F172A"/>
+  <text x="36" y="40" fill="#FFFFFF" font-size="23" font-weight="700" letter-spacing="0.4">Writing Harness · 极简原生架构图 (Minimalist 3-Piece Harness)</text>
+  <text x="36" y="65" fill="#94A3B8" font-size="13">Bitter Lesson · Unix 哲学 · Verifier-First（砍掉固定多 Agent 流水线与手写 DAG，1/5 开发量 · 10x 扩展性）</text>
+
+  <!-- Header Pills -->
+  <rect x="978" y="26" width="112" height="30" rx="15" fill="#1E293B" stroke="#334155"/>
+  <text x="1034" y="46" fill="#38BDF8" font-size="12" font-weight="600" text-anchor="middle">可编译文档</text>
+  <rect x="1102" y="26" width="106" height="30" rx="15" fill="#1E293B" stroke="#334155"/>
+  <text x="1155" y="46" fill="#34D399" font-size="12" font-weight="600" text-anchor="middle">单主循环</text>
+  <rect x="1220" y="26" width="104" height="30" rx="15" fill="#1E293B" stroke="#334155"/>
+  <text x="1272" y="46" fill="#FBBF24" font-size="12" font-weight="600" text-anchor="middle">Verify 驱动</text>
+
+  <!-- ==================== PILLAR 1: COMPILABLE WORKSPACE ==================== -->
+  <rect x="36" y="112" width="396" height="448" rx="14" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.8" filter="url(#cardShadow)"/>
+  <rect x="36" y="112" width="396" height="40" rx="14" fill="#2563EB"/>
+  <rect x="36" y="138" width="396" height="14" fill="#2563EB"/>
+  <text x="54" y="138" fill="#FFFFFF" font-size="15" font-weight="700">① 可编译文档工作区 (Git 唯一真相源)</text>
+
+  <!-- File cards inside Pillar 1 -->
+  <rect x="54" y="168" width="360" height="54" rx="8" fill="#F8FAFC" stroke="#CBD5E1"/>
+  <text x="68" y="189" fill="#0F172A" font-size="13" font-weight="700">CLAUDE.md</text>
+  <text x="164" y="189" fill="#64748B" font-size="11.5">1 页纸核心写作原则与红线</text>
+  <text x="68" y="210" fill="#475569" font-size="11.5">明确命令指引、缺口标“资料不足”、引文须核验</text>
+
+  <rect x="54" y="232" width="360" height="54" rx="8" fill="#F8FAFC" stroke="#CBD5E1"/>
+  <text x="68" y="253" fill="#0F172A" font-size="13" font-weight="700">inputs/</text>
+  <text x="132" y="253" fill="#64748B" font-size="11.5">客户原始文件（只读）</text>
+  <text x="68" y="274" fill="#475569" font-size="11.5">立项批复 / 规划条件书 / 地勘 / 红线图原件</text>
+
+  <rect x="54" y="296" width="360" height="84" rx="8" fill="#EFF6FF" stroke="#60A5FA" stroke-width="1.4"/>
+  <text x="68" y="318" fill="#1D4ED8" font-size="13" font-weight="700">facts.yaml + calc.py（核心：事实与计算源码）</text>
+  <text x="68" y="340" fill="#1E3A8A" font-size="11.5">• 原始事实带页码出处，未知项显式标 MISSING</text>
+  <text x="68" y="360" fill="#1E3A8A" font-size="11.5">• 所有面积/容积率/投资/IRR 由脚本 0.1s 自动重算</text>
+
+  <rect x="54" y="390" width="360" height="76" rx="8" fill="#F0FDF4" stroke="#4ADE80" stroke-width="1.3"/>
+  <text x="68" y="412" fill="#166534" font-size="13" font-weight="700">drafts/*.md（人机共编正文源码）</text>
+  <text x="68" y="433" fill="#1E293B" font-size="11.5">• 严禁手写派生数字，统一写 {{ computed.xxx }}</text>
+  <text x="68" y="453" fill="#1E293B" font-size="11.5">• 支持人类直接改字或写 &lt;!-- @agent 批注 --&gt;</text>
+
+  <rect x="54" y="476" width="360" height="66" rx="8" fill="#F8FAFC" stroke="#CBD5E1"/>
+  <text x="68" y="497" fill="#0F172A" font-size="13" font-weight="700">build/（编译交付物）</text>
+  <text x="68" y="518" fill="#475569" font-size="11.5">• 渲染完整版 MD / 政府报批 Word (.docx)</text>
+  <text x="68" y="534" fill="#475569" font-size="11.5">• 自动汇总《待核原 PDF 页码清单》与资料缺口</text>
+
+  <!-- ==================== PILLAR 2: THIN AGENT LOOP ==================== -->
+  <rect x="482" y="112" width="396" height="448" rx="14" fill="#FFFFFF" stroke="#059669" stroke-width="1.8" filter="url(#cardShadow)"/>
+  <rect x="482" y="112" width="396" height="40" rx="14" fill="#059669"/>
+  <rect x="482" y="138" width="396" height="14" fill="#059669"/>
+  <text x="500" y="138" fill="#FFFFFF" font-size="15" font-weight="700">② 极简 Agent 循环 (Thin Loop + Explore)</text>
+
+  <!-- Main Agent Box -->
+  <rect x="500" y="168" width="360" height="104" rx="8" fill="#ECFDF5" stroke="#34D399" stroke-width="1.3"/>
+  <text x="514" y="190" fill="#065F46" font-size="13.5" font-weight="700">1 个强主循环（无固定多 Agent 流水线）</text>
+  <text x="514" y="212" fill="#1E293B" font-size="11.5">仅暴露 6 个原子原语（Unix 哲学）：</text>
+  <!-- 6 Primitive Chips -->
+  <rect x="514" y="224" width="52" height="24" rx="5" fill="#FFFFFF" stroke="#6EE7B7"/>
+  <text x="540" y="240" fill="#047857" font-size="11" font-weight="700" text-anchor="middle">Read</text>
+  <rect x="572" y="224" width="48" height="24" rx="5" fill="#FFFFFF" stroke="#6EE7B7"/>
+  <text x="596" y="240" fill="#047857" font-size="11" font-weight="700" text-anchor="middle">Edit</text>
+  <rect x="626" y="224" width="52" height="24" rx="5" fill="#FFFFFF" stroke="#6EE7B7"/>
+  <text x="652" y="240" fill="#047857" font-size="11" font-weight="700" text-anchor="middle">Grep</text>
+  <rect x="684" y="224" width="50" height="24" rx="5" fill="#FFFFFF" stroke="#6EE7B7"/>
+  <text x="709" y="240" fill="#047857" font-size="11" font-weight="700" text-anchor="middle">Glob</text>
+  <rect x="740" y="224" width="52" height="24" rx="5" fill="#FFFFFF" stroke="#6EE7B7"/>
+  <text x="766" y="240" fill="#047857" font-size="11" font-weight="700" text-anchor="middle">Bash</text>
+  <rect x="798" y="224" width="50" height="24" rx="5" fill="#FFFFFF" stroke="#6EE7B7"/>
+  <text x="823" y="240" fill="#047857" font-size="11" font-weight="700" text-anchor="middle">Web</text>
+
+  <!-- Minimal CLI Box -->
+  <rect x="500" y="284" width="360" height="82" rx="8" fill="#F8FAFC" stroke="#CBD5E1"/>
+  <text x="514" y="305" fill="#0F172A" font-size="12.5" font-weight="700">极简 CLI 工具（取代几十个细碎 MCP Tool）</text>
+  <text x="514" y="326" fill="#2563EB" font-size="11.5" font-weight="600">• std search / std get</text>
+  <text x="646" y="326" fill="#475569" font-size="11.5">查 JSONL 国标 + 图谱扩展</text>
+  <text x="514" y="348" fill="#2563EB" font-size="11.5" font-weight="600">• kb search / web</text>
+  <text x="646" y="348" fill="#475569" font-size="11.5">查内部案例/造价 + 官方政策</text>
+
+  <!-- Explore Subagent + 4-Tier Box -->
+  <rect x="500" y="378" width="360" height="164" rx="8" fill="#F5F3FF" stroke="#C4B5FD" stroke-width="1.3"/>
+  <text x="514" y="400" fill="#5B21B6" font-size="13" font-weight="700">临时 Explore Subagent（脏活隔离，用完即弃）</text>
+  <text x="514" y="420" fill="#475569" font-size="11.5">啃 200 页 PDF / 刷 20 个网页，只带回带分级的摘要</text>
+  <line x1="514" y1="432" x2="846" y2="432" stroke="#DDD6FE" stroke-width="1"/>
+  <text x="514" y="451" fill="#6D28D9" font-size="11.5" font-weight="700">4 级证据权威度分级 (Source Tiering)：</text>
+  <text x="514" y="472" fill="#0F172A" font-size="11.5" font-weight="600">Tier 1：客户原件 + 现行国标 JSONL（最高基准）</text>
+  <text x="514" y="492" fill="#334155" font-size="11.5">Tier 2：.gov.cn 官方政策 / 统计年鉴（须 URL+日期）</text>
+  <text x="514" y="512" fill="#334155" font-size="11.5">Tier 3：企业内库（只复用“形”，严禁搬运历史数值）</text>
+  <text x="514" y="532" fill="#64748B" font-size="11.5">Tier 4：一般公网研报/报价（仅作背景参考）</text>
+
+  <!-- ==================== PILLAR 3: VERIFIER-FIRST ==================== -->
+  <rect x="928" y="112" width="396" height="448" rx="14" fill="#FFFFFF" stroke="#D97706" stroke-width="1.8" filter="url(#cardShadow)"/>
+  <rect x="928" y="112" width="396" height="40" rx="14" fill="#D97706"/>
+  <rect x="928" y="138" width="396" height="14" fill="#D97706"/>
+  <text x="946" y="138" fill="#FFFFFF" font-size="15" font-weight="700">③ 铁面无私的校验器 (harness verify)</text>
+
+  <text x="946" y="176" fill="#92400E" font-size="12.5" font-weight="700">80% 工程精力所在 · 确定性代码检查 · 零 LLM 成本</text>
+
+  <!-- Terminal Mockup Box -->
+  <rect x="946" y="190" width="360" height="162" rx="10" fill="#0F172A" stroke="#334155" stroke-width="1.2"/>
+  <circle cx="964" cy="208" r="4.5" fill="#EF4444"/>
+  <circle cx="980" cy="208" r="4.5" fill="#F59E0B"/>
+  <circle cx="996" cy="208" r="4.5" fill="#22C55E"/>
+  <text x="1014" y="212" fill="#94A3B8" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">zsh — harness verify</text>
+  <line x1="946" y1="224" x2="1306" y2="224" stroke="#1E293B" stroke-width="1"/>
+
+  <text x="958" y="246" fill="#38BDF8" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">$ harness verify drafts/ch05.md</text>
+  <text x="958" y="269" fill="#FB7185" font-size="10.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">[ERR] L42: GB 50099-2011 5.1.16 无核验记录</text>
+  <text x="958" y="291" fill="#FB7185" font-size="10.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">[ERR] L78: 硬编码 28000m² → 用 {{变量}}</text>
+  <text x="958" y="313" fill="#FBBF24" font-size="10.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">[ERR] L91: 层数=MISSING 须标“资料不足”</text>
+  <text x="958" y="336" fill="#34D399" font-size="10.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">[OK ] Tier 1-4 冲突检查 &amp; 跨章数字 PASS</text>
+
+  <!-- 4 Verifier Rules -->
+  <rect x="946" y="366" width="360" height="176" rx="8" fill="#FFFBEB" stroke="#FCD34D"/>
+  <text x="960" y="389" fill="#92400E" font-size="12.5" font-weight="700">4 项硬性校验铁律（任一失败即打回自愈）：</text>
+  <text x="960" y="414" fill="#334155" font-size="12">1. 引文核验：国标须落 sources.jsonl，政策须 URL+日期</text>
+  <text x="960" y="438" fill="#334155" font-size="12">2. 严禁硬编码：正文派生数值必须来自 facts/calc</text>
+  <text x="960" y="462" fill="#334155" font-size="12">3. 缺口诚实性：MISSING 事实严禁脑补或误判“不符合”</text>
+  <text x="960" y="486" fill="#334155" font-size="12">4. 权威度防串值：严禁低 Tier 覆盖 Tier 1 或内库串值</text>
+  <rect x="960" y="502" width="332" height="26" rx="5" fill="#FEF3C7"/>
+  <text x="1126" y="519" fill="#B45309" font-size="11.5" font-weight="700" text-anchor="middle">0 Error 通过 → 才向人类输出 Diff 审校视图</text>
+
+  <!-- ==================== TOP CONNECTORS ==================== -->
+  <!-- Pillar 1 <-> Pillar 2 -->
+  <path d="M 432 280 L 478 280" fill="none" stroke="#2563EB" stroke-width="2.2" marker-end="url(#arrowBlue)"/>
+  <path d="M 482 330 L 436 330" fill="none" stroke="#059669" stroke-width="2.2" marker-end="url(#arrowEmerald)"/>
+  <text x="457" y="272" fill="#1D4ED8" font-size="10.5" font-weight="700" text-anchor="middle">读/搜</text>
+  <text x="457" y="346" fill="#047857" font-size="10.5" font-weight="700" text-anchor="middle">写/改</text>
+
+  <!-- Pillar 2 <-> Pillar 3 -->
+  <path d="M 878 280 L 924 280" fill="none" stroke="#D97706" stroke-width="2.2" marker-end="url(#arrowAmber)"/>
+  <path d="M 928 330 L 882 330" fill="none" stroke="#E11D48" stroke-width="2.2" stroke-dasharray="5,3" marker-end="url(#arrowRose)"/>
+  <text x="903" y="272" fill="#B45309" font-size="10.5" font-weight="700" text-anchor="middle">校验</text>
+  <text x="903" y="346" fill="#BE123C" font-size="10.5" font-weight="700" text-anchor="middle">自愈</text>
+
+  <!-- ==================== BOTTOM BAND: LOCAL EDIT -> GLOBAL PROPAGATION ==================== -->
+  <rect x="36" y="594" width="1288" height="176" rx="14" fill="#FFFFFF" stroke="#7C3AED" stroke-width="1.8" filter="url(#cardShadow)"/>
+  <rect x="36" y="594" width="1288" height="36" rx="14" fill="#F5F3FF"/>
+  <rect x="36" y="618" width="1288" height="12" fill="#F5F3FF"/>
+  <line x1="36" y1="630" x2="1324" y2="630" stroke="#DDD6FE" stroke-width="1"/>
+  <text x="54" y="617" fill="#5B21B6" font-size="14.5" font-weight="700">局部修改 → 全局联动极简闭环（用“可编译文档 + 全文 Grep + Git Diff”取代脆弱的手写 DAG 引擎）</text>
+
+  <!-- 5 Steps -->
+  <rect x="54" y="646" width="224" height="106" rx="10" fill="#FAF5FF" stroke="#DDD6FE"/>
+  <text x="166" y="670" fill="#6D28D9" font-size="12.5" font-weight="700" text-anchor="middle">① 用户改稿 / 写批注</text>
+  <text x="66" y="694" fill="#334155" font-size="11.5">• 直接在草稿改字，或写：</text>
+  <text x="66" y="714" fill="#7C3AED" font-size="11" font-weight="600">@agent 改成48班，限高24m</text>
+  <text x="66" y="734" fill="#475569" font-size="11">• 零表单，顺应人类习惯</text>
+
+  <rect x="312" y="646" width="224" height="106" rx="10" fill="#EFF6FF" stroke="#BFDBFE"/>
+  <text x="424" y="670" fill="#1D4ED8" font-size="12.5" font-weight="700" text-anchor="middle">② 重算 facts + calc.py</text>
+  <text x="324" y="694" fill="#334155" font-size="11.5">• 更新 facts.yaml 单源参数</text>
+  <text x="324" y="714" fill="#1E40AF" font-size="11.5" font-weight="600">• 跑 python calc.py (0.1s)</text>
+  <text x="324" y="734" fill="#475569" font-size="11">• 全篇数字与附表自动重算</text>
+
+  <rect x="570" y="646" width="224" height="106" rx="10" fill="#ECFDF5" stroke="#A7F3D0"/>
+  <text x="682" y="670" fill="#047857" font-size="12.5" font-weight="700" text-anchor="middle">③ 全文 Grep + 复查标准</text>
+  <text x="582" y="694" fill="#334155" font-size="11.5">• grep 全篇受影响的文字段落</text>
+  <text x="582" y="714" fill="#065F46" font-size="11.5" font-weight="600">• std search 复查新强条/冲突</text>
+  <text x="582" y="734" fill="#475569" font-size="11">• 无需维护手写 DAG 状态机</text>
+
+  <rect x="828" y="646" width="224" height="106" rx="10" fill="#FFFBEB" stroke="#FDE68A"/>
+  <text x="940" y="670" fill="#B45309" font-size="12.5" font-weight="700" text-anchor="middle">④ 最小 Edit + Verify</text>
+  <text x="840" y="694" fill="#334155" font-size="11.5">• 只修补受影响段落的最小 Diff</text>
+  <text x="840" y="714" fill="#92400E" font-size="11.5" font-weight="600">• 保护用户手工润色的文笔</text>
+  <text x="840" y="734" fill="#475569" font-size="11">• 跑 harness verify 至 0 Error</text>
+
+  <rect x="1086" y="646" width="220" height="106" rx="10" fill="#F0FDF4" stroke="#86EFAC" stroke-width="1.3"/>
+  <text x="1196" y="670" fill="#166534" font-size="12.5" font-weight="700" text-anchor="middle">⑤ Git Diff 审校交付</text>
+  <text x="1098" y="694" fill="#334155" font-size="11.5">• 像审 PR 一样直观查看改动</text>
+  <text x="1098" y="714" fill="#15803D" font-size="11.5" font-weight="600">• 一键 Accept 或 git revert</text>
+  <text x="1098" y="734" fill="#475569" font-size="11">• 编译最新报批 Word (.docx)</text>
+
+  <!-- Step Arrows -->
+  <path d="M 278 699 L 308 699" fill="none" stroke="#7C3AED" stroke-width="2" marker-end="url(#arrowPurple)"/>
+  <path d="M 536 699 L 566 699" fill="none" stroke="#2563EB" stroke-width="2" marker-end="url(#arrowBlue)"/>
+  <path d="M 794 699 L 824 699" fill="none" stroke="#059669" stroke-width="2" marker-end="url(#arrowEmerald)"/>
+  <path d="M 1052 699 L 1082 699" fill="none" stroke="#D97706" stroke-width="2" marker-end="url(#arrowAmber)"/>
+
+  <!-- Vertical Link from Bottom Band up to Core -->
+  <path d="M 680 594 L 680 564" fill="none" stroke="#7C3AED" stroke-width="1.8" stroke-dasharray="4,3" marker-end="url(#arrowPurple)"/>
+
+  <!-- Footer -->
+  <text x="36" y="800" fill="#64748B" font-size="11.5">Minimalist Architecture Blueprint · Writing Harness · v1.0</text>
+  <text x="1324" y="800" fill="#64748B" font-size="11.5" text-anchor="end">Git Repo: github.com/kenlinwei001-a11y/discussion · docs/writing-harness-minimalist-claude-code.svg</text>
+</svg>

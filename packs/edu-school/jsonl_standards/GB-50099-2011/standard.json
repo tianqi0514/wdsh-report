@@ -1,0 +1,75 @@
+{
+  "schema_version": "STANDARD_JSONL_RUNTIME_V1",
+  "architecture": "SOURCE_SEPARATED_ONTOLOGY",
+  "pack_id": "GB-50099-2011",
+  "ref_id": "GB50099",
+  "metadata": {
+    "standard_code": "GB 50099-2011",
+    "aliases": [
+      "GB50099-2011",
+      "GB 50099—2011",
+      "GB50099",
+      "中小学校设计规范"
+    ],
+    "title": "中小学校设计规范",
+    "category": "national_standard",
+    "publisher": "住房和城乡建设部",
+    "effective_date": "2012-01-01",
+    "status": "CURRENT",
+    "region": "全国",
+    "review_status": "VERIFIED_FOR_FEASIBILITY_RUNTIME"
+  },
+  "retrieval_contract": {
+    "exact_keys": [
+      "standard_code",
+      "clause_no",
+      "source_part",
+      "object_id"
+    ],
+    "required_expansion_edges": [
+      "DERIVED_FROM",
+      "EXPLAINS",
+      "CONDITIONAL_ON",
+      "HAS_EXCEPTION",
+      "USES_TABLE",
+      "USES_FORMULA",
+      "SUPPORTS_REPORT_SECTION"
+    ],
+    "quote_policy": "正式引文必须经对照回到 sources.jsonl 原文、pdf_pages 与证据行并复核；检索文本不得直接作为已核正式引文，不得直接返回 rules.jsonl.summary 代替原文。",
+    "outcomes": [
+      "符合",
+      "不符合",
+      "资料不足",
+      "不适用",
+      "冲突",
+      "需人工复核"
+    ]
+  },
+  "report_contract": {
+    "supported_tasks": [
+      "引用标准",
+      "按标准写内容",
+      "按标准计算",
+      "按标准分析",
+      "写入计算分析结果"
+    ],
+    "prohibitions": [
+      "不得将 OCR 检索文本或摘要当作已核正式引文",
+      "不得缺资料自动判不符合（缺失实测或批复资料必须标注资料不足并诚实留白）",
+      "不得混用已废止标准版本或擅自补造规范公式"
+    ]
+  },
+  "runtime_contract": {
+    "database": "DERIVED_NOT_STORED",
+    "primary_text_layer": "sources.jsonl",
+    "graph_edge_layer": "relations.jsonl"
+  },
+  "counts": {
+    "mind_map": 24,
+    "sources": 29,
+    "rules": 11,
+    "tables": 5,
+    "formulas": 2,
+    "relations": 71
+  }
+}

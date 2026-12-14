@@ -1,0 +1,790 @@
+pack_id: edu-school
+display_name: 中小学及高校教育建筑可行性研究报告
+version: "0.6.0"
+outline_standard: 发改投资规〔2023〕304号
+vitals_primary_slot: class_count
+vitals_primary_unit: 班
+context_token_budget: 28000
+
+files:
+  mandatory_official: mandatory_official.yaml
+  forbidden_terms: industry_forbidden_terms.yaml
+  review_rubric: review_rubric.yaml
+  standards_kb: standards_kb.json
+  standard_precedence: standard_precedence.yaml
+  jsonl_standards: jsonl_standards
+  demo_seed: liangma_demo.json
+
+default_folder_categories:
+  - 01_立项与规划条件
+  - 02_需求与评审纪要
+  - 03_地勘与专项评估
+  - 04_参考历史报告（禁串数）
+
+default_standards:
+  - ref_id: "304-2023"
+    code: 发改投资规〔2023〕304号
+    title: 政府投资项目可行性研究报告编写通用大纲（2023年版）
+    ref_type: policy
+    mandatory: true
+  - ref_id: GWY-712
+    code: 国务院令第712号
+    title: 政府投资条例
+    ref_type: policy
+    mandatory: true
+  - ref_id: GB50099
+    code: GB 50099-2011
+    title: 中小学校设计规范
+    ref_type: standard
+    mandatory: true
+    mandatory_file: mandatory_official.yaml
+  - ref_id: GB55001
+    code: GB 55001-2021
+    title: 工程结构通用规范（全文强制）
+    ref_type: standard
+    mandatory: true
+  - ref_id: GB55002
+    code: GB 55002-2021
+    title: 建筑与市政工程抗震通用规范（全文强制）
+    ref_type: standard
+    mandatory: true
+  - ref_id: GB55003
+    code: GB 55003-2021
+    title: 建筑与市政地基基础通用规范（全文强制）
+    ref_type: standard
+    mandatory: true
+  - ref_id: GB55015
+    code: GB 55015-2021
+    title: 建筑节能与可再生能源利用通用规范（全文强制）
+    ref_type: standard
+    mandatory: true
+  - ref_id: GB55019
+    code: GB 55019-2021
+    title: 建筑与市政工程无障碍通用规范（全文强制）
+    ref_type: standard
+    mandatory: true
+  - ref_id: GB55020
+    code: GB 55020-2021
+    title: 建筑给水排水与节水通用规范（全文强制）
+    ref_type: standard
+    mandatory: true
+  - ref_id: GB55024
+    code: GB 55024-2022
+    title: 建筑电气与智能化通用规范（全文强制）
+    ref_type: standard
+    mandatory: true
+  - ref_id: GB55030
+    code: GB 55030-2022
+    title: 建筑与市政工程防水通用规范（全文强制）
+    ref_type: standard
+    mandatory: true
+  - ref_id: GB55036
+    code: GB 55036-2022
+    title: 消防设施通用规范（全文强制）
+    ref_type: standard
+    mandatory: true
+  - ref_id: GB55037
+    code: GB 55037-2022
+    title: 建筑防火通用规范（全文强制）
+    ref_type: standard
+    mandatory: true
+  - ref_id: GWY-744
+    code: 国务院令第744号
+    title: 建设工程抗震管理条例
+    ref_type: policy
+    mandatory: true
+  - ref_id: BJ-1309
+    code: 京发改〔2023〕1309号
+    title: 全面推进新能源供热高质量发展实施意见
+    ref_type: policy
+    mandatory: false
+  - ref_id: BJ-GREEN
+    code: 北京市建筑绿色发展条例
+    title: 北京市建筑绿色发展条例
+    ref_type: local
+    mandatory: true
+  - ref_id: BJ-16
+    code: 京政办发〔2022〕16号
+    title: 进一步发展装配式建筑实施意见
+    ref_type: local
+    mandatory: true
+  - ref_id: RF-106
+    code: 京人防发〔2020〕106号
+    title: 结合建设项目配建人防工程面积指标计算规则
+    ref_type: local
+    mandatory: true
+  - ref_id: DB11-685
+    code: DB11/685-2021
+    title: 雨水控制与利用工程设计规范
+    ref_type: local
+    mandatory: true
+  - ref_id: EDU-01
+    code: 京教建〔2018〕11号
+    title: 北京市中小学校办学条件标准（建设部分—试行）
+    ref_type: local
+    mandatory: true
+  - ref_id: EDU-02
+    code: 京教建〔2022〕2号
+    title: 关于厉行勤俭节约进一步明确中小学校功能建设标准的意见
+    ref_type: local
+    mandatory: true
+  - ref_id: EDU-04
+    code: 京政发〔2015〕7号
+    title: 北京市居住公共服务设施配置指标
+    ref_type: local
+    mandatory: true
+  - ref_id: DB11-1813
+    code: DB11/T 1813-2020
+    title: 公共建筑机动车停车配建指标
+    ref_type: local
+    mandatory: false
+  - ref_id: STD-15
+    code: 发改投资〔2012〕2492号
+    title: 重大固定资产投资项目社会稳定风险评估暂行办法
+    ref_type: policy
+    mandatory: true
+  - ref_id: STD-16
+    code: CECA/GC 1-2015
+    title: 建设项目投资估算编审规程
+    ref_type: standard
+    mandatory: true
+  - ref_id: JB-109
+    code: 建标 109-2008
+    title: 城市普通中小学校校舍建设标准
+    ref_type: standard
+    mandatory: false
+
+waves:
+  - wave: 1
+    name: 基础方案层
+    stage_label: 第一阶段 · 基础方案
+    depends_on_waves: []
+    chapters:
+      - ch02
+      - ch03
+      - ch04
+      - ch05
+    post_wave_hook: sync_facts_and_recalc
+  - wave: 2
+    name: 测算与评估层
+    stage_label: 第二阶段 · 评估测算
+    depends_on_waves:
+      - 1
+    chapters:
+      - ch06
+      - ch07
+      - ch08
+      - ch09
+    post_wave_hook: sync_facts_and_recalc
+  - wave: 3
+    name: 总纲收口层
+    stage_label: 第三阶段 · 总纲收口
+    depends_on_waves:
+      - 1
+      - 2
+    chapters:
+      - ch01
+      - ch10
+    post_wave_hook: final_consistency_lint
+
+# 分节深化写稿配置（mode="detailed" 针对 ch03 / ch05 / ch07 三个核心大章分批深化生成，目标全篇 50,000+ 字）
+subsection_groups:
+  ch03:
+    - id: ch03_group_a
+      group: A
+      name: 区域需求与办学规模论证
+      subsections:
+        - 3.1 区域教育需求与学位缺口预测
+        - 3.2 办学规模与建设内容论证
+      target_chars: 2800
+      required_slots: [class_count, students_per_class, total_students, staff_count]
+      required_clauses:
+        - GB 50099-2011#3.2.1
+        - 京教建〔2018〕11号#5.2
+        - 京政发〔2015〕7号#1
+      schedule_tables: [T1]
+      guidance: 结合服务半径（中学≤1000m）、千人学位配置指标（京政发〔2015〕7号）与区域升学供需缺口，定量论证办学规模、学位数及教职工编制。
+    - id: ch03_group_b
+      group: B
+      name: 功能用房分配与产出缺口清单
+      subsections:
+        - 3.3 功能用房面积分配与地标对标
+        - 3.4 产出指标与缺口清单
+      target_chars: 2800
+      required_slots: [above_ground_area, underground_area, total_area, civil_defense_area, air_defense_parking]
+      required_clauses:
+        - 京教建〔2018〕11号#5.2
+        - 京教建〔2022〕2号#1
+        - 京人防发〔2020〕106号#2.1
+      schedule_tables: [T2]
+      guidance: 严格对齐表3-1主要教学及辅助用房建筑面积分配表，逐类校核使用面积系数(k=0.55/0.70/0.75)、设备用房≤7%红线与人防≥9%配建指标，列出产出与缺失资料清单。
+
+  ch05:
+    - id: ch05_group_a
+      group: A
+      name: 总图建筑与结构抗震减隔震专项
+      subsections:
+        - 5.1 总平面与建筑设计方案
+        - 5.2 结构体系与抗震减隔震专项
+      target_chars: 3500
+      required_slots: [class_count, total_students, site_area, above_ground_area, underground_area, total_area, building_height, geotech_bearing]
+      required_clauses:
+        - GB 50099-2011#4.3.2
+        - GB 50099-2011#5.1.16
+        - GB 50099-2011#5.3.2
+        - GB 50099-2011#5.3.25
+        - GB 55001-2021#2.1.1
+        - GB 55002-2021#2.1.1
+        - GB 55003-2021#2.1.1
+        - 国务院令第744号#16
+        - 京政办发〔2022〕16号#1
+        - DB11/2075-2022#3.1.2
+      schedule_tables: [T1, T2]
+      guidance: 详述高密度立体校园总平面功能分区、教学用房层数/控高/采光/实验室安全、单栋建筑明细表；专项展开8度区重点设防类（乙类）结构选型、金属阻尼器/屈曲约束支撑减震方案及装配率≥40%构件体系。
+    - id: ch05_group_b
+      group: B
+      name: 给排水海绵、暖通新能源与电气智能化
+      subsections:
+        - 5.3 给排水与海绵城市
+        - 5.4 暖通空调与地源热泵新能源
+        - 5.5 电气智能化与配电负荷
+      target_chars: 3800
+      required_slots: [site_area, total_area, hvac_load_kw, renewable_energy_cost, geotech_bearing]
+      required_clauses:
+        - GB 55020-2021#3.1.1
+        - GB 55037-2022#2.1.1
+        - GB 55036-2022#3.0.1
+        - DB11/685-2021#4.2.3
+        - 京发改〔2023〕1309号#1
+        - GB 55024-2022#3.1.1
+      schedule_tables: []
+      guidance: 详述给排水一级节水、消防水池/高位水箱与海绵城市85%年径流调蓄；详述地源热泵+空气源热泵复合新能源系统冷热平衡及岩土热响应留白条件；核对供配电负荷等级、双电源及暖通→电气配电负荷接口。
+    - id: ch05_group_c
+      group: C
+      name: 绿色建筑三星、防水、人防无障碍与工期
+      subsections:
+        - 5.6 绿色建筑三星与节能
+        - 5.7 人防工程、无障碍与建设工期
+      target_chars: 3000
+      required_slots: [above_ground_area, underground_area, total_area, civil_defense_area, air_defense_parking, duration_months]
+      required_clauses:
+        - 北京市建筑绿色发展条例#1
+        - GB 55015-2021#2.0.1
+        - GB 55030-2022#2.0.1
+        - GB 55019-2021#2.1.1
+        - 京人防发〔2020〕106号#2.1
+        - 京教建〔2022〕2号#1
+      schedule_tables: [T1]
+      guidance: 详述绿色建筑三星级技术路径（外墙A级保温、≥70%绿色建材、屋顶光伏、碳排放测算）、地下室与屋面运动场一级防水（GB 55030-2022）、人防9%平战结合与无障碍通行（GB 55019-2021），以及分阶段建设工期安排。
+
+  ch07:
+    - id: ch07_group_a
+      group: A
+      name: 投资估算编制依据、工程费与二类费测算
+      subsections:
+        - 7.1 投资估算编制依据与工程费明细
+        - 7.2 工程建设其他费与预备费测算
+      target_chars: 3000
+      required_slots: [above_ground_area, underground_area, total_area, eng_cost, other_cost, contingency_cost, total_investment]
+      required_clauses:
+        - 发改投资规〔2023〕304号#7
+        - CECA/GC 1-2015#1
+        - 财建〔2016〕504号#1
+        - 北京市建筑绿色发展条例#1
+      schedule_tables: [T3]
+      guidance: 严格对齐表7-1建设投资估算总表，说明建筑/安装/设备工程费构成、绿建三星/减隔震/装配式/一级防水专项增量单列说明，以及按财建〔2016〕504号与市场调节价（发改价格〔2015〕299号）计取的工程建设其他费与5%基本预备费。
+    - id: ch07_group_b
+      group: B
+      name: 资金筹措、新能源补助与分年财务敏感性
+      subsections:
+        - 7.3 资金筹措与新能源30%补助测算
+        - 7.4 分年投入计划、财务分析与敏感性
+      target_chars: 2800
+      required_slots: [total_investment, renewable_energy_cost, renewable_subsidy, duration_months]
+      required_clauses:
+        - 京发改〔2023〕1309号#1
+        - 发改投资〔2006〕1325号#7.2
+        - 国务院令第712号#23
+      schedule_tables: [T4]
+      guidance: 严格对齐表7-2分年资金使用计划与筹措平衡表，明确市区财政资金安排与京发改〔2023〕1309号30%新能源补助测算；按非经营性公益项目口径开展财务生存能力与±10%总投资敏感性分析。
+
+chapters:
+  - id: ch01
+    slug: ch01_overview
+    num: 1
+    title: 概述
+    wave: 3
+    stage_label: 第三阶段 · 总纲收口
+    skill: 1212zz-ch01-overview
+    context_token_budget: 28000
+    required_clauses:
+      - 发改投资规〔2023〕304号#1
+      - 国务院令第712号#9
+      - GB 50099-2011#3.2.1
+    required_slots:
+      - class_count
+      - total_students
+      - site_area
+      - above_ground_area
+      - underground_area
+      - total_area
+      - far
+      - duration_months
+      - total_investment
+    default_blocks:
+      - title: 1.1 项目概况与规模投资
+        required_slot_keys: [class_count, total_students, site_area, above_ground_area, underground_area, total_area, total_investment]
+        ref_ids: ["304-2023", "GB50099", "GWY-712"]
+      - title: 1.4 研究过程与主要技术经济指标总表
+        required_slot_keys: [far, duration_months, air_defense_parking, total_investment]
+        ref_ids: ["304-2023"]
+    never_do:
+      - 禁止汇总指标与第3、5、7章口径不一致
+      - 禁止出现历史参考项目面积或投资串数
+      - 禁止在未取得批复文件时写成“已获批复”
+
+  - id: ch02
+    slug: ch02_background
+    num: 2
+    title: 项目背景和建设必要性
+    wave: 1
+    stage_label: 第一阶段 · 基础方案
+    skill: 1212zz-ch02-background
+    context_token_budget: 28000
+    required_clauses:
+      - 发改投资规〔2023〕304号#2
+      - 国务院令第712号#9
+    required_slots:
+      - class_count
+      - total_students
+    default_blocks:
+      - title: 2.1 项目背景与区域教育规划衔接
+        required_slot_keys: [class_count, total_students]
+        ref_ids: ["304-2023", "GWY-712"]
+      - title: 2.2 建设必要性论证
+        required_slot_keys: [class_count, total_students]
+        ref_ids: ["304-2023"]
+    never_do:
+      - 禁止无来源编造区域生源统计数据
+      - 禁止套用非教育类行业政策或模板腔
+
+  - id: ch03
+    slug: ch03_demand
+    num: 3
+    title: 需求分析与产出方案
+    wave: 1
+    stage_label: 第一阶段 · 基础方案
+    skill: 1212zz-ch03-demand
+    context_token_budget: 28000
+    required_clauses:
+      - GB 50099-2011#3.2.1
+      - 京教建〔2018〕11号#5.2
+      - 京政发〔2015〕7号#1
+      - 京教建〔2022〕2号#1
+      - 京人防发〔2020〕106号#2.1
+    required_slots:
+      - class_count
+      - students_per_class
+      - total_students
+      - staff_count
+      - above_ground_area
+      - underground_area
+      - total_area
+      - civil_defense_area
+      - air_defense_parking
+    subsection_groups:
+      - id: ch03_group_a
+        group: A
+        name: 区域需求与办学规模论证
+        subsections:
+          - 3.1 区域教育需求与学位缺口预测
+          - 3.2 办学规模与建设内容论证
+        target_chars: 2800
+        required_slots: [class_count, students_per_class, total_students, staff_count]
+        required_clauses: ["GB 50099-2011#3.2.1", "京教建〔2018〕11号#5.2", "京政发〔2015〕7号#1"]
+        schedule_tables: [T1]
+      - id: ch03_group_b
+        group: B
+        name: 功能用房分配与产出缺口清单
+        subsections:
+          - 3.3 功能用房面积分配与地标对标
+          - 3.4 产出指标与缺口清单
+        target_chars: 2800
+        required_slots: [above_ground_area, underground_area, total_area, civil_defense_area, air_defense_parking]
+        required_clauses: ["京教建〔2018〕11号#5.2", "京教建〔2022〕2号#1", "京人防发〔2020〕106号#2.1"]
+        schedule_tables: [T2]
+    default_blocks:
+      - title: 3.1 服务半径与学位需求预测
+        required_slot_keys: [class_count, students_per_class, total_students]
+        ref_ids: ["EDU-01", "EDU-04", "GB50099"]
+      - title: 3.2 建设规模、校舍功能用房与人防产出方案
+        required_slot_keys: [above_ground_area, underground_area, total_area, civil_defense_area, air_defense_parking, staff_count]
+        ref_ids: ["EDU-01", "EDU-02", "RF-106"]
+    never_do:
+      - 禁止手算学位数、定员数或人防9%面积，必须引用 calc.py 派生槽位
+      - 禁止混用教学用房(k=0.55)、办公用房(k=0.70)与生活用房(k=0.75)系数
+
+  - id: ch04
+    slug: ch04_site
+    num: 4
+    title: 项目选址与要素保障
+    wave: 1
+    stage_label: 第一阶段 · 基础方案
+    skill: 1212zz-ch04-site
+    context_token_budget: 28000
+    required_clauses:
+      - GB 50099-2011#4.2.3
+      - 京教建〔2018〕11号#5.2
+      - GB 55003-2021#2.1.1
+      - GB 55002-2021#2.2.1
+    required_slots:
+      - site_area
+      - land_per_student
+      - area_per_student
+      - far
+      - building_height
+      - geotech_bearing
+    default_blocks:
+      - title: 4.1 选址合理性与用地规模对标
+        required_slot_keys: [site_area, land_per_student, area_per_student, far, building_height]
+        ref_ids: ["GB50099", "EDU-01"]
+      - title: 4.2 工程地质与场址建设条件
+        required_slot_keys: [geotech_bearing]
+        ref_ids: ["GB55003", "GB55002"]
+      - title: 4.3 市政配套接入与要素保障
+        required_slot_keys: [site_area]
+        ref_ids: ["304-2023"]
+    never_do:
+      - 禁止在未取得《正式工程地质勘察报告》时编造地基承载力特征值(kPa)或写“地质条件满足要求”
+      - 禁止遗漏古树保护、文勘、高压线或噪声卫生防护距离核查
+
+  - id: ch05
+    slug: ch05_scheme
+    num: 5
+    title: 项目建设方案
+    wave: 1
+    stage_label: 第一阶段 · 基础方案
+    skill: 1212zz-ch05-scheme
+    context_token_budget: 28000
+    required_clauses:
+      - GB 50099-2011#4.3.2
+      - GB 50099-2011#5.1.16
+      - GB 50099-2011#5.3.2
+      - GB 50099-2011#5.3.25
+      - GB 55001-2021#2.1.1
+      - GB 55002-2021#2.1.1
+      - GB 55003-2021#2.1.1
+      - GB 55015-2021#2.0.1
+      - GB 55019-2021#2.1.1
+      - GB 55020-2021#3.1.1
+      - GB 55024-2022#3.1.1
+      - GB 55030-2022#2.0.1
+      - GB 55036-2022#3.0.1
+      - GB 55037-2022#2.1.1
+      - 国务院令第744号#16
+      - 京政办发〔2022〕16号#1
+      - 北京市建筑绿色发展条例#1
+      - 京发改〔2023〕1309号#1
+      - DB11/685-2021#4.2.3
+      - 京教建〔2022〕2号#1
+    required_slots:
+      - class_count
+      - total_students
+      - site_area
+      - above_ground_area
+      - underground_area
+      - total_area
+      - building_height
+      - hvac_load_kw
+      - geotech_bearing
+    subsection_groups:
+      - id: ch05_group_a
+        group: A
+        name: 总图建筑与结构抗震减隔震专项
+        subsections:
+          - 5.1 总平面与建筑设计方案
+          - 5.2 结构体系与抗震减隔震专项
+        target_chars: 3500
+        required_slots: [class_count, total_students, site_area, above_ground_area, underground_area, total_area, building_height, geotech_bearing]
+        required_clauses: ["GB 50099-2011#4.3.2", "GB 50099-2011#5.1.16", "GB 50099-2011#5.3.2", "GB 50099-2011#5.3.25", "GB 55001-2021#2.1.1", "GB 55002-2021#2.1.1", "GB 55003-2021#2.1.1", "国务院令第744号#16", "京政办发〔2022〕16号#1", "DB11/2075-2022#3.1.2"]
+        schedule_tables: [T1, T2]
+      - id: ch05_group_b
+        group: B
+        name: 给排水海绵、暖通新能源与电气智能化
+        subsections:
+          - 5.3 给排水与海绵城市
+          - 5.4 暖通空调与地源热泵新能源
+          - 5.5 电气智能化与配电负荷
+        target_chars: 3800
+        required_slots: [site_area, total_area, hvac_load_kw, renewable_energy_cost, geotech_bearing]
+        required_clauses: ["GB 55020-2021#3.1.1", "GB 55037-2022#2.1.1", "GB 55036-2022#3.0.1", "DB11/685-2021#4.2.3", "京发改〔2023〕1309号#1", "GB 55024-2022#3.1.1"]
+        schedule_tables: []
+      - id: ch05_group_c
+        group: C
+        name: 绿色建筑三星、防水、人防无障碍与工期
+        subsections:
+          - 5.6 绿色建筑三星与节能
+          - 5.7 人防工程、无障碍与建设工期
+        target_chars: 3000
+        required_slots: [above_ground_area, underground_area, total_area, civil_defense_area, air_defense_parking, duration_months]
+        required_clauses: ["北京市建筑绿色发展条例#1", "GB 55015-2021#2.0.1", "GB 55030-2022#2.0.1", "GB 55019-2021#2.1.1", "京人防发〔2020〕106号#2.1", "京教建〔2022〕2号#1"]
+        schedule_tables: [T1]
+    default_blocks:
+      - title: 5.2.1 总体布局与教学用房层数合规性
+        required_slot_keys: [class_count, total_students, site_area, above_ground_area, underground_area, total_area, building_height]
+        ref_ids: ["GB50099", "EDU-02"]
+      - title: 5.2.4 结构抗震减隔震、装配式与绿色建筑方案
+        required_slot_keys: [above_ground_area, building_height]
+        ref_ids: ["GWY-744", "BJ-GREEN", "BJ-16", "GB55001", "GB55002", "GB55030"]
+      - title: 5.2.5–5.2.8 给排水海绵、复合新能源与强弱电方案
+        required_slot_keys: [hvac_load_kw, geotech_bearing]
+        ref_ids: ["GB55037", "GB55036", "GB55020", "DB11-685", "BJ-1309", "GB55024", "GB55019"]
+    never_do:
+      - 禁止引用已废止旧标准（如 GBJ50015-2003、GB 50015-2003、GB 50016-2014 强制条文），必须升级为 GB 55020-2021 / GB 55037-2022
+      - 禁止出现医疗/医院行业脏词（住院部、病房、病床、手术室、门诊楼、诊察室等）
+      - 禁止在暖通冷热源负荷变更后未通知电气专业复核变压器容量
+      - 禁止缺地勘与岩土热响应测试数据时编造换热孔静热储量与最终孔深
+
+  - id: ch06
+    slug: ch06_operation
+    num: 6
+    title: 项目运营方案
+    wave: 2
+    stage_label: 第二阶段 · 评估测算
+    skill: 1212zz-ch06-operation
+    context_token_budget: 28000
+    required_clauses:
+      - 发改投资规〔2023〕304号#6
+      - GB 55037-2022#2.1.1
+      - GB 55036-2022#3.0.1
+      - DB11/T 1813-2020#4.2.3
+      - 国家发展改革委令第16号#5
+    required_slots:
+      - class_count
+      - total_students
+      - staff_count
+      - duration_months
+      - air_defense_parking
+    default_blocks:
+      - title: 6.1 组织架构、办学运营机制与教职工定员
+        required_slot_keys: [class_count, total_students, staff_count]
+        ref_ids: ["304-2023", "STAFF-STD"]
+      - title: 6.2 招标实施计划、安全消防与交通运营管理
+        required_slot_keys: [duration_months, air_defense_parking]
+        ref_ids: ["GB55037", "GB55036", "DB11-1813", "EDU-06"]
+    never_do:
+      - 禁止在未由甲方提供口径时编造年度运维费用明细或非法定招标方式
+
+  - id: ch07
+    slug: ch07_finance
+    num: 7
+    title: 项目投融资与财务方案
+    wave: 2
+    stage_label: 第二阶段 · 评估测算
+    skill: 1212zz-ch07-finance
+    context_token_budget: 28000
+    required_clauses:
+      - 发改投资规〔2023〕304号#7
+      - 财建〔2016〕504号#1
+      - CECA/GC 1-2015#3.1.1
+      - 京发改〔2023〕1309号#1
+      - 发改投资〔2006〕1325号#7.2
+      - 国务院令第712号#23
+    required_slots:
+      - eng_cost
+      - other_cost
+      - contingency_cost
+      - total_investment
+      - renewable_energy_cost
+      - renewable_subsidy
+    subsection_groups:
+      - id: ch07_group_a
+        group: A
+        name: 投资估算编制依据、工程费与二类费测算
+        subsections:
+          - 7.1 投资估算编制依据与工程费明细
+          - 7.2 工程建设其他费与预备费测算
+        target_chars: 3000
+        required_slots: [above_ground_area, underground_area, total_area, eng_cost, other_cost, contingency_cost, total_investment]
+        required_clauses: ["发改投资规〔2023〕304号#7", "CECA/GC 1-2015#3.1.1", "财建〔2016〕504号#1", "北京市建筑绿色发展条例#1"]
+        schedule_tables: [T3]
+      - id: ch07_group_b
+        group: B
+        name: 资金筹措、新能源补助与分年财务敏感性
+        subsections:
+          - 7.3 资金筹措与新能源30%补助测算
+          - 7.4 分年投入计划、财务分析与敏感性
+        target_chars: 2800
+        required_slots: [total_investment, renewable_energy_cost, renewable_subsidy, duration_months]
+        required_clauses: ["京发改〔2023〕1309号#1", "发改投资〔2006〕1325号#7.2", "国务院令第712号#23"]
+        schedule_tables: [T4]
+    default_blocks:
+      - title: 7.1 投资估算构成与专项增量说明
+        required_slot_keys: [eng_cost, other_cost, contingency_cost, total_investment]
+        ref_ids: ["STD-16", "STD-27", "BJ-GREEN"]
+      - title: 7.2 资金筹措与新能源 30% 补助测算
+        required_slot_keys: [total_investment, renewable_energy_cost, renewable_subsidy]
+        ref_ids: ["BJ-1309", "STD-13", "GWY-712"]
+    never_do:
+      - 禁止大模型手算预备费(5%)、总投资或新能源30%补助，必须绑定 calc.py 派生槽位
+      - 禁止引用已废止的计价格〔1999〕1283号、计价格〔2002〕10号/1980号、发改价格〔2007〕670号作为现行计费依据
+      - 禁止对纯公益性公办学校编造商业盈利性 IRR 指标
+
+  - id: ch08
+    slug: ch08_impact
+    num: 8
+    title: 项目影响效果分析
+    wave: 2
+    stage_label: 第二阶段 · 评估测算
+    skill: 1212zz-ch08-impact
+    context_token_budget: 28000
+    required_clauses:
+      - GB 55015-2021#2.0.1
+      - 北京市建筑绿色发展条例#1
+      - DB11/685-2021#4.2.3
+      - 发改投资〔2012〕2492号#1
+    required_slots:
+      - total_area
+      - total_students
+      - renewable_energy_cost
+    default_blocks:
+      - title: 8.1 绿色建筑三星、节能节水与碳排放分析
+        required_slot_keys: [total_area, renewable_energy_cost]
+        ref_ids: ["BJ-GREEN", "GB55015", "DB11-685"]
+      - title: 8.2 环境影响与社会效益评价
+        required_slot_keys: [total_students]
+        ref_ids: ["STD-15", "304-2023"]
+    never_do:
+      - 禁止未核对暖通与海绵指标即写死冲突的能耗/用水总量
+
+  - id: ch09
+    slug: ch09_risk
+    num: 9
+    title: 项目风险管控方案
+    wave: 2
+    stage_label: 第二阶段 · 评估测算
+    skill: 1212zz-ch09-risk
+    context_token_budget: 28000
+    required_clauses:
+      - 发改投资规〔2023〕304号#9
+      - 发改投资〔2012〕2492号#1
+      - 国务院令第744号#16
+    required_slots:
+      - total_investment
+      - duration_months
+      - geotech_bearing
+    default_blocks:
+      - title: 9.1 投资、工期与地质/古树专项风险识别及应对
+        required_slot_keys: [total_investment, duration_months, geotech_bearing]
+        ref_ids: ["304-2023", "STD-15", "GWY-744"]
+    never_do:
+      - 禁止漏列第4、5章已登记的未闭合留白项（如缺失地勘报告）对应的工程不确定性风险
+
+  - id: ch10
+    slug: ch10_conclusion
+    num: 10
+    title: 研究结论及建议
+    wave: 3
+    stage_label: 第三阶段 · 总纲收口
+    skill: 1212zz-ch10-conclusion
+    context_token_budget: 28000
+    required_clauses:
+      - 发改投资规〔2023〕304号#10
+      - 国务院令第712号#9
+    required_slots:
+      - class_count
+      - total_students
+      - total_area
+      - total_investment
+      - duration_months
+      - geotech_bearing
+    default_blocks:
+      - title: 10.1 综合研究结论与前置建议
+        required_slot_keys: [class_count, total_students, total_area, total_investment, duration_months, geotech_bearing]
+        ref_ids: ["304-2023", "GWY-712"]
+    never_do:
+      - 禁止出现历史参考报告数值串入（如 13,928.01m² / 16,087.30万）
+      - 禁止在仍有缺失核心资料时写成“全部前置条件已完备”，必须列出待补提资建议
+
+chapter_specs:
+  ch01:
+    title: 第1章 概述
+    wave: 3
+    context_token_budget: 28000
+    required_clauses: ["发改投资规〔2023〕304号#1", "国务院令第712号#9", "GB 50099-2011#3.2.1"]
+  ch02:
+    title: 第2章 项目背景和建设必要性
+    wave: 1
+    context_token_budget: 28000
+    required_clauses: ["发改投资规〔2023〕304号#2", "国务院令第712号#9"]
+  ch03:
+    title: 第3章 需求分析与产出方案
+    wave: 1
+    context_token_budget: 28000
+    required_clauses: ["GB 50099-2011#3.2.1", "京教建〔2018〕11号#5.2", "京政发〔2015〕7号#1", "京教建〔2022〕2号#1", "京人防发〔2020〕106号#2.1"]
+    subsection_groups:
+      - id: ch03_group_a
+        group: A
+        subsections: ["3.1 区域教育需求与学位缺口预测", "3.2 办学规模与建设内容论证"]
+        schedule_tables: [T1]
+      - id: ch03_group_b
+        group: B
+        subsections: ["3.3 功能用房面积分配与地标对标", "3.4 产出指标与缺口清单"]
+        schedule_tables: [T2]
+  ch04:
+    title: 第4章 项目选址与要素保障
+    wave: 1
+    context_token_budget: 28000
+    required_clauses: ["GB 50099-2011#4.2.3", "京教建〔2018〕11号#5.2", "GB 55003-2021#2.1.1", "GB 55002-2021#2.2.1"]
+  ch05:
+    title: 第5章 项目建设方案
+    wave: 1
+    context_token_budget: 28000
+    required_clauses: ["GB 50099-2011#4.3.2", "GB 50099-2011#5.1.16", "GB 50099-2011#5.3.2", "GB 50099-2011#5.3.25", "GB 55001-2021#2.1.1", "GB 55002-2021#2.1.1", "GB 55003-2021#2.1.1", "GB 55015-2021#2.0.1", "GB 55019-2021#2.1.1", "GB 55020-2021#3.1.1", "GB 55024-2022#3.1.1", "GB 55030-2022#2.0.1", "GB 55036-2022#3.0.1", "GB 55037-2022#2.1.1", "国务院令第744号#16", "京发改〔2023〕1309号#1", "DB11/685-2021#4.2.3"]
+    subsection_groups:
+      - id: ch05_group_a
+        group: A
+        subsections: ["5.1 总平面与建筑设计方案", "5.2 结构体系与抗震减隔震专项"]
+        schedule_tables: [T1, T2]
+      - id: ch05_group_b
+        group: B
+        subsections: ["5.3 给排水与海绵城市", "5.4 暖通空调与地源热泵新能源", "5.5 电气智能化与配电负荷"]
+        schedule_tables: []
+      - id: ch05_group_c
+        group: C
+        subsections: ["5.6 绿色建筑三星与节能", "5.7 人防工程、无障碍与建设工期"]
+        schedule_tables: [T1]
+  ch06:
+    title: 第6章 项目运营方案
+    wave: 2
+    context_token_budget: 28000
+    required_clauses: ["发改投资规〔2023〕304号#6", "GB 55037-2022#2.1.1", "GB 55036-2022#3.0.1", "DB11/T 1813-2020#4.2.3", "国家发展改革委令第16号#5"]
+  ch07:
+    title: 第7章 项目投融资与财务方案
+    wave: 2
+    context_token_budget: 28000
+    required_clauses: ["发改投资规〔2023〕304号#7", "财建〔2016〕504号#1", "CECA/GC 1-2015#3.1.1", "京发改〔2023〕1309号#1", "发改投资〔2006〕1325号#7.2", "国务院令第712号#23"]
+    subsection_groups:
+      - id: ch07_group_a
+        group: A
+        subsections: ["7.1 投资估算编制依据与工程费明细", "7.2 工程建设其他费与预备费测算"]
+        schedule_tables: [T3]
+      - id: ch07_group_b
+        group: B
+        subsections: ["7.3 资金筹措与新能源30%补助测算", "7.4 分年投入计划、财务分析与敏感性"]
+        schedule_tables: [T4]
+  ch08:
+    title: 第8章 项目影响效果分析
+    wave: 2
+    context_token_budget: 28000
+    required_clauses: ["GB 55015-2021#2.0.1", "北京市建筑绿色发展条例#1", "DB11/685-2021#4.2.3", "发改投资〔2012〕2492号#1"]
+  ch09:
+    title: 第9章 项目风险管控方案
+    wave: 2
+    context_token_budget: 28000
+    required_clauses: ["发改投资规〔2023〕304号#9", "发改投资〔2012〕2492号#1", "国务院令第744号#16"]
+  ch10:
+    title: 第10章 研究结论及建议
+    wave: 3
+    context_token_budget: 28000
+    required_clauses: ["发改投资规〔2023〕304号#10", "国务院令第712号#9"]

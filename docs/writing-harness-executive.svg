@@ -1,0 +1,183 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 740" width="1280" height="740" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Segoe UI', sans-serif">
+  <defs>
+    <filter id="shadow" x="-4%" y="-4%" width="108%" height="112%">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#0F172A" flood-opacity="0.06"/>
+    </filter>
+    <marker id="arrowBlue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#2563EB"/>
+    </marker>
+    <marker id="arrowGreen" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#059669"/>
+    </marker>
+    <marker id="arrowAmber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#D97706"/>
+    </marker>
+    <marker id="arrowPurple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#7C3AED"/>
+    </marker>
+    <marker id="arrowSlate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#475569"/>
+    </marker>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1280" height="740" fill="#F8FAFC"/>
+
+  <!-- ==================== HEADER ==================== -->
+  <rect x="0" y="0" width="1280" height="84" fill="#0F172A"/>
+  <text x="40" y="42" fill="#FFFFFF" font-size="24" font-weight="700" letter-spacing="0.8">AI 可研报告智能写作系统 · 总体架构图</text>
+  <text x="40" y="67" fill="#94A3B8" font-size="13.5">数据同源 · 标准硬核查 · 一处修改全篇联动 · 人机协同交付</text>
+
+  <!-- ==================== LEFT COLUMN: INPUTS & KNOWLEDGE ==================== -->
+  <text x="40" y="114" fill="#475569" font-size="13" font-weight="700" letter-spacing="1">一、输入与专业依据</text>
+
+  <!-- Card L1: Client Inputs -->
+  <rect x="36" y="128" width="232" height="122" rx="14" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1.6" filter="url(#shadow)"/>
+  <rect x="36" y="128" width="8" height="122" rx="4" fill="#2563EB"/>
+  <text x="62" y="162" fill="#1E3A8A" font-size="16" font-weight="700">客户项目资料</text>
+  <text x="62" y="190" fill="#475569" font-size="13">• 立项批复 / 规划条件</text>
+  <text x="62" y="214" fill="#475569" font-size="13">• 建设需求 / 地勘报告</text>
+  <text x="62" y="236" fill="#2563EB" font-size="12" font-weight="600">只读原件 · 逐条可溯源</text>
+
+  <!-- Card L2: Standards -->
+  <rect x="36" y="272" width="232" height="142" rx="14" fill="#FFFFFF" stroke="#99F6E4" stroke-width="1.6" filter="url(#shadow)"/>
+  <rect x="36" y="272" width="8" height="142" rx="4" fill="#0D9488"/>
+  <text x="62" y="306" fill="#115E59" font-size="16" font-weight="700">50+ 现行标准库</text>
+  <text x="62" y="334" fill="#475569" font-size="13">• 高频强条自动预装</text>
+  <text x="62" y="358" fill="#475569" font-size="13">• 边缘条款毫秒级精查</text>
+  <text x="62" y="382" fill="#475569" font-size="13">• 自动识别新旧标准替代</text>
+  <text x="62" y="402" fill="#0D9488" font-size="12" font-weight="600">只认原文 · 严禁编造</text>
+
+  <!-- Card L3: Examples & Policy -->
+  <rect x="36" y="436" width="232" height="114" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5" filter="url(#shadow)"/>
+  <rect x="36" y="436" width="8" height="114" rx="4" fill="#64748B"/>
+  <text x="62" y="470" fill="#1E293B" font-size="16" font-weight="700">行业范例与政策</text>
+  <text x="62" y="498" fill="#475569" font-size="13">• 过审标杆案例与造价</text>
+  <text x="62" y="522" fill="#475569" font-size="13">• 最新官方政策与统计</text>
+
+  <!-- ==================== CENTER COLUMN: WRITING HARNESS ==================== -->
+  <text x="312" y="114" fill="#475569" font-size="13" font-weight="700" letter-spacing="1">二、智能写作与硬核查引擎（Writing Harness）</text>
+
+  <rect x="308" y="128" width="632" height="422" rx="16" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.6" filter="url(#shadow)"/>
+
+  <!-- Band 1: Single Source of Truth & Calc -->
+  <rect x="328" y="146" width="592" height="92" rx="12" fill="#EFF6FF" stroke="#60A5FA" stroke-width="1.5"/>
+  <text x="350" y="176" fill="#1D4ED8" font-size="16" font-weight="700">① 唯一事实与自动计算中心</text>
+  <text x="350" y="202" fill="#1E3A8A" font-size="13">• 项目核心参数统一登记，缺项自动标“资料不足”</text>
+  <text x="350" y="224" fill="#1E3A8A" font-size="13">• 面积、容积率、投资与财务指标由程序自动计算，杜绝跨章数字打架</text>
+
+  <!-- Band 2: 3-Wave Parallel Writing -->
+  <rect x="328" y="260" width="592" height="122" rx="12" fill="#F0FDF4" stroke="#4ADE80" stroke-width="1.5"/>
+  <text x="350" y="290" fill="#166534" font-size="16" font-weight="700">② 分阶段并行撰写（按工程依赖 3 批推进）</text>
+
+  <!-- 3 Wave Cards -->
+  <rect x="348" y="306" width="166" height="60" rx="8" fill="#FFFFFF" stroke="#86EFAC"/>
+  <text x="431" y="330" fill="#15803D" font-size="13.5" font-weight="700" text-anchor="middle">第 1 批：定方案</text>
+  <text x="431" y="352" fill="#475569" font-size="12" text-anchor="middle">背景 · 规模 · 选址 · 方案</text>
+
+  <rect x="541" y="306" width="166" height="60" rx="8" fill="#FFFFFF" stroke="#86EFAC"/>
+  <text x="624" y="330" fill="#15803D" font-size="13.5" font-weight="700" text-anchor="middle">第 2 批：做测算</text>
+  <text x="624" y="352" fill="#475569" font-size="12" text-anchor="middle">运营 · 投资 · 影响 · 风险</text>
+
+  <rect x="734" y="306" width="166" height="60" rx="8" fill="#FFFFFF" stroke="#86EFAC"/>
+  <text x="817" y="330" fill="#15803D" font-size="13.5" font-weight="700" text-anchor="middle">第 3 批：总收口</text>
+  <text x="817" y="352" fill="#475569" font-size="12" text-anchor="middle">概述 · 研究结论与建议</text>
+
+  <path d="M 514 336 L 537 336" fill="none" stroke="#059669" stroke-width="2" marker-end="url(#arrowGreen)"/>
+  <path d="M 707 336 L 730 336" fill="none" stroke="#059669" stroke-width="2" marker-end="url(#arrowGreen)"/>
+
+  <!-- Band 3: Automated Hard Verification -->
+  <rect x="328" y="406" width="592" height="124" rx="12" fill="#FFFBEB" stroke="#F59E0B" stroke-width="1.5"/>
+  <text x="350" y="436" fill="#B45309" font-size="16" font-weight="700">③ 写完即查 · 自动硬核查（不通过自动返工修正）</text>
+
+  <rect x="348" y="454" width="128" height="58" rx="8" fill="#FFFFFF" stroke="#FCD34D"/>
+  <text x="412" y="479" fill="#92400E" font-size="13.5" font-weight="700" text-anchor="middle">查标准出处</text>
+  <text x="412" y="499" fill="#64748B" font-size="11.5" text-anchor="middle">严禁编造条号</text>
+
+  <rect x="490" y="454" width="128" height="58" rx="8" fill="#FFFFFF" stroke="#FCD34D"/>
+  <text x="554" y="479" fill="#92400E" font-size="13.5" font-weight="700" text-anchor="middle">查跨章数字</text>
+  <text x="554" y="499" fill="#64748B" font-size="11.5" text-anchor="middle">全篇口径一致</text>
+
+  <rect x="632" y="454" width="128" height="58" rx="8" fill="#FFFFFF" stroke="#FCD34D"/>
+  <text x="696" y="479" fill="#92400E" font-size="13.5" font-weight="700" text-anchor="middle">查资料缺口</text>
+  <text x="696" y="499" fill="#64748B" font-size="11.5" text-anchor="middle">缺资料不瞎猜</text>
+
+  <rect x="774" y="454" width="126" height="58" rx="8" fill="#FFFFFF" stroke="#FCD34D"/>
+  <text x="837" y="479" fill="#92400E" font-size="13.5" font-weight="700" text-anchor="middle">保人工文笔</text>
+  <text x="837" y="499" fill="#64748B" font-size="11.5" text-anchor="middle">不覆盖专家修改</text>
+
+  <!-- Internal vertical arrows in center -->
+  <path d="M 624 238 L 624 256" fill="none" stroke="#2563EB" stroke-width="2.2" marker-end="url(#arrowBlue)"/>
+  <path d="M 680 382 L 680 402" fill="none" stroke="#D97706" stroke-width="2.2" marker-end="url(#arrowAmber)"/>
+  <path d="M 560 406 L 560 386" fill="none" stroke="#D97706" stroke-width="2" stroke-dasharray="4,3" marker-end="url(#arrowAmber)"/>
+  <text x="488" y="399" fill="#B45309" font-size="11.5" font-weight="700">未通过自动修正</text>
+
+  <!-- ==================== RIGHT COLUMN: AUDIT & DELIVERY ==================== -->
+  <text x="984" y="114" fill="#475569" font-size="13" font-weight="700" letter-spacing="1">三、独立把关与交付</text>
+
+  <!-- Card R1: Independent Audit -->
+  <rect x="980" y="128" width="264" height="178" rx="14" fill="#FFFFFF" stroke="#FDA4AF" stroke-width="1.6" filter="url(#shadow)"/>
+  <rect x="980" y="128" width="264" height="38" rx="14" fill="#FFF1F2"/>
+  <rect x="980" y="152" width="264" height="14" fill="#FFF1F2"/>
+  <text x="1002" y="154" fill="#BE123C" font-size="15.5" font-weight="700">独立 AI 专家盲审</text>
+  <text x="1002" y="196" fill="#334155" font-size="13.5">• 独立于写手，只审不改</text>
+  <text x="1002" y="224" fill="#334155" font-size="13.5">• 强模型专审强条与冲突</text>
+  <text x="1002" y="252" fill="#334155" font-size="13.5">• 防“自己写自己批”</text>
+  <rect x="1002" y="268" width="220" height="24" rx="6" fill="#FFF1F2"/>
+  <text x="1112" y="284" fill="#9F1239" font-size="12" font-weight="600" text-anchor="middle">聚焦高风险 · 守住合规底线</text>
+
+  <!-- Card R2: Human Review & Delivery -->
+  <rect x="980" y="336" width="264" height="214" rx="14" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1.8" filter="url(#shadow)"/>
+  <rect x="980" y="336" width="264" height="38" rx="14" fill="#ECFDF5"/>
+  <rect x="980" y="360" width="264" height="14" fill="#ECFDF5"/>
+  <text x="1002" y="362" fill="#047857" font-size="15.5" font-weight="700">总工审校与正式交付</text>
+  <text x="1002" y="404" fill="#1E293B" font-size="13.5" font-weight="600">1. 报批标准 Word 报告</text>
+  <text x="1002" y="432" fill="#334155" font-size="13.5">2. 风险分级审校简报</text>
+  <text x="1002" y="460" fill="#334155" font-size="13.5">3. 待核原 PDF 页码清单</text>
+  <text x="1002" y="488" fill="#334155" font-size="13.5">4. 给客户的补充提资单</text>
+  <rect x="1002" y="508" width="220" height="26" rx="6" fill="#DCFCE7"/>
+  <text x="1112" y="525" fill="#166534" font-size="12" font-weight="700" text-anchor="middle">专家只花 10 分钟核核心项</text>
+
+  <!-- ==================== BOTTOM BAND: DYNAMIC ITERATION LOOP ==================== -->
+  <rect x="36" y="584" width="1208" height="114" rx="14" fill="#FFFFFF" stroke="#C4B5FD" stroke-width="1.6" filter="url(#shadow)"/>
+  <rect x="36" y="584" width="1208" height="34" rx="14" fill="#F5F3FF"/>
+  <rect x="36" y="606" width="1208" height="12" fill="#F5F3FF"/>
+  <text x="58" y="606" fill="#5B21B6" font-size="14.5" font-weight="700">四、动态改稿闭环：一处修改 · 全篇自动联动（支持多轮迭代与一键回滚）</text>
+
+  <!-- 4 Loop Steps -->
+  <rect x="58" y="632" width="256" height="50" rx="8" fill="#FAF5FF" stroke="#DDD6FE"/>
+  <text x="186" y="662" fill="#4C1D95" font-size="13.5" font-weight="600" text-anchor="middle">① 客户/总工在 Word 提批注</text>
+
+  <rect x="356" y="632" width="256" height="50" rx="8" fill="#EFF6FF" stroke="#BFDBFE"/>
+  <text x="484" y="662" fill="#1E40AF" font-size="13.5" font-weight="600" text-anchor="middle">② 事实与计算中心 0.1 秒重算</text>
+
+  <rect x="654" y="632" width="256" height="50" rx="8" fill="#ECFDF5" stroke="#A7F3D0"/>
+  <text x="782" y="662" fill="#065F46" font-size="13.5" font-weight="600" text-anchor="middle">③ 精准定位受影响段落更新</text>
+
+  <rect x="952" y="632" width="270" height="50" rx="8" fill="#FFFBEB" stroke="#FDE68A"/>
+  <text x="1087" y="662" fill="#92400E" font-size="13.5" font-weight="600" text-anchor="middle">④ 自动核查通过 → 输出新版</text>
+
+  <path d="M 314 657 L 352 657" fill="none" stroke="#7C3AED" stroke-width="2" marker-end="url(#arrowPurple)"/>
+  <path d="M 612 657 L 650 657" fill="none" stroke="#2563EB" stroke-width="2" marker-end="url(#arrowBlue)"/>
+  <path d="M 910 657 L 948 657" fill="none" stroke="#059669" stroke-width="2" marker-end="url(#arrowGreen)"/>
+
+  <!-- ==================== MAIN CONNECTOR ARROWS ==================== -->
+  <!-- Left -> Center -->
+  <path d="M 268 189 L 304 189" fill="none" stroke="#2563EB" stroke-width="2.2" marker-end="url(#arrowBlue)"/>
+  <path d="M 268 343 L 304 343" fill="none" stroke="#059669" stroke-width="2.2" marker-end="url(#arrowGreen)"/>
+  <path d="M 268 493 L 304 493" fill="none" stroke="#475569" stroke-width="2" marker-end="url(#arrowSlate)"/>
+
+  <!-- Center -> Right -->
+  <path d="M 940 220 L 976 220" fill="none" stroke="#2563EB" stroke-width="2.2" marker-end="url(#arrowBlue)"/>
+  <path d="M 940 445 L 976 445" fill="none" stroke="#059669" stroke-width="2.2" marker-end="url(#arrowGreen)"/>
+
+  <!-- Right R1 -> R2 -->
+  <path d="M 1112 306 L 1112 332" fill="none" stroke="#475569" stroke-width="2" marker-end="url(#arrowSlate)"/>
+
+  <!-- R2 Delivery -> Bottom Loop -->
+  <path d="M 1112 550 L 1112 580" fill="none" stroke="#7C3AED" stroke-width="2" stroke-dasharray="5,3" marker-end="url(#arrowPurple)"/>
+
+  <!-- Footer -->
+  <text x="40" y="722" fill="#94A3B8" font-size="11.5">AI 可研报告智能写作系统 · 高层汇报版架构图（单垂类 MVP → 多行业平台平滑演进）</text>
+  <text x="1240" y="722" fill="#94A3B8" font-size="11.5" text-anchor="end">github.com/kenlinwei001-a11y/discussion</text>
+</svg>

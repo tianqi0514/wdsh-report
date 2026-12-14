@@ -1,0 +1,1889 @@
+"""ThreadingHTTPServer REST API server for 1212zz-可研智写工作台."""
+from __future__ import annotations
+
+import base64
+import email.parser
+import email.policy
+import json
+import mimetypes
+import os
+import re
+import signal
+import sys
+import time
+import urllib.parse
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+# Support direct script invocation: python -B -u <dist/backend/server.py>
+if __package__ in (None, ""):
+    _parent = str(Path(__file__).resolve().parent.parent)
+    if _parent not in sys.path:
+        sys.path.insert(0, _parent)
+    __package__ = "backend"
+
+from . import __version__
+from . import calc as calc_mod
+from . import charts as charts_mod
+from . import doc_parser
+from . import excel_exporter
+from . import exporter
+from . import ref_engine
+from . import verify as verify_mod
+from .config import WorkbenchConfig, load_config
+from .db import WorkbenchDB, make_id, utc_now
+from .standards_graph import StandardsGraphEngine
+
+try:
+    from .ai_engine import AIEngine
+except Exception:  # pragma: no cover
+    AIEngine = None  # type: ignore
+
+MAX_BODY_BYTES = 64 * 1024 * 1024  # 64 MB
+
+
+class APIError(Exception):
+    def __init__(self, message: str, status: int = 400, code: str = "BAD_REQUEST"):
+        super().__init__(message)
+        self.message = message
+        self.status = status
+        self.code = code
+
+
+def _parse_multipart_list(content_type: str, body: bytes) -> Tuple[Dict[str, str], List[Tuple[str, str, bytes]]]:
+    """Parse multipart/form-data preserving ALL repeated file parts (e.g. multiple 'files' fields)."""
+    fields: Dict[str, str] = {}
+    file_parts: List[Tuple[str, str, bytes]] = []
+    header_blob = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1", errors="ignore")
+    msg = email.parser.BytesParser(policy=email.policy.default).parsebytes(header_blob + body)
+    if not msg.is_multipart():
+        return fields, file_parts
+    for part in msg.iter_parts():
+        disp = part.get("Content-Disposition", "")
+        if not disp:
+            continue
+        name = part.get_param("name", header="content-disposition") or ""
+        filename = part.get_filename()
+        # Handle raw UTF-8 filename inside Content-Disposition if needed
+        if filename and "utf-8''" in disp.lower():
+            m_fn = re.search(r"filename\*=UTF-8''([^;\s]+)", disp, flags=re.IGNORECASE)
+            if m_fn:
+                filename = urllib.parse.unquote(m_fn.group(1))
+        payload = part.get_payload(decode=True)
+        if payload is None:
+            raw_p = part.get_payload()
+            payload = raw_p.encode("utf-8") if isinstance(raw_p, str) else b""
+        if filename:
+            file_parts.append((name or "file", filename, payload))
+        elif name:
+            fields[name] = payload.decode("utf-8", errors="replace").strip()
+    return fields, file_parts
+
+
+def _parse_multipart(content_type: str, body: bytes) -> Tuple[Dict[str, str], Dict[str, Tuple[str, bytes]]]:
+    """Parse multipart/form-data cleanly using stdlib email.parser (Python 3.8-3.13 compatible)."""
+    fields, file_parts = _parse_multipart_list(content_type, body)
+    files: Dict[str, Tuple[str, bytes]] = {}
+    for idx, (name, filename, payload) in enumerate(file_parts):
+        key = name if name not in files else f"{name}_{idx}"
+        files[key] = (filename, payload)
+    return fields, files
+
+
+def _classify_folder_cat(filename: str) -> str:
+    """Smart Chinese keyword auto-classifier for multi-file batch uploads."""
+    fn = str(filename or "").strip()
+    if re.search(r"(纪要|评审|变更|优化|审查意见|复核|联审|v2|V2|修改|调增|调整)", fn):
+        return "专家评审纪要"
+    if re.search(r"(批复|建议书|立项|规划条件|选址|用地预审|红线|发改|土地|控规)", fn):
+        return "立项与规划批复"
+    if re.search(r"(地勘|岩土|勘察|环评|交评|水评|能评|稳评|绿建|热响应|专项意见|防辐射|地震|评估)", fn):
+        return "地勘与专项评估"
+    return "方案设计提资"
+
+
+def _build_content_disposition(filename: str, fallback_ascii: str) -> str:
+    quoted = urllib.parse.quote(filename, safe="")
+    return f'attachment; filename="{fallback_ascii}"; filename*=UTF-8\'\'{quoted}'
+
+
+class _FallbackAIEngine:
+    """Minimal safe stub used only if AIEngine import fails."""
+
+    def __init__(self, db: WorkbenchDB, config: WorkbenchConfig):
+        self.db = db
+        self.config = config
+
+    def is_configured(self) -> Dict[str, Any]:
+        return {"configured": False, "fast_model": "deepseek-chat", "strong_model": "deepseek-reasoner", "tavily_configured": False}
+
+    def extract_file_slots(self, project_id: str, file_rec: Dict[str, Any], parsed_pages: List[Dict[str, str]], existing_slots: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        return []
+
+    def chat(self, project_id: str, message: str, chapter_id: Optional[str] = None, selected_block_id: Optional[str] = None) -> Dict[str, Any]:
+        return {"reply": "AI 引擎未配置 DeepSeek Key，当前仅运行确定性功能。", "model": "fallback", "actions": []}
+
+    def run_slash_command(self, project_id: str, cmd: str, arg: str = "", chapter_id: Optional[str] = None, block_id: Optional[str] = None) -> Dict[str, Any]:
+        return {"cmd": cmd, "ok": True, "message": f"已收到命令 {cmd}", "action": "noop", "data": {}}
+
+    def write_chapter(self, project_id: str, chapter_id: str, mode: str = "full", verify_fn: Any = None) -> Dict[str, Any]:
+        return {"chapter_id": chapter_id, "mode": mode, "model": "fallback", "heal_rounds": 0, "lint_summary": {"pass": True}, "blocks": self.db.get_chapter_blocks(project_id, chapter_id), "suggestions_created": 0}
+
+    def start_wave_job(self, project_id: str, chapters: Optional[List[str]] = None) -> Dict[str, Any]:
+        chs = [{"chapter_id": c["id"], "wave": c["wave"], "status": "done", "model": "fallback", "elapsed_s": 0.1, "heal_rounds": 0, "lint_pass": True, "error": ""} for c in self.db.list_chapters(project_id)]
+        job = self.db.create_wave_job(project_id, chs)
+        return self.db.update_wave_job(project_id, job["id"], status="done", current_wave=3, chapters=chs, finished_at=utc_now()) or job
+
+    def run_blind_review(self, project_id: str, chapter_id: Optional[str] = None) -> Dict[str, Any]:
+        return self.db.save_blind_review(project_id, {"chapter_id": chapter_id or "", "model": "fallback", "summary": "AI 引擎未配置", "items": []})
+
+    def run_custom_rubric(self, project_id: str, rubric_item: Dict[str, Any]) -> Dict[str, Any]:
+        return {"status": "warn", "finding_detail": "AI 引擎未配置，请人工核查。", "suggested_patch_block_id": "", "suggested_patch_html": ""}
+
+    def tavily_policy_search(self, project_id: str, query: Optional[str] = None) -> List[Dict[str, Any]]:
+        return []
+
+
+class WorkbenchApp:
+    """Application container holding WorkbenchConfig, WorkbenchDB, and AIEngine."""
+
+    def __init__(self, config: WorkbenchConfig, ai_engine: Any = None, auto_seed_demo: bool = True):
+        self.config = config
+        self.db = WorkbenchDB(config)
+        self.standards_graph = StandardsGraphEngine(config.packs_dir)
+        if ai_engine is not None:
+            self.ai = ai_engine
+        elif AIEngine is not None:
+            self.ai = AIEngine(self.db, config)
+        else:
+            self.ai = _FallbackAIEngine(self.db, config)
+
+        if auto_seed_demo:
+            self.db.ensure_demo_seeded()
+
+    def _require_project(self, project_id: str) -> Dict[str, Any]:
+        proj = self.db.get_project(project_id)
+        if not proj:
+            raise APIError(f"项目不存在: {project_id}", status=404, code="PROJECT_NOT_FOUND")
+        return proj
+
+    def _intake_single_file(
+        self,
+        project_id: str,
+        filename: str,
+        file_bytes: bytes,
+        folder_cat: str = "方案设计提资",
+    ) -> Dict[str, Any]:
+        self._require_project(project_id)
+        uploads_dir = self.db.project_uploads_dir(project_id)
+        safe_name = re.sub(r"[^A-Za-z0-9._\-\u4e00-\u9fff]", "_", filename) or "uploaded_file"
+        fid = make_id("file")
+        stored_path = uploads_dir / f"{fid}_{safe_name}"
+        stored_path.write_bytes(file_bytes)
+
+        pages = doc_parser.parse_document_bytes(filename, file_bytes)
+        sha = doc_parser.compute_sha256(file_bytes)
+        ext = Path(filename).suffix.lower() or ".txt"
+
+        file_rec = self.db.insert_file(
+            project_id,
+            {
+                "id": fid,
+                "folder_cat": folder_cat or "方案设计提资",
+                "filename": filename,
+                "stored_path": str(stored_path),
+                "ext": ext,
+                "size_bytes": len(file_bytes),
+                "page_count": len(pages),
+                "sha256": sha,
+                "status": "active",
+                "note": f"已解析 {len(pages)} 页，抽取中...",
+                "extracted_text": pages,
+            },
+        )
+
+        existing_slots = self.db.list_slots(project_id)
+        regex_cands = doc_parser.extract_slots_deterministic(pages, existing_slots)
+        ai_cands: List[Dict[str, Any]] = []
+        try:
+            if self.ai is not None and hasattr(self.ai, "extract_file_slots"):
+                ai_cands = self.ai.extract_file_slots(project_id, file_rec, pages, existing_slots) or []
+        except Exception:
+            ai_cands = []
+
+        merged = doc_parser.merge_extractions(ai_cands, regex_cands)
+        diffs = doc_parser.build_intake_diffs(file_rec, merged, existing_slots)
+        saved_diffs = [self.db.insert_file_diff(project_id, d) for d in diffs]
+
+        pending_cnt = sum(1 for d in saved_diffs if d["decision"] == "pending" and d["diff_kind"] != "UNCHANGED")
+        note = f"待确认差异 {pending_cnt} 项" if pending_cnt > 0 else f"已解析 {len(pages)} 页（{len(saved_diffs)} 项一致）"
+        self.db.update_file_status(project_id, fid, note=note)
+        file_rec = self.db.get_file(project_id, fid) or file_rec
+        self.db.log_decision(project_id, "upload_file", "file", fid, {"filename": filename, "diffs": len(saved_diffs)}, actor="human")
+        return {"file": file_rec, "diffs": saved_diffs, "pages_count": len(pages)}
+
+    def _apply_file_diffs(self, project_id: str, file_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        self._require_project(project_id)
+        file_rec = self.db.get_file(project_id, file_id)
+        if not file_rec:
+            raise APIError(f"文件不存在: {file_id}", status=404, code="FILE_NOT_FOUND")
+
+        diffs = self.db.list_file_diffs(project_id, file_id)
+        raw_dec = payload.get("decisions")
+        dec_map: Dict[str, str] = {}
+        if isinstance(raw_dec, list):
+            for item in raw_dec:
+                if isinstance(item, dict) and item.get("diff_id"):
+                    dec_map[str(item["diff_id"])] = str(item.get("decision") or "adopt")
+        elif isinstance(raw_dec, dict):
+            for k, v in raw_dec.items():
+                dec_map[str(k)] = str(v)
+
+        # Auto-save pre-apply safety snapshot whenever any diff will be adopted
+        will_adopt = any(
+            d["diff_kind"] != "UNCHANGED"
+            and (
+                dec_map.get(d["id"]) == "adopt"
+                or (dec_map.get(d["id"]) is None and raw_dec is None and d["decision"] == "pending")
+            )
+            for d in diffs
+        )
+        if will_adopt:
+            try:
+                self.db.create_snapshot(
+                    project_id,
+                    label=f"提资差异采纳前自动备份（{file_rec['filename']}）",
+                    trigger_type="auto_diff",
+                    vitals=calc_mod.compute_vitals(self.db, project_id),
+                )
+            except Exception:
+                pass
+
+        all_files = self.db.list_files(project_id)
+        applied_count = 0
+        ask_client_count = 0
+        explicit_changed: Dict[str, Tuple[Any, Any]] = {}
+        superseded_names = set()
+
+        for d in diffs:
+            if d["diff_kind"] == "UNCHANGED":
+                continue
+            dec = dec_map.get(d["id"])
+            if dec is None:
+                # Default pending diffs to 'adopt' only when caller passed no explicit decisions list
+                if raw_dec is None and d["decision"] == "pending":
+                    dec = "adopt"
+                else:
+                    continue
+            if dec not in {"adopt", "keep", "ask_client"}:
+                dec = "keep"
+            self.db.update_file_diff_decision(project_id, d["id"], dec)
+
+            if dec == "adopt":
+                cur_slot = self.db.get_slot(project_id, d["slot_key"])
+                old_val = cur_slot["value"] if cur_slot else d.get("old_val")
+                old_src = (cur_slot or {}).get("source_file", "")
+                if old_src and old_src != file_rec["filename"]:
+                    superseded_names.add(old_src)
+                self.db.upsert_slot(
+                    project_id,
+                    d["slot_key"],
+                    label=d.get("slot_label") or (cur_slot["label"] if cur_slot else d["slot_key"]),
+                    value=d["new_val"],
+                    unit=d.get("unit") or (cur_slot["unit"] if cur_slot else ""),
+                    status="confirmed",
+                    owner="human",
+                    source_file=file_rec["filename"],
+                    source_page=d.get("page") or "",
+                    source_quote=d.get("quote") or "",
+                )
+                explicit_changed[d["slot_key"]] = (old_val, d["new_val"])
+                applied_count += 1
+            elif dec == "ask_client":
+                ask_client_count += 1
+
+        # Mark superseded older files that were replaced by this newer document
+        for fl in all_files:
+            if fl["id"] != file_id and fl["status"] == "active" and fl["filename"] in superseded_names:
+                self.db.update_file_status(project_id, fl["id"], status="superseded", note=f"已被《{file_rec['filename']}》更新替代")
+
+        self.db.update_file_status(project_id, file_id, status="active", note=f"已确认应用 {applied_count} 项")
+        recalc = calc_mod.recalc_project(self.db, project_id, explicit_changed=explicit_changed, create_suggestions_for_locked=True)
+        self.db.log_decision(
+            project_id,
+            "apply_file_diffs",
+            "file",
+            file_id,
+            {"applied_count": applied_count, "ask_client_count": ask_client_count, "changed_keys": list(explicit_changed.keys())},
+            actor="human",
+        )
+        return {
+            "applied_count": applied_count,
+            "ask_client_count": ask_client_count,
+            "recalc": recalc,
+            "slots": recalc["slots"],
+            "vitals": recalc["vitals"],
+        }
+
+    def _match_comment_to_block(
+        self,
+        comment: Dict[str, Any],
+        blocks: List[Dict[str, Any]],
+        chapters: List[Dict[str, Any]],
+    ) -> Tuple[str, str, str]:
+        """Deterministically map an extracted Word comment to the best (chapter_id, block_id, block_title)."""
+        cn_num_map = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+        hint_chapter_id = ""
+        hint_sources = [
+            comment.get("chapter_hint") or "",
+            comment.get("section_hint") or "",
+            comment.get("anchor_text") or "",
+            comment.get("comment_text") or "",
+        ]
+        for hs in hint_sources:
+            m_ch = re.search(r"第\s*([0-9]{1,2}|[一二三四五六七八九十])\s*章", hs)
+            if m_ch:
+                raw_n = m_ch.group(1)
+                n = cn_num_map.get(raw_n) if raw_n in cn_num_map else int(raw_n)
+                if 1 <= n <= 10:
+                    hint_chapter_id = f"ch{n:02d}"
+                    break
+            m_sec = re.search(r"\b(10|[1-9])\.\d+", hs)
+            if m_sec:
+                n = int(m_sec.group(1))
+                if 1 <= n <= 10:
+                    hint_chapter_id = f"ch{n:02d}"
+                    break
+
+        if not blocks:
+            ch_id = hint_chapter_id or (chapters[0]["id"] if chapters else "ch01")
+            return ch_id, "", ""
+
+        def _bigrams(s: str) -> set:
+            clean = re.sub(r"<[^>]+>", " ", s or "")
+            runs = re.findall(r"[\u4e00-\u9fff]{2,}|[a-zA-Z0-9]{2,}", clean.lower())
+            out = set()
+            for r in runs:
+                if re.match(r"^[a-z0-9]+$", r):
+                    out.add(r)
+                else:
+                    for i in range(len(r) - 1):
+                        out.add(r[i : i + 2])
+            return out
+
+        sec_hint = (comment.get("section_hint") or "").strip()
+        anchor_text = (comment.get("anchor_text") or "").strip()
+        comment_text = (comment.get("comment_text") or "").strip()
+        anchor_bg = _bigrams(anchor_text)
+        comment_bg = _bigrams(comment_text)
+
+        best_blk = blocks[0]
+        best_score = -1.0
+        for blk in blocks:
+            score = 0.0
+            b_title = blk.get("title") or ""
+            b_plain = re.sub(r"<[^>]+>", " ", blk.get("html_content") or "")
+            if hint_chapter_id and blk["chapter_id"] == hint_chapter_id:
+                score += 40.0
+            if sec_hint:
+                sec_clean = re.sub(r"\[人工定稿锁定\]", "", sec_hint).strip()
+                if sec_clean and (sec_clean in b_title or b_title in sec_clean):
+                    score += 65.0
+                else:
+                    m_bsec = re.match(r"^(\d+\.\d+(?:\.\d+)?)", b_title.strip())
+                    m_ssec = re.match(r"^(\d+\.\d+(?:\.\d+)?)", sec_clean)
+                    if m_bsec and m_ssec and m_bsec.group(1) == m_ssec.group(1):
+                        score += 60.0
+            if anchor_text:
+                a_short = re.sub(r"\s+", "", anchor_text)[:24]
+                if len(a_short) >= 6 and a_short in re.sub(r"\s+", "", b_plain):
+                    score += 55.0
+                b_bg = _bigrams(b_title + " " + b_plain)
+                if anchor_bg and b_bg:
+                    score += min(35.0, 35.0 * len(anchor_bg & b_bg) / max(1, len(anchor_bg)))
+            if comment_bg:
+                b_bg = _bigrams(b_title + " " + b_plain)
+                if b_bg:
+                    score += min(20.0, 20.0 * len(comment_bg & b_bg) / max(1, len(comment_bg)))
+            if score > best_score:
+                best_score = score
+                best_blk = blk
+
+        return best_blk["chapter_id"], best_blk["id"], best_blk["title"]
+
+    def _import_docx_comments(
+        self,
+        project_id: str,
+        filename: str,
+        file_bytes: bytes,
+        generate_patches: bool = True,
+    ) -> Dict[str, Any]:
+        self._require_project(project_id)
+        raw_comments = doc_parser.extract_docx_comments(file_bytes)
+        blocks = self.db.get_all_blocks(project_id)
+        chapters = self.db.list_chapters(project_id)
+
+        matched: List[Dict[str, Any]] = []
+        for c in raw_comments:
+            ch_id, blk_id, blk_title = self._match_comment_to_block(c, blocks, chapters)
+            matched.append(
+                {
+                    "comment_id": c["comment_id"],
+                    "author": c["author"],
+                    "date": c["date"],
+                    "comment_text": c["comment_text"],
+                    "anchor_text": c["anchor_text"],
+                    "chapter_hint": c.get("chapter_hint", ""),
+                    "section_hint": c.get("section_hint", ""),
+                    "chapter_id": ch_id,
+                    "block_id": blk_id,
+                    "block_title": blk_title,
+                }
+            )
+
+        self.db.log_decision(
+            project_id,
+            "import_docx_comments",
+            "comments",
+            project_id,
+            {"filename": filename, "count": len(matched), "generate_patches": generate_patches},
+            actor="human",
+        )
+
+        ai_suggestions_by_cid: Dict[str, Dict[str, Any]] = {}
+        if generate_patches and matched:
+            if self.ai is not None and hasattr(self.ai, "process_docx_comments"):
+                try:
+                    ai_out = self.ai.process_docx_comments(project_id, matched) or []
+                    if isinstance(ai_out, list):
+                        for item in ai_out:
+                            if isinstance(item, dict) and item.get("comment_id"):
+                                ai_suggestions_by_cid[str(item["comment_id"])] = item
+                except Exception:
+                    ai_suggestions_by_cid = {}
+
+        results: List[Dict[str, Any]] = []
+        for item in matched:
+            cid = item["comment_id"]
+            bid = item["block_id"]
+            suggestion_obj = None
+            suggestion_created = False
+
+            if generate_patches and bid:
+                ai_item = ai_suggestions_by_cid.get(cid)
+                if ai_item and isinstance(ai_item.get("suggestion"), dict):
+                    suggestion_obj = ai_item["suggestion"]
+                    suggestion_created = True
+                    # Ensure persisted on block without overwriting html_content
+                    cur_blk = self.db.get_block(project_id, bid)
+                    if cur_blk and cur_blk.get("suggestion") != suggestion_obj:
+                        self.db.set_block_suggestion(project_id, bid, suggestion_obj)
+                else:
+                    cur_blk = self.db.get_block(project_id, bid)
+                    if cur_blk:
+                        # Check if ai_engine already persisted suggestion directly on the block
+                        if cur_blk.get("suggestion") and ai_item and ai_item.get("suggestion_created"):
+                            suggestion_obj = cur_blk["suggestion"]
+                            suggestion_created = True
+                        else:
+                            # Deterministic non-destructive fallback PatchSuggestion (NEVER overwrites html_content!)
+                            plain_old = re.sub(r"<[^>]+>", " ", cur_blk.get("html_content") or "").strip()
+                            note_html = (
+                                f"{cur_blk.get('html_content', '')}"
+                                f"<p><strong>【回应 Word 批注 · {item['author']}】</strong>"
+                                f"已按批注意见（{item['comment_text']}）补充完善本节论证与指标说明。</p>"
+                            )
+                            suggestion_obj = {
+                                "id": make_id("sug_cmt"),
+                                "reason": f"离线 Word 批注修订建议（{item['author']}：{item['comment_text'][:80]}）",
+                                "comment_id": cid,
+                                "author": item["author"],
+                                "old_excerpt": plain_old[:220],
+                                "new_excerpt": f"按 {item['author']} 批注补充：{item['comment_text'][:180]}",
+                                "proposed_html": note_html,
+                                "changed_slots": [],
+                                "verdict": "待人工确认",
+                                "created_at": utc_now(),
+                            }
+                            self.db.set_block_suggestion(project_id, bid, suggestion_obj)
+                            suggestion_created = True
+
+            results.append(
+                {
+                    **item,
+                    "suggestion_created": suggestion_created,
+                    "suggestion": suggestion_obj,
+                }
+            )
+
+        return {
+            "imported_count": len(results),
+            "filename": filename,
+            "comments": results,
+        }
+
+    # ==================== ROUTE DISPATCHER ====================
+
+    def handle_api(
+        self,
+        method: str,
+        raw_path: str,
+        query: Dict[str, List[str]],
+        headers: Dict[str, str],
+        body: bytes,
+    ) -> Tuple[int, str, bytes, Dict[str, str]]:
+        """Dispatch REST API request; returns (status_code, content_type, body_bytes, extra_headers)."""
+        # Strip optional plugin mount prefix so both /api/* and /apps/1212zz-writing/api/* work
+        path = raw_path
+        if path.startswith("/apps/1212zz-writing/"):
+            path = path[len("/apps/1212zz-writing") :]
+        path = path.rstrip("/") or "/"
+
+        def _json_body() -> Dict[str, Any]:
+            if not body:
+                return {}
+            try:
+                parsed = json.loads(body.decode("utf-8"))
+                return parsed if isinstance(parsed, dict) else {}
+            except Exception as exc:
+                raise APIError(f"无效的 JSON 请求体: {exc}", status=400, code="INVALID_JSON")
+
+        def _ok(data: Any, status: int = 200) -> Tuple[int, str, bytes, Dict[str, str]]:
+            return (
+                status,
+                "application/json; charset=utf-8",
+                json.dumps(data, ensure_ascii=False).encode("utf-8"),
+                {},
+            )
+
+        # ---- SYSTEM & PROJECTS ----
+        if path == "/api/health" and method == "GET":
+            ai_info = self.ai.is_configured() if hasattr(self.ai, "is_configured") else {}
+            return _ok(
+                {
+                    "ok": True,
+                    "service": "1212zz-writing",
+                    "version": __version__,
+                    "ai": ai_info,
+                    "projects_count": len(self.db.list_projects()),
+                }
+            )
+
+        if path == "/api/packs" and method == "GET":
+            return _ok({"packs": self.db.list_packs()})
+
+        if path == "/api/projects" and method == "GET":
+            return _ok({"projects": self.db.list_projects()})
+
+        if path == "/api/projects" and method == "POST":
+            data = _json_body()
+            name = str(data.get("name") or "").strip()
+            if not name:
+                raise APIError("项目名称不能为空", status=400, code="MISSING_NAME")
+            pack_id = str(data.get("pack_id") or "edu-school").strip()
+            location = str(data.get("location") or "北京市朝阳区").strip()
+            if data.get("copy_demo"):
+                proj = self.db.seed_demo_project(project_id=make_id("proj"), name=name, is_demo=False)
+            else:
+                proj = self.db.create_project(name=name, pack_id=pack_id, location=location)
+            return _ok({"project": proj}, status=201)
+
+        # ---- PROJECT-SCOPED ROUTES: /api/projects/:pid/... ----
+        m_proj = re.match(r"^/api/projects/([^/]+)(/.*)?$", path)
+        if not m_proj:
+            raise APIError(f"未找到接口: {method} {path}", status=404, code="NOT_FOUND")
+
+        pid = urllib.parse.unquote(m_proj.group(1))
+        sub = (m_proj.group(2) or "").rstrip("/")
+
+        if sub == "" and method == "GET":
+            proj = self._require_project(pid)
+            return _ok({"project": proj, "vitals": calc_mod.compute_vitals(self.db, pid)})
+
+        if sub == "" and method == "DELETE":
+            deleted = self.db.delete_project(pid)
+            if not deleted:
+                raise APIError(f"项目不存在: {pid}", status=404, code="PROJECT_NOT_FOUND")
+            return _ok({"ok": True, "deleted": pid})
+
+        if sub == "/clone-demo" and method == "POST":
+            data = _json_body()
+            if pid == "liangma-demo" and not data.get("as_new"):
+                proj = self.db.seed_demo_project(project_id="liangma-demo", is_demo=True)
+            else:
+                clone_name = str(data.get("name") or "朝阳区将台乡亮马J新建学校（副本）").strip()
+                proj = self.db.seed_demo_project(project_id=make_id("proj"), name=clone_name, is_demo=False)
+            return _ok({"project": proj}, status=201)
+
+        if sub == "/import-mock-materials" and method == "POST":
+            self._require_project(pid)
+            data = _json_body()
+            requested = set(data.get("files") or [])
+            mock_dir = self.config.mock_dir
+            imported: List[Dict[str, Any]] = []
+            if mock_dir.exists() and mock_dir.is_dir():
+                for fp in sorted(mock_dir.rglob("*")):
+                    if not fp.is_file():
+                        continue
+                    if fp.suffix.lower() not in {".pdf", ".docx", ".xlsx", ".md", ".txt"}:
+                        continue
+                    if requested and fp.name not in requested:
+                        continue
+                    imported.append(self._intake_single_file(pid, fp.name, fp.read_bytes(), folder_cat="方案设计提资"))
+                    if len(imported) >= 8:
+                        break
+            if not imported:
+                # Built-in fallback sample material if mock_dir is empty locally
+                sample_md = (
+                    "# 亮马J新建学校模拟提资文件\n"
+                    "建设规模：新建24班完全中学，每班45人。\n"
+                    "总用地面积24000m²，地上建筑面积19200m²，地下建筑面积8228m²，建筑控制高度18m。\n"
+                    "工程费用20491.64万元，工程建设其他费1904.13万元，建设工期28个月，人防停车位45个。\n"
+                    "地基承载力特征值 fak=185 kPa，地源热泵负荷502kW。\n"
+                ).encode("utf-8")
+                imported.append(self._intake_single_file(pid, "模拟提资包_方案设计说明.md", sample_md, folder_cat="方案设计提资"))
+            return _ok({"imported": imported, "count": len(imported)})
+
+        # ---- FILES & DIFFS ----
+        if sub == "/files" and method == "GET":
+            self._require_project(pid)
+            files = self.db.list_files(pid)
+            groups_map: Dict[str, List[Dict[str, Any]]] = {}
+            for fl in files:
+                groups_map.setdefault(fl["folder_cat"], []).append(fl)
+            groups = [{"folder": k, "files": v} for k, v in groups_map.items()]
+            return _ok({"files": files, "groups": groups})
+
+        if sub == "/files/upload-batch" and method == "POST":
+            self._require_project(pid)
+            ctype = headers.get("content-type", "")
+            raw_items: List[Tuple[str, bytes, str]] = []
+            default_folder = "auto"
+
+            if "multipart/form-data" in ctype.lower():
+                fields, file_parts = _parse_multipart_list(ctype, body)
+                if not file_parts:
+                    raise APIError("未检测到上传文件（multipart files）", status=400, code="NO_FILE")
+                default_folder = (fields.get("folder_cat") or "auto").strip()
+                for _field_name, fname, fbytes in file_parts:
+                    cat = _classify_folder_cat(fname) if default_folder.lower() in {"", "auto"} else default_folder
+                    raw_items.append((fname, fbytes, cat))
+            else:
+                data = _json_body()
+                default_folder = str(data.get("folder_cat") or "auto").strip()
+                items_in = data.get("files") or []
+                if not isinstance(items_in, list) or not items_in:
+                    raise APIError("缺少 files 列表", status=400, code="NO_FILE")
+                for it in items_in:
+                    if not isinstance(it, dict):
+                        continue
+                    fname = str(it.get("filename") or "").strip()
+                    if not fname:
+                        continue
+                    if it.get("content_base64"):
+                        fbytes = base64.b64decode(it["content_base64"])
+                    elif "text_content" in it:
+                        fbytes = str(it["text_content"]).encode("utf-8")
+                    else:
+                        continue
+                    it_cat = str(it.get("folder_cat") or default_folder).strip()
+                    cat = _classify_folder_cat(fname) if it_cat.lower() in {"", "auto"} else it_cat
+                    raw_items.append((fname, fbytes, cat))
+                if not raw_items:
+                    raise APIError("未解析到有效文件内容", status=400, code="NO_FILE")
+
+            uploaded_files: List[Dict[str, Any]] = []
+            combined_diffs: List[Dict[str, Any]] = []
+            errors: List[Dict[str, str]] = []
+
+            for fname, fbytes, cat in raw_items:
+                try:
+                    res_one = self._intake_single_file(pid, fname, fbytes, folder_cat=cat)
+                    frec = res_one["file"]
+                    diffs_one = res_one["diffs"]
+                    uploaded_files.append(
+                        {
+                            "file": frec,
+                            "folder_cat": cat,
+                            "pages_count": res_one["pages_count"],
+                            "diffs_count": len(diffs_one),
+                            "diffs": diffs_one,
+                        }
+                    )
+                    for d in diffs_one:
+                        d_enriched = dict(d)
+                        d_enriched["filename"] = frec["filename"]
+                        d_enriched["folder_cat"] = frec["folder_cat"]
+                        combined_diffs.append(d_enriched)
+                except Exception as exc:
+                    errors.append({"filename": fname, "error": f"{type(exc).__name__}: {exc}"})
+
+            conflict_cnt = sum(1 for d in combined_diffs if d.get("diff_kind") == "CONFLICT")
+            fill_cnt = sum(1 for d in combined_diffs if d.get("diff_kind") == "FILL_BLANK")
+            return _ok(
+                {
+                    "uploaded_count": len(uploaded_files),
+                    "files": uploaded_files,
+                    "errors": errors,
+                    "total_diffs": len(combined_diffs),
+                    "conflict_count": conflict_cnt,
+                    "fill_count": fill_cnt,
+                    "combined_diffs": combined_diffs,
+                },
+                status=201,
+            )
+
+        if sub == "/files/upload" and method == "POST":
+            self._require_project(pid)
+            ctype = headers.get("content-type", "")
+            if "multipart/form-data" in ctype.lower():
+                fields, files_dict = _parse_multipart(ctype, body)
+                if not files_dict:
+                    raise APIError("未检测到上传文件字段", status=400, code="NO_FILE")
+                folder_cat = fields.get("folder_cat") or "方案设计提资"
+                results = []
+                for _field_name, (fname, fbytes) in files_dict.items():
+                    results.append(self._intake_single_file(pid, fname, fbytes, folder_cat=folder_cat))
+                if len(results) == 1:
+                    return _ok(results[0], status=201)
+                return _ok({"file": results[0]["file"], "diffs": results[0]["diffs"], "pages_count": results[0]["pages_count"], "uploaded": results}, status=201)
+            else:
+                data = _json_body()
+                fname = str(data.get("filename") or "").strip()
+                if not fname:
+                    raise APIError("缺少 filename 字段", status=400, code="MISSING_FILENAME")
+                folder_cat = str(data.get("folder_cat") or "方案设计提资")
+                if data.get("content_base64"):
+                    fbytes = base64.b64decode(data["content_base64"])
+                elif "text_content" in data:
+                    fbytes = str(data["text_content"]).encode("utf-8")
+                else:
+                    raise APIError("缺少文件内容（multipart file 或 text_content/content_base64）", status=400, code="MISSING_CONTENT")
+                res = self._intake_single_file(pid, fname, fbytes, folder_cat=folder_cat)
+                return _ok(res, status=201)
+
+        m_fdiff = re.match(r"^/files/([^/]+)/diffs$", sub)
+        if m_fdiff and method == "GET":
+            self._require_project(pid)
+            fid = urllib.parse.unquote(m_fdiff.group(1))
+            fl = self.db.get_file(pid, fid)
+            if not fl:
+                raise APIError(f"文件不存在: {fid}", status=404, code="FILE_NOT_FOUND")
+            return _ok({"file": fl, "diffs": self.db.list_file_diffs(pid, fid)})
+
+        m_fapply = re.match(r"^/files/([^/]+)/apply-diffs$", sub)
+        if m_fapply and method == "POST":
+            fid = urllib.parse.unquote(m_fapply.group(1))
+            return _ok(self._apply_file_diffs(pid, fid, _json_body()))
+
+        # ---- SLOTS & RECALC ----
+        if sub == "/slots" and method == "GET":
+            proj = self._require_project(pid)
+            slots = self.db.list_slots(pid)
+            smap = {s["slot_key"]: s for s in slots}
+            return _ok(
+                {
+                    "slots": slots,
+                    "vitals": calc_mod.compute_vitals(self.db, pid),
+                    "sensitivity": calc_mod.compute_sensitivity(smap, pack_id=proj.get("pack_id") or "edu-school"),
+                }
+            )
+
+        if sub == "/slots/freeze-all" and method == "POST":
+            self._require_project(pid)
+            cnt = self.db.freeze_all_slots(pid)
+            self.db.log_decision(pid, "freeze_all_slots", "slots", pid, {"frozen_count": cnt}, actor="human")
+            return _ok({"frozen_count": cnt, "slots": self.db.list_slots(pid)})
+
+        m_slot = re.match(r"^/slots/([^/]+)$", sub)
+        if m_slot and method in {"PATCH", "PUT"}:
+            self._require_project(pid)
+            sk = urllib.parse.unquote(m_slot.group(1))
+            data = _json_body()
+            cur = self.db.get_slot(pid, sk)
+            old_val = cur["value"] if cur else None
+            update_fields: Dict[str, Any] = {}
+            for k in ("label", "unit", "group_name", "locked", "source_file", "source_page", "source_quote", "status"):
+                if k in data:
+                    update_fields[k] = data[k]
+            explicit_changed: Dict[str, Tuple[Any, Any]] = {}
+            if "value" in data:
+                new_val = data["value"]
+                update_fields["value"] = new_val
+                update_fields["owner"] = "human"
+                if "status" not in update_fields:
+                    update_fields["status"] = "missing" if (new_val is None or str(new_val).strip() == "") else "confirmed"
+                if "source_file" not in update_fields:
+                    update_fields["source_file"] = "人工就地调整"
+                explicit_changed[sk] = (old_val, new_val)
+
+            slot = self.db.upsert_slot(pid, sk, **update_fields)
+            # Keep duration_months synced when caller updates construction_period_months / construction_period
+            if sk in {"construction_period_months", "construction_period"} and "value" in data:
+                dur_cur = self.db.get_slot(pid, "duration_months")
+                dur_old = dur_cur["value"] if dur_cur else None
+                self.db.upsert_slot(
+                    pid,
+                    "duration_months",
+                    value=data["value"],
+                    unit="个月",
+                    status=update_fields.get("status", "confirmed"),
+                    owner="human",
+                    source_file=update_fields.get("source_file", "人工就地调整"),
+                )
+                explicit_changed["duration_months"] = (dur_old, data["value"])
+            recalc = calc_mod.recalc_project(self.db, pid, explicit_changed=explicit_changed, create_suggestions_for_locked=bool(explicit_changed))
+            self.db.log_decision(pid, "update_slot", "slot", sk, {"old_val": old_val, "new_val": slot["value"], "locked": slot["locked"]}, actor="human")
+            return _ok(
+                {
+                    "slot": self.db.get_slot(pid, sk) or slot,
+                    "recalc": recalc,
+                    "vitals": recalc["vitals"],
+                    "slots": recalc["slots"],
+                    "impacted_blocks": recalc["impacted_blocks"],
+                    "triggered_interfaces": recalc["triggered_interfaces"],
+                }
+            )
+
+        if sub == "/recalc" and method == "POST":
+            self._require_project(pid)
+            res = calc_mod.recalc_project(self.db, pid, create_suggestions_for_locked=True)
+            return _ok(res)
+
+        if sub == "/tables" and method == "GET":
+            proj = self._require_project(pid)
+            slots = self.db.list_slots(pid)
+            vitals = calc_mod.compute_vitals(self.db, pid)
+            refs = self.db.list_refs(pid)
+            tables = calc_mod.build_standard_tables(
+                slots,
+                vitals=vitals,
+                refs=refs,
+                pack_id=proj.get("pack_id") or "edu-school",
+            )
+            return _ok({"tables": tables, "vitals": vitals})
+
+        # ---- DETERMINISTIC CHARTS (SVG + HIGH-DPI PNG) ----
+        if sub == "/charts" and method == "GET":
+            self._require_project(pid)
+            return _ok(charts_mod.build_project_charts(self.db, pid, include_png_bytes=False))
+
+        m_chart_png = re.match(r"^/charts/([A-Za-z0-9_\-]+?)(?:\.png)?$", sub, flags=re.IGNORECASE)
+        if m_chart_png and method == "GET":
+            self._require_project(pid)
+            cid = m_chart_png.group(1)
+            rendered = charts_mod.render_chart_png(self.db, pid, cid)
+            if not rendered:
+                raise APIError(f"图表不存在: {cid}", status=404, code="CHART_NOT_FOUND")
+            meta, png_bytes = rendered
+            return (
+                200,
+                "image/png",
+                png_bytes,
+                {
+                    "Cache-Control": "no-store",
+                    "Content-Disposition": _build_content_disposition(f"{meta['id']}_{meta['title']}.png", f"{meta['id']}.png").replace("attachment;", "inline;"),
+                },
+            )
+
+        # ---- VERSION SNAPSHOTS, DIFF & ONE-CLICK ROLLBACK ----
+        if sub == "/snapshots" and method == "GET":
+            self._require_project(pid)
+            return _ok({"snapshots": self.db.list_snapshots(pid)})
+
+        if sub == "/snapshots" and method == "POST":
+            self._require_project(pid)
+            data = _json_body()
+            label = str(data.get("label") or "").strip()
+            trigger_type = str(data.get("trigger_type") or "manual").strip()
+            snap = self.db.create_snapshot(
+                pid,
+                label=label,
+                trigger_type=trigger_type,
+                vitals=calc_mod.compute_vitals(self.db, pid),
+            )
+            self.db.log_decision(pid, "create_snapshot", "snapshot", snap["id"], {"label": snap["label"], "trigger_type": snap["trigger_type"]}, actor="human")
+            return _ok({"snapshot": snap}, status=201)
+
+        m_snap_diff = re.match(r"^/snapshots/([^/]+)/diff$", sub)
+        if m_snap_diff and method == "GET":
+            self._require_project(pid)
+            sid = urllib.parse.unquote(m_snap_diff.group(1))
+            try:
+                diff_res = self.db.diff_snapshot(pid, sid)
+            except KeyError:
+                raise APIError(f"版本快照不存在: {sid}", status=404, code="SNAPSHOT_NOT_FOUND")
+            return _ok(diff_res)
+
+        m_snap_restore = re.match(r"^/snapshots/([^/]+)/restore$", sub)
+        if m_snap_restore and method == "POST":
+            self._require_project(pid)
+            sid = urllib.parse.unquote(m_snap_restore.group(1))
+            try:
+                res = self.db.restore_snapshot(pid, sid)
+            except KeyError:
+                raise APIError(f"版本快照不存在: {sid}", status=404, code="SNAPSHOT_NOT_FOUND")
+            recalc = calc_mod.recalc_project(self.db, pid, create_suggestions_for_locked=False)
+            return _ok(
+                {
+                    "restored_snapshot_id": res["restored_snapshot_id"],
+                    "safety_snapshot_id": res["safety_snapshot_id"],
+                    "snapshot": res["snapshot"],
+                    "safety_snapshot": res["safety_snapshot"],
+                    "vitals": recalc["vitals"],
+                    "slots": recalc["slots"],
+                }
+            )
+
+        if sub == "/import-docx-comments" and method == "POST":
+            self._require_project(pid)
+            ctype = headers.get("content-type", "")
+            if "multipart/form-data" in ctype.lower():
+                fields, files_dict = _parse_multipart(ctype, body)
+                if not files_dict:
+                    raise APIError("未检测到上传的 .docx 批注文件", status=400, code="NO_FILE")
+                _fk, (fname, fbytes) = next(iter(files_dict.items()))
+                gen_raw = str(fields.get("generate_patches", "true")).strip().lower()
+                generate_patches = gen_raw not in {"0", "false", "no"}
+                return _ok(self._import_docx_comments(pid, fname, fbytes, generate_patches=generate_patches))
+            else:
+                data = _json_body()
+                fname = str(data.get("filename") or "reviewed_report.docx").strip()
+                if not data.get("content_base64"):
+                    raise APIError("缺少 content_base64 或 multipart file", status=400, code="MISSING_CONTENT")
+                try:
+                    fbytes = base64.b64decode(data["content_base64"])
+                except Exception as exc:
+                    raise APIError(f"无效的 base64 文件内容: {exc}", status=400, code="INVALID_BASE64")
+                generate_patches = bool(data.get("generate_patches", True))
+                return _ok(self._import_docx_comments(pid, fname, fbytes, generate_patches=generate_patches))
+
+        # ---- CHAPTERS & BLOCKS ----
+        if sub == "/chapters" and method == "GET":
+            self._require_project(pid)
+            return _ok({"chapters": self.db.list_chapters(pid)})
+
+        m_ch = re.match(r"^/chapters/([^/]+)$", sub)
+        if m_ch and method == "GET":
+            self._require_project(pid)
+            cid = urllib.parse.unquote(m_ch.group(1))
+            chapters = self.db.list_chapters(pid)
+            ch = next((c for c in chapters if c["id"] == cid), None)
+            if not ch:
+                raise APIError(f"章节不存在: {cid}", status=404, code="CHAPTER_NOT_FOUND")
+            blocks = self.db.get_chapter_blocks(pid, cid)
+            interfaces = [i for i in self.db.list_interfaces(pid) if i["from_chapter"] == cid or i["to_chapter"] == cid]
+            return _ok(
+                {
+                    "chapter": ch,
+                    "blocks": blocks,
+                    "interfaces": interfaces,
+                    "vitals": calc_mod.compute_vitals(self.db, pid),
+                }
+            )
+
+        m_ch_blk = re.match(r"^/chapters/([^/]+)/blocks$", sub)
+        if m_ch_blk and method == "POST":
+            self._require_project(pid)
+            cid = urllib.parse.unquote(m_ch_blk.group(1))
+            data = _json_body()
+            blk = self.db.upsert_block(
+                pid,
+                {
+                    "id": data.get("id") or make_id(f"blk_{cid}"),
+                    "chapter_id": cid,
+                    "seq": data.get("seq"),
+                    "title": data.get("title") or "新增正文段",
+                    "stage": data.get("stage") or "ready",
+                    "owner": data.get("owner") or "human",
+                    "locked": data.get("locked", False),
+                    "html_content": data.get("html_content") or "",
+                    "raw_summary_html": data.get("raw_summary_html") or "",
+                    "slot_keys": data.get("slot_keys") or [],
+                    "ref_ids": data.get("ref_ids") or [],
+                    "blank_meta": data.get("blank_meta"),
+                },
+            )
+            return _ok({"block": blk, "vitals": calc_mod.compute_vitals(self.db, pid)}, status=201)
+
+        m_blk = re.match(r"^/blocks/([^/]+)$", sub)
+        if m_blk and method in {"PATCH", "PUT"}:
+            self._require_project(pid)
+            bid = urllib.parse.unquote(m_blk.group(1))
+            existing = self.db.get_block(pid, bid)
+            if not existing:
+                raise APIError(f"正文块不存在: {bid}", status=404, code="BLOCK_NOT_FOUND")
+            data = _json_body()
+
+            # Support setting/clearing suggestion cleanly without overwriting html_content or altering lock!
+            if "suggestion" in data and len(data) == 1:
+                blk = self.db.set_block_suggestion(pid, bid, data["suggestion"])
+                return _ok({"block": blk, "vitals": calc_mod.compute_vitals(self.db, pid)})
+
+            upd: Dict[str, Any] = {"id": bid}
+            for k in ("title", "stage", "owner", "locked", "html_content", "raw_summary_html", "is_collapsed", "slot_keys", "ref_ids", "blank_meta", "verdict", "suggestion"):
+                if k in data:
+                    upd[k] = data[k]
+            # Per design spec: human editing html_content auto-sets owner='human' & locked=1 unless explicitly specified
+            if "html_content" in data:
+                if "owner" not in data or not data.get("owner"):
+                    upd["owner"] = "human"
+                if "locked" not in data:
+                    upd["locked"] = True
+            blk = self.db.upsert_block(pid, upd)
+            self.db.log_decision(pid, "edit_block", "block", bid, {"keys": list(data.keys())}, actor="human")
+            return _ok({"block": blk, "vitals": calc_mod.compute_vitals(self.db, pid)})
+
+        m_blk_lock = re.match(r"^/blocks/([^/]+)/lock$", sub)
+        if m_blk_lock and method == "POST":
+            self._require_project(pid)
+            bid = urllib.parse.unquote(m_blk_lock.group(1))
+            existing = self.db.get_block(pid, bid)
+            if not existing:
+                raise APIError(f"正文块不存在: {bid}", status=404, code="BLOCK_NOT_FOUND")
+            data = _json_body()
+            new_locked = bool(data["locked"]) if "locked" in data else (not existing["locked"])
+            blk = self.db.upsert_block(pid, {"id": bid, "locked": new_locked, "owner": "human" if new_locked else existing["owner"]})
+            self.db.log_decision(pid, "toggle_block_lock", "block", bid, {"locked": new_locked}, actor="human")
+            return _ok({"block": blk})
+
+        m_blk_sug = re.match(r"^/blocks/([^/]+)/suggestion/(accept|dismiss)$", sub)
+        if m_blk_sug and method == "POST":
+            self._require_project(pid)
+            bid = urllib.parse.unquote(m_blk_sug.group(1))
+            action = m_blk_sug.group(2)
+            if not self.db.get_block(pid, bid):
+                raise APIError(f"正文块不存在: {bid}", status=404, code="BLOCK_NOT_FOUND")
+            if action == "accept":
+                blk = self.db.accept_block_suggestion(pid, bid)
+            else:
+                blk = self.db.dismiss_block_suggestion(pid, bid)
+            return _ok({"block": blk, "vitals": calc_mod.compute_vitals(self.db, pid)})
+
+        # ---- THREE-SOURCE REFERENCES & CLAUSE GRAPH ----
+        if sub == "/refs/graph" and method == "GET":
+            proj = self._require_project(pid)
+            pack_id = proj.get("pack_id") or "edu-school"
+            code = (query.get("code", [""])[0] or "").strip() or None
+            clause = (query.get("clause", [""])[0] or "").strip() or None
+            q = (query.get("q", [""])[0] or "").strip()
+            chapter_id = (query.get("chapter_id", [""])[0] or "").strip() or None
+            modality = (query.get("modality", [""])[0] or "").strip() or None
+            try:
+                limit = int(query.get("limit", ["12"])[0] or 12)
+            except ValueError:
+                limit = 12
+            if code and not q and not chapter_id and not modality:
+                g_res = self.standards_graph.get_clause_graph(pack_id, code, clause_no=clause)
+                g_res["pruned_standards"] = []
+                g_res["loaded_standards"] = self.standards_graph.list_loaded_standards(pack_id)
+                return _ok(g_res)
+            res = self.standards_graph.search_clauses(
+                pack_id,
+                query=q,
+                standard_code=code,
+                clause_no=clause,
+                chapter_id=chapter_id,
+                modality=modality,
+                limit=limit,
+            )
+            return _ok(res)
+
+        if sub == "/refs/precedence" and method == "GET":
+            proj = self._require_project(pid)
+            pack_id = proj.get("pack_id") or "edu-school"
+            prec = self.standards_graph.get_precedence(pack_id)
+            chapter_id = (query.get("chapter_id", [""])[0] or "").strip()
+            if chapter_id:
+                prec["chapter_pruned"] = self.standards_graph.prune_standards_for_chapter(pack_id, chapter_id)
+            return _ok(prec)
+
+        if sub == "/refs" and method == "GET":
+            self._require_project(pid)
+            t0 = time.perf_counter()
+            q = (query.get("q", [""])[0] or "").strip()
+            ref_type = (query.get("ref_type", [""])[0] or "").strip() or None
+            adopted_q = (query.get("adopted", [""])[0] or "").strip().lower()
+            adopted_only = adopted_q in {"1", "true", "yes"}
+            limit = int(query.get("limit", ["50"])[0] or 50)
+            refs = ref_engine.search_refs(self.db, pid, query=q, ref_type=ref_type, adopted_only=adopted_only, limit=limit)
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            return _ok({"refs": refs, "elapsed_ms": elapsed_ms, "total": len(refs)})
+
+        if sub == "/refs/upload" and method == "POST":
+            self._require_project(pid)
+            ctype = headers.get("content-type", "")
+            if "multipart/form-data" in ctype.lower():
+                fields, files_dict = _parse_multipart(ctype, body)
+                if not files_dict:
+                    raise APIError("未检测到上传的政策文件", status=400, code="NO_FILE")
+                _fk, (fname, fbytes) = next(iter(files_dict.items()))
+                ref = ref_engine.upload_policy_file(
+                    self.db,
+                    pid,
+                    fname,
+                    fbytes,
+                    code=fields.get("code", ""),
+                    title=fields.get("title", ""),
+                    publisher=fields.get("publisher", "用户上传红头文件"),
+                )
+                return _ok({"ref": ref}, status=201)
+            else:
+                data = _json_body()
+                fname = str(data.get("filename") or "用户上传政策.txt").strip()
+                if data.get("content_base64"):
+                    fbytes = base64.b64decode(data["content_base64"])
+                elif "text_content" in data:
+                    fbytes = str(data["text_content"]).encode("utf-8")
+                else:
+                    raise APIError("缺少上传政策文件内容", status=400, code="MISSING_CONTENT")
+                ref = ref_engine.upload_policy_file(
+                    self.db,
+                    pid,
+                    fname,
+                    fbytes,
+                    code=str(data.get("code") or ""),
+                    title=str(data.get("title") or ""),
+                    publisher=str(data.get("publisher") or "用户上传红头文件"),
+                )
+                return _ok({"ref": ref}, status=201)
+
+        if sub == "/refs/web-search" and method == "POST":
+            self._require_project(pid)
+            data = _json_body()
+            res = ref_engine.run_web_policy_search(self.db, self.ai, pid, query=data.get("query"))
+            return _ok(res)
+
+        m_ref_adopt = re.match(r"^/refs/([^/]+)/adopt$", sub)
+        if m_ref_adopt and method == "POST":
+            self._require_project(pid)
+            rid = urllib.parse.unquote(m_ref_adopt.group(1))
+            data = _json_body()
+            adopted = bool(data.get("adopted", True))
+            try:
+                res = ref_engine.adopt_ref(self.db, pid, rid, adopted=adopted)
+            except KeyError:
+                raise APIError(f"依据不存在: {rid}", status=404, code="REF_NOT_FOUND")
+            return _ok(res)
+
+        # ---- AUDIT: LINT V1-V10, RUBRICS, BLIND REVIEW, INTERFACES ----
+        if sub == "/audit/lint" and method == "GET":
+            self._require_project(pid)
+            findings = self.db.list_lint_findings(pid)
+            return _ok({"findings": findings, "summary": verify_mod._summarize_findings(findings), "elapsed_ms": 0.0})
+
+        if sub == "/audit/lint" and method == "POST":
+            self._require_project(pid)
+            return _ok(verify_mod.run_lint(self.db, pid, persist=True))
+
+        if sub == "/audit/lint/fix-all" and method == "POST":
+            self._require_project(pid)
+            return _ok(verify_mod.fix_lint_issues(self.db, pid, respect_lock=False))
+
+        if sub == "/audit/rubrics" and method == "GET":
+            self._require_project(pid)
+            return _ok({"rubrics": self.db.list_rubrics(pid)})
+
+        if sub == "/audit/rubrics" and method == "POST":
+            self._require_project(pid)
+            data = _json_body()
+            question = str(data.get("question") or "").strip()
+            if not question:
+                raise APIError("审校问题不能为空", status=400, code="MISSING_QUESTION")
+            raw_scope = data.get("scope_chapters")
+            if isinstance(raw_scope, (list, tuple)):
+                scope_chapters = ",".join(str(x).strip() for x in raw_scope if str(x).strip()) or "all"
+            else:
+                scope_chapters = str(raw_scope or "all").strip() or "all"
+            rubric = self.db.upsert_rubric(
+                pid,
+                {
+                    "id": make_id("rub"),
+                    "category": str(data.get("category") or "专家审校"),
+                    "question": question,
+                    "scope_chapters": scope_chapters,
+                    "status": "pending",
+                    "is_team_pinned": bool(data.get("is_team_pinned", False)),
+                },
+            )
+            if data.get("run_ai", True) and hasattr(self.ai, "run_custom_rubric"):
+                try:
+                    ai_res = self.ai.run_custom_rubric(pid, rubric) or {}
+                    rubric = self.db.update_rubric(
+                        pid,
+                        rubric["id"],
+                        status=str(ai_res.get("status") or "warn"),
+                        finding_detail=str(ai_res.get("finding_detail") or ""),
+                        suggested_patch_block_id=str(ai_res.get("suggested_patch_block_id") or ""),
+                        suggested_patch_html=str(ai_res.get("suggested_patch_html") or ""),
+                    ) or rubric
+                except Exception as exc:
+                    rubric = self.db.update_rubric(pid, rubric["id"], status="warn", finding_detail=f"AI 审校暂不可用: {exc}") or rubric
+            if rubric.get("is_team_pinned"):
+                self.db.sync_rubric_to_pack_yaml(pid, rubric, True)
+            return _ok({"rubric": rubric}, status=201)
+
+        m_rub_pin = re.match(r"^/audit/rubrics/([^/]+)/pin$", sub)
+        if m_rub_pin and method == "POST":
+            self._require_project(pid)
+            rid = urllib.parse.unquote(m_rub_pin.group(1))
+            existing = self.db.get_rubric(pid, rid)
+            if not existing:
+                raise APIError(f"审校条目不存在: {rid}", status=404, code="RUBRIC_NOT_FOUND")
+            data = _json_body()
+            new_pinned = bool(data["pinned"]) if "pinned" in data else (not existing["is_team_pinned"])
+            rubric = self.db.update_rubric(pid, rid, is_team_pinned=new_pinned) or existing
+            synced = self.db.sync_rubric_to_pack_yaml(pid, rubric, new_pinned)
+            self.db.log_decision(pid, "pin_rubric", "rubric", rid, {"pinned": new_pinned, "yaml_synced": synced}, actor="human")
+            return _ok({"rubric": rubric, "yaml_synced": synced})
+
+        m_rub_patch = re.match(r"^/audit/rubrics/([^/]+)/apply-patch$", sub)
+        if m_rub_patch and method == "POST":
+            self._require_project(pid)
+            rid = urllib.parse.unquote(m_rub_patch.group(1))
+            rubric = self.db.get_rubric(pid, rid)
+            if not rubric:
+                raise APIError(f"审校条目不存在: {rid}", status=404, code="RUBRIC_NOT_FOUND")
+            patch_html = rubric.get("suggested_patch_html") or ""
+            if not patch_html:
+                raise APIError("该审校条目暂无可插入的补强段落", status=400, code="NO_PATCH")
+            target_bid = rubric.get("suggested_patch_block_id") or ""
+            target_blk = self.db.get_block(pid, target_bid) if target_bid else None
+            target_ch = target_blk["chapter_id"] if target_blk else (rubric.get("scope_chapters", "ch05").split(",")[0].strip() or "ch05")
+            if not re.match(r"^ch\d{2}$", target_ch):
+                target_ch = "ch05"
+            # Preserve V7 human lock: create a new supplementary block in target chapter (or attach suggestion if requested)
+            m_title = re.search(r"<strong>([^<]+)</strong>", patch_html)
+            title = m_title.group(1).rstrip("：:") if m_title else f"专家审校补强：{rubric['category']}"
+            new_blk = self.db.upsert_block(
+                pid,
+                {
+                    "id": make_id(f"blk_{target_ch}_rub"),
+                    "chapter_id": target_ch,
+                    "title": title,
+                    "stage": "ready",
+                    "owner": "ai",
+                    "locked": False,
+                    "html_content": patch_html,
+                    "raw_summary_html": f"<p><strong>{title}</strong>（审校补强段）</p>",
+                },
+            )
+            rubric = self.db.update_rubric(pid, rid, status="ok", finding_detail=f"{rubric.get('finding_detail', '')} 【已补充至 {target_ch}】".strip()) or rubric
+            return _ok({"rubric": rubric, "block": new_blk})
+
+        if sub == "/audit/blind-review" and method == "GET":
+            self._require_project(pid)
+            return _ok({"review": self.db.get_latest_blind_review(pid)})
+
+        if sub == "/audit/blind-review" and method == "POST":
+            self._require_project(pid)
+            data = _json_body()
+            chapter_id = data.get("chapter_id") or None
+            res = self.ai.run_blind_review(pid, chapter_id=chapter_id)
+            if isinstance(res, dict) and "review" in res and isinstance(res["review"], dict):
+                review_obj = res["review"]
+            else:
+                review_obj = res if isinstance(res, dict) else {}
+            saved = self.db.save_blind_review(pid, review_obj)
+            return _ok({"review": saved})
+
+        if sub == "/audit/blind-review/apply-patch" and method == "POST":
+            proj = self._require_project(pid)
+            pack_id = proj.get("pack_id") or "edu-school"
+            data = _json_body()
+            chapter_id = str(data.get("chapter_id") or "ch10").strip() or "ch10"
+            req_bid = str(data.get("block_id") or "").strip() or None
+            finding_title = str(data.get("finding_title") or data.get("title") or "双核盲审修订建议").strip()
+            finding_detail = str(data.get("finding_detail") or data.get("detail") or "").strip()
+            suggested_fix = str(data.get("suggested_fix") or "").strip()
+            std_code = str(data.get("standard_code") or "").strip()
+            clause_no = str(data.get("clause_no") or "").strip()
+
+            finding_obj = {
+                "finding_title": finding_title,
+                "finding_detail": finding_detail,
+                "suggested_fix": suggested_fix,
+                "standard_code": std_code,
+                "clause_no": clause_no,
+                "title": finding_title,
+                "detail": finding_detail,
+            }
+
+            # Resolve target block deterministically (fallback if AI doesn't specify one)
+            target_blk = self.db.get_block(pid, req_bid) if req_bid else None
+            ch_blocks = self.db.get_chapter_blocks(pid, chapter_id)
+            if target_blk is None and ch_blocks:
+                # Try matching title/content bigrams against finding_title + finding_detail
+                hay_q = f"{finding_title} {finding_detail} {std_code} {clause_no}"
+                q_toks = set(re.findall(r"[\u4e00-\u9fff]{2}|[A-Za-z0-9]{2,}", hay_q.lower()))
+                best_b = None
+                best_sc = -1
+                for b in ch_blocks:
+                    b_plain = re.sub(r"<[^>]+>", " ", f"{b.get('title', '')} {b.get('html_content', '')}").lower()
+                    b_toks = set(re.findall(r"[\u4e00-\u9fff]{2}|[A-Za-z0-9]{2,}", b_plain))
+                    sc = len(q_toks & b_toks) + (2 if (b.get("html_content") or "").strip() else 0)
+                    if sc > best_sc:
+                        best_sc = sc
+                        best_b = b
+                target_blk = best_b or ch_blocks[0]
+            if target_blk is None:
+                all_b = self.db.get_all_blocks(pid)
+                if not all_b:
+                    raise APIError("当前项目尚无可挂载建议卡的正文块", status=404, code="BLOCK_NOT_FOUND")
+                target_blk = all_b[0]
+
+            suggestion_obj: Optional[Dict[str, Any]] = None
+            if self.ai is not None and hasattr(self.ai, "generate_blind_review_patch"):
+                try:
+                    ai_out = self.ai.generate_blind_review_patch(pid, chapter_id, finding_obj, block_id=req_bid or target_blk["id"])
+                    if isinstance(ai_out, dict):
+                        if ai_out.get("block_id"):
+                            cand_b = self.db.get_block(pid, str(ai_out["block_id"]))
+                            if cand_b:
+                                target_blk = cand_b
+                        if isinstance(ai_out.get("suggestion"), dict):
+                            suggestion_obj = dict(ai_out["suggestion"])
+                        elif ai_out.get("proposed_html"):
+                            suggestion_obj = dict(ai_out)
+                except Exception:
+                    suggestion_obj = None
+
+            if not suggestion_obj:
+                # Ground deterministic non-destructive PatchSuggestion in StandardsGraphEngine
+                graph_clause_note = ""
+                std_ref_label = f"{std_code} §{clause_no}".strip() if std_code else ""
+                if std_code:
+                    g_res = self.standards_graph.get_clause_graph(pack_id, std_code, clause_no=clause_no or None)
+                    if g_res.get("clauses"):
+                        cl0 = g_res["clauses"][0]
+                        std_ref_label = f"{cl0['standard_code']} §{cl0['clause_no']}"
+                        graph_clause_note = f"（依据 {std_ref_label} 原文：{cl0['text'][:140]}）"
+                old_html = target_blk.get("html_content") or ""
+                plain_old = re.sub(r"<[^>]+>", " ", old_html).strip()
+                fix_body = suggested_fix or finding_detail or finding_title
+                cite_tag = f' <span class="cite-pill">{std_ref_label}</span>' if std_ref_label else ""
+                patch_para = f"<p><strong>【双核盲审修订补强 · {finding_title}】</strong>{fix_body}{graph_clause_note}{cite_tag}</p>"
+                suggestion_obj = {
+                    "id": make_id("sug_br"),
+                    "title": finding_title,
+                    "reason": f"双核盲审修订建议：{finding_title}" + (f"（{std_ref_label}）" if std_ref_label else ""),
+                    "diff_summary": f"针对盲审意见「{finding_title}」在段落末尾补充权威条文核查与合规论证。",
+                    "old_excerpt": plain_old[:220],
+                    "new_excerpt": f"补充修订：{fix_body[:180]}",
+                    "proposed_html": old_html + patch_para,
+                    "source": "blind_review",
+                    "standard_ref": std_ref_label,
+                    "changed_slots": [],
+                    "verdict": "待人工确认",
+                    "created_at": utc_now(),
+                }
+
+            # STRICT V7 PROTECTION: write ONLY suggestion_json, NEVER overwrite html_content directly!
+            self.db.set_block_suggestion(pid, target_blk["id"], suggestion_obj)
+            refreshed = self.db.get_block(pid, target_blk["id"]) or target_blk
+            self.db.log_decision(
+                pid,
+                "blind_review_apply_patch",
+                "block",
+                refreshed["id"],
+                {"chapter_id": refreshed["chapter_id"], "finding_title": finding_title, "locked": bool(refreshed["locked"])},
+                actor="human",
+            )
+            return _ok(
+                {
+                    "block_id": refreshed["id"],
+                    "chapter_id": refreshed["chapter_id"],
+                    "block_title": refreshed["title"],
+                    "locked": bool(refreshed["locked"]),
+                    "suggestion": refreshed.get("suggestion") or suggestion_obj,
+                }
+            )
+
+        # ---- EXPORT COVER & TYPOGRAPHY SETTINGS ----
+        if sub == "/settings/export" and method == "GET":
+            self._require_project(pid)
+            es = self.db.get_export_settings(pid)
+            return _ok({**es, "settings": es})
+
+        if sub == "/settings/export" and method in {"PATCH", "PUT"}:
+            self._require_project(pid)
+            data = _json_body()
+            es = self.db.update_export_settings(pid, data)
+            return _ok({**es, "settings": es})
+
+        if sub == "/audit/metamorphic" and method == "POST":
+            self._require_project(pid)
+            return _ok(verify_mod.run_metamorphic_tests(self.db, pid))
+
+        if sub == "/metrics/quality" and method == "GET":
+            self._require_project(pid)
+            return _ok(verify_mod.compute_quality_metrics(self.db, pid))
+
+        if sub == "/interfaces" and method == "GET":
+            self._require_project(pid)
+            return _ok({"interfaces": self.db.list_interfaces(pid)})
+
+        m_ifc_sign = re.match(r"^/interfaces/([^/]+)/sign$", sub)
+        if m_ifc_sign and method == "POST":
+            self._require_project(pid)
+            iid = urllib.parse.unquote(m_ifc_sign.group(1))
+            data = _json_body()
+            signed = self.db.sign_interface(pid, iid, signed_by=str(data.get("signed_by") or "专业负责人"), note=str(data.get("note") or ""))
+            if not signed:
+                raise APIError(f"跨专业接口单不存在: {iid}", status=404, code="INTERFACE_NOT_FOUND")
+            return _ok({"interface": signed})
+
+        # ---- AI COPILOT, SLASH COMMANDS, CHAPTER WRITING, WAVES ----
+        if sub == "/ai/chat" and method == "GET":
+            self._require_project(pid)
+            return _ok({"messages": self.db.list_chat_messages(pid)})
+
+        if sub == "/ai/chat" and method == "POST":
+            self._require_project(pid)
+            data = _json_body()
+            message = str(data.get("message") or "").strip()
+            if not message:
+                raise APIError("对话内容不能为空", status=400, code="EMPTY_MESSAGE")
+            chapter_id = data.get("chapter_id") or None
+            block_id = data.get("selected_block_id") or data.get("block_id") or None
+            self.db.append_chat_message(pid, "user", message, chapter_id=chapter_id or "", block_id=block_id or "")
+            res = self.ai.chat(pid, message, chapter_id=chapter_id, selected_block_id=block_id) or {}
+            reply = str(res.get("reply") or res.get("message") or "")
+            self.db.append_chat_message(
+                pid,
+                "assistant",
+                reply,
+                chapter_id=chapter_id or "",
+                block_id=block_id or "",
+                meta={"model": res.get("model", ""), "actions": res.get("actions") or []},
+            )
+            return _ok(
+                {
+                    "reply": reply,
+                    "model": res.get("model", "deepseek-chat"),
+                    "actions": res.get("actions") or [],
+                    "slash_result": res.get("slash_result"),
+                    "messages": self.db.list_chat_messages(pid),
+                }
+            )
+
+        if sub == "/ai/slash" and method == "POST":
+            self._require_project(pid)
+            data = _json_body()
+            cmd = str(data.get("cmd") or "").strip()
+            if not cmd:
+                raise APIError("缺少 cmd 字段", status=400, code="MISSING_CMD")
+            arg = str(data.get("arg") or "").strip()
+            chapter_id = data.get("chapter_id") or None
+            block_id = data.get("block_id") or None
+            # Handle fast deterministic commands cleanly or delegate to ai_engine.run_slash_command
+            if cmd == "/重算":
+                recalc = calc_mod.recalc_project(self.db, pid, create_suggestions_for_locked=True)
+                return _ok({"cmd": cmd, "ok": True, "message": f"calc.py 确定性重算完成（{recalc['elapsed_ms']}ms）：总投资 {recalc['vitals'].get('total_investment')} 万元", "action": "refresh_all", "data": recalc})
+            if cmd == "/审校":
+                lint_res = verify_mod.run_lint(self.db, pid, persist=True)
+                return _ok({"cmd": cmd, "ok": True, "message": f"V1–V10 机检完成：发现 {lint_res['summary']['open']} 项待处理", "action": "open_audit", "data": lint_res})
+            res = self.ai.run_slash_command(pid, cmd, arg=arg, chapter_id=chapter_id, block_id=block_id) or {}
+            return _ok(res)
+
+        if sub == "/ai/write-chapter" and method == "POST":
+            self._require_project(pid)
+            data = _json_body()
+            chapter_id = str(data.get("chapter_id") or "").strip()
+            if not chapter_id:
+                raise APIError("缺少 chapter_id", status=400, code="MISSING_CHAPTER")
+            mode = str(data.get("mode") or "full").strip()
+            res = self.ai.write_chapter(
+                pid,
+                chapter_id,
+                mode=mode,
+                verify_fn=lambda _pid, _cid: verify_mod.run_lint_for_chapter(self.db, _pid, _cid),
+            )
+            return _ok(res)
+
+        if sub == "/ai/waves/start" and method == "POST":
+            self._require_project(pid)
+            data = _json_body()
+            chapters = data.get("chapters")
+            mode = str(data.get("mode") or "full").strip().lower()
+            if mode not in {"full", "detailed"}:
+                mode = "full"
+            try:
+                job = self.ai.start_wave_job(pid, chapters=chapters, mode=mode)
+            except TypeError:
+                job = self.ai.start_wave_job(pid, chapters=chapters)
+            return _ok({"job": job}, status=202)
+
+        if sub == "/ai/waves/status" and method == "GET":
+            self._require_project(pid)
+            job = self.db.get_latest_wave_job(pid)
+            if not job:
+                chs = self.db.list_chapters(pid)
+                job = {
+                    "id": "",
+                    "status": "idle",
+                    "current_wave": 0,
+                    "chapters": [
+                        {
+                            "chapter_id": c["id"],
+                            "wave": c["wave"],
+                            "status": "done" if c["status"] == "ready" else "pending",
+                            "model": "deepseek-chat",
+                            "elapsed_s": 0,
+                            "heal_rounds": 0,
+                            "lint_pass": True,
+                            "error": "",
+                        }
+                        for c in chs
+                    ],
+                    "logs": [],
+                }
+            return _ok({"job": job})
+
+        # ---- EXPORTS ----
+        if sub == "/export/docx" and method == "GET":
+            self._require_project(pid)
+            fname, docx_bytes = exporter.build_report_docx(self.db, pid)
+            return (
+                200,
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                docx_bytes,
+                {"Content-Disposition": _build_content_disposition(fname, "feasibility_report.docx")},
+            )
+
+        if sub == "/export/xlsx" and method == "GET":
+            self._require_project(pid)
+            fname, xlsx_bytes = excel_exporter.build_financial_xlsx(self.db, pid)
+            return (
+                200,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                xlsx_bytes,
+                {"Content-Disposition": _build_content_disposition(fname, "financial_model.xlsx")},
+            )
+
+        if sub == "/export/archive-zip" and method == "GET":
+            self._require_project(pid)
+            fname, zip_bytes = exporter.build_archive_zip(self.db, pid)
+            return (
+                200,
+                "application/zip",
+                zip_bytes,
+                {"Content-Disposition": _build_content_disposition(fname, "delivery_archive.zip")},
+            )
+
+        if sub == "/export/data-request" and method == "GET":
+            self._require_project(pid)
+            fmt = (query.get("format", ["docx"])[0] or "docx").lower()
+            dr = exporter.build_data_request(self.db, pid)
+            if fmt == "json":
+                return _ok({"items": dr["items"], "markdown": dr["markdown"]})
+            if fmt == "md":
+                return (
+                    200,
+                    "text/markdown; charset=utf-8",
+                    dr["markdown"].encode("utf-8"),
+                    {"Content-Disposition": _build_content_disposition(dr["filename_md"], "data_request.md")},
+                )
+            return (
+                200,
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                dr["docx_bytes"],
+                {"Content-Disposition": _build_content_disposition(dr["filename_docx"], "data_request.docx")},
+            )
+
+        if sub == "/export/review-brief" and method == "GET":
+            self._require_project(pid)
+            fmt = (query.get("format", ["md"])[0] or "md").lower()
+            rb = exporter.build_review_brief(self.db, pid)
+            if fmt == "json":
+                return _ok({"sections": rb["sections"], "markdown": rb["markdown"]})
+            return (
+                200,
+                "text/markdown; charset=utf-8",
+                rb["markdown"].encode("utf-8"),
+                {"Content-Disposition": _build_content_disposition(rb["filename_md"], "review_brief.md")},
+            )
+
+        raise APIError(f"未找到接口: {method} {path}", status=404, code="NOT_FOUND")
+
+
+class WorkbenchHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, server_address: Tuple[str, int], app: WorkbenchApp):
+        self.app = app
+        super().__init__(server_address, WorkbenchRequestHandler)
+
+
+class WorkbenchRequestHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args: Any) -> None:
+        # Quiet, safe access logs (never logs request bodies or headers/secrets)
+        if os.environ.get("W1212_VERBOSE_LOG", "") == "1":
+            sys.stderr.write(f"[1212zz] {self.address_string()} - {format % args}\n")
+
+    def _read_body(self) -> bytes:
+        raw_len = self.headers.get("Content-Length")
+        if not raw_len:
+            return b""
+        try:
+            length = int(raw_len)
+        except ValueError:
+            raise APIError("无效的 Content-Length", status=400, code="BAD_LENGTH")
+        if length < 0 or length > MAX_BODY_BYTES:
+            raise APIError("请求体超过 64MB 上限", status=413, code="PAYLOAD_TOO_LARGE")
+        return self.rfile.read(length) if length > 0 else b""
+
+    def _send_response(
+        self,
+        status: int,
+        content_type: str,
+        body: bytes,
+        extra_headers: Optional[Dict[str, str]] = None,
+        head_only: bool = False,
+    ) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
+        self.end_headers()
+        if not head_only and body:
+            self.wfile.write(body)
+
+    def _serve_static(self, raw_path: str, head_only: bool = False) -> bool:
+        app: WorkbenchApp = self.server.app  # type: ignore
+        static_dir = app.config.static_dir
+        if not static_dir.exists():
+            return False
+        sub = raw_path
+        if sub.startswith("/apps/1212zz-writing/"):
+            sub = sub[len("/apps/1212zz-writing/") :]
+        sub = sub.lstrip("/") or "index.html"
+        target = (static_dir / urllib.parse.unquote(sub)).resolve()
+        try:
+            target.relative_to(static_dir.resolve())
+        except ValueError:
+            return False
+        if not target.is_file():
+            return False
+        ctype, _ = mimetypes.guess_type(str(target))
+        if not ctype:
+            ctype = "application/octet-stream"
+        elif ctype.startswith("text/") or ctype in {"application/javascript", "application/json"}:
+            ctype = f"{ctype}; charset=utf-8"
+        self._send_response(200, ctype, target.read_bytes(), head_only=head_only)
+        return True
+
+    def _handle_chat_stream(self, pid: str) -> None:
+        """Stream real Server-Sent Events (SSE) incrementally from ai_engine.stream_copilot_chat."""
+        app: WorkbenchApp = self.server.app  # type: ignore
+        app._require_project(pid)
+        raw_body = self._read_body()
+        try:
+            data = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+        except Exception as exc:
+            raise APIError(f"无效的 JSON 请求体: {exc}", status=400, code="INVALID_JSON")
+        if not isinstance(data, dict):
+            raise APIError("JSON 请求体必须是对象", status=400, code="INVALID_JSON")
+
+        message = str(data.get("message") or "").strip()
+        if not message:
+            raise APIError("对话内容不能为空", status=400, code="EMPTY_MESSAGE")
+        chapter_id = data.get("chapter_id") or None
+        block_id = data.get("block_id") or data.get("selected_block_id") or None
+
+        app.db.append_chat_message(pid, "user", message, chapter_id=chapter_id or "", block_id=block_id or "")
+
+        # Send HTTP/1.1 chunked SSE headers immediately so proxies & browsers stream zero-buffered
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache, no-transform")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+
+        def _write_sse(evt: Dict[str, Any]) -> None:
+            payload = f"data: {json.dumps(evt, ensure_ascii=False)}\n\n".encode("utf-8")
+            frame = f"{len(payload):x}\r\n".encode("ascii") + payload + b"\r\n"
+            self.wfile.write(frame)
+            self.wfile.flush()
+
+        collected_chunks: List[str] = []
+        done_payload: Optional[Dict[str, Any]] = None
+        client_disconnected = False
+
+        try:
+            if app.ai is not None and hasattr(app.ai, "stream_copilot_chat"):
+                stream_iter = app.ai.stream_copilot_chat(
+                    pid,
+                    message,
+                    chapter_id=chapter_id,
+                    block_id=block_id,
+                )
+            else:
+                def _fallback_gen():
+                    yield {"type": "meta", "model": "fallback", "chapter_id": chapter_id, "block_id": block_id}
+                    t0 = time.perf_counter()
+                    res = app.ai.chat(pid, message, chapter_id=chapter_id, selected_block_id=block_id) if app.ai else {}
+                    reply_txt = str((res or {}).get("reply") or (res or {}).get("message") or "")
+                    if reply_txt:
+                        yield {"type": "delta", "text": reply_txt}
+                    yield {
+                        "type": "done",
+                        "reply": reply_txt,
+                        "model": str((res or {}).get("model") or "fallback"),
+                        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                        "citations": list((res or {}).get("citations") or []),
+                    }
+                stream_iter = _fallback_gen()
+
+            for evt in stream_iter:
+                if not isinstance(evt, dict):
+                    continue
+                etype = evt.get("type")
+                if etype == "delta" and evt.get("text"):
+                    collected_chunks.append(str(evt["text"]))
+                elif etype == "done":
+                    done_payload = evt
+                _write_sse(evt)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            client_disconnected = True
+        except Exception as exc:
+            try:
+                _write_sse({"type": "error", "message": f"流式生成异常: {type(exc).__name__}: {exc}"})
+            except Exception:
+                client_disconnected = True
+        finally:
+            if not client_disconnected:
+                try:
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
+                except Exception:
+                    pass
+            self.close_connection = True
+
+        # Persist completed assistant reply cleanly to chat history
+        final_reply = ""
+        final_meta: Dict[str, Any] = {}
+        if done_payload is not None:
+            final_reply = str(done_payload.get("reply") or "".join(collected_chunks))
+            final_meta = {
+                "model": done_payload.get("model") or "",
+                "citations": done_payload.get("citations") or [],
+                "elapsed_ms": done_payload.get("elapsed_ms"),
+            }
+        elif collected_chunks:
+            final_reply = "".join(collected_chunks)
+        if final_reply:
+            try:
+                app.db.append_chat_message(
+                    pid,
+                    "assistant",
+                    final_reply,
+                    chapter_id=chapter_id or "",
+                    block_id=block_id or "",
+                    meta=final_meta,
+                )
+            except Exception:
+                pass
+
+    def _dispatch(self, method: str) -> None:
+        parsed = urllib.parse.urlsplit(self.path)
+        raw_path = parsed.path
+        query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+
+        # Serve static frontend locally when requested outside /api/*
+        is_api = raw_path.startswith("/api/") or raw_path == "/api" or raw_path.startswith("/apps/1212zz-writing/api/")
+        if not is_api and method in {"GET", "HEAD"}:
+            if self._serve_static(raw_path, head_only=(method == "HEAD")):
+                return
+
+        try:
+            # Intercept SSE streaming route before buffered handle_api
+            if method == "POST":
+                m_sse = re.match(r"^(?:/apps/1212zz-writing)?/api/projects/([^/]+)/ai/chat/stream/?$", raw_path)
+                if m_sse:
+                    pid = urllib.parse.unquote(m_sse.group(1))
+                    self._handle_chat_stream(pid)
+                    return
+
+            body = self._read_body() if method in {"POST", "PUT", "PATCH", "DELETE"} else b""
+            headers_lower = {k.lower(): v for k, v in self.headers.items()}
+            app: WorkbenchApp = self.server.app  # type: ignore
+            status, ctype, out_bytes, extra = app.handle_api(method, raw_path, query, headers_lower, body)
+            self._send_response(status, ctype, out_bytes, extra_headers=extra, head_only=(method == "HEAD"))
+        except APIError as err:
+            payload = json.dumps({"error": err.message, "code": err.code}, ensure_ascii=False).encode("utf-8")
+            self._send_response(err.status, "application/json; charset=utf-8", payload)
+        except Exception as exc:
+            payload = json.dumps({"error": f"服务器内部错误: {type(exc).__name__}: {exc}", "code": "INTERNAL_ERROR"}, ensure_ascii=False).encode("utf-8")
+            self._send_response(HTTPStatus.INTERNAL_SERVER_ERROR, "application/json; charset=utf-8", payload)
+
+    def do_GET(self) -> None:
+        self._dispatch("GET")
+
+    def do_HEAD(self) -> None:
+        self._dispatch("HEAD")
+
+    def do_POST(self) -> None:
+        self._dispatch("POST")
+
+    def do_PATCH(self) -> None:
+        self._dispatch("PATCH")
+
+    def do_PUT(self) -> None:
+        self._dispatch("PUT")
+
+    def do_DELETE(self) -> None:
+        self._dispatch("DELETE")
+
+    def do_OPTIONS(self) -> None:
+        self._send_response(
+            204,
+            "text/plain; charset=utf-8",
+            b"",
+            extra_headers={
+                "Access-Control-Allow-Origin": "*",
+                "Access-Control-Allow-Methods": "GET, POST, PATCH, PUT, DELETE, OPTIONS",
+                "Access-Control-Allow-Headers": "Content-Type, Authorization",
+            },
+        )
+
+
+def create_server(
+    config: Optional[WorkbenchConfig] = None,
+    ai_engine: Any = None,
+    auto_seed_demo: bool = True,
+) -> WorkbenchHTTPServer:
+    cfg = config or load_config()
+    app = WorkbenchApp(cfg, ai_engine=ai_engine, auto_seed_demo=auto_seed_demo)
+    return WorkbenchHTTPServer((cfg.host, cfg.port), app)
+
+
+def main() -> None:
+    cfg = load_config()
+    server = create_server(cfg)
+
+    def _shutdown(signum: int, _frame: Any) -> None:
+        server.shutdown()
+
+    signal.signal(signal.SIGTERM, _shutdown)
+    signal.signal(signal.SIGINT, _shutdown)
+    try:
+        server.serve_forever(poll_interval=0.5)
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

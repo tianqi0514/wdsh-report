@@ -1,0 +1,1317 @@
+"""Real government-approval .docx report builder, Customer Data Request (.docx/.md), and Review Brief (.md)."""
+from __future__ import annotations
+
+import html as html_lib
+from html.parser import HTMLParser
+import io
+import json
+import re
+import zipfile
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Tuple
+
+import docx
+from docx.enum.table import WD_TABLE_ALIGNMENT
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.shared import Cm, Pt, RGBColor
+
+from . import __version__
+from . import calc as calc_mod
+from . import charts as charts_mod
+from . import excel_exporter
+from . import verify as verify_mod
+from .db import WorkbenchDB, utc_now
+
+_RAW_PLACEHOLDER_RE = re.compile(r"(XXXX|XXX|(?<![A-Za-z0-9])XX(?![A-Za-z0-9]))")
+
+
+def _sanitize_export_text(text: str) -> str:
+    """Unescape HTML entities and eliminate any raw XXXX placeholders."""
+    if not text:
+        return ""
+    s = html_lib.unescape(text)
+    s = _RAW_PLACEHOLDER_RE.sub("【资料待补·已列入提资单】", s)
+    return s
+
+
+def _normalize_inline_ws(text: str) -> str:
+    return re.sub(r"[ \t\r\f\v]+", " ", text)
+
+
+class _RichHTMLDocParser(HTMLParser):
+    """Parse block HTML into structured Word nodes (paragraphs, subheadings, lists, native tables)."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.nodes: List[Dict[str, Any]] = []
+        self._skip_depth: int = 0
+
+        # Inline run buffer for current paragraph / heading / list item
+        self._runs: List[Tuple[str, Dict[str, Any]]] = []
+        self._container_type: Optional[str] = None  # "paragraph" | "heading" | "list_item"
+        self._heading_level: int = 3
+
+        # Inline style stacks
+        self._bold_depth: int = 0
+        self._italic_depth: int = 0
+        self._span_stack: List[str] = []  # "chip" | "cite" | "blank" | ""
+
+        # List nesting stack: list of {"ordered": bool, "count": int}
+        self._list_stack: List[Dict[str, Any]] = []
+
+        # Table parsing state
+        self._in_table: bool = False
+        self._in_thead: bool = False
+        self._in_caption: bool = False
+        self._caption_buf: List[str] = []
+        self._in_row: bool = False
+        self._in_cell: bool = False
+        self._cell_is_th: bool = False
+        self._cell_colspan: int = 1
+        self._cell_buf: List[str] = []
+        self._current_row: List[Tuple[str, bool]] = []
+        self._header_rows: List[List[str]] = []
+        self._body_rows: List[List[str]] = []
+
+    def _current_style(self) -> Dict[str, Any]:
+        is_chip = "chip" in self._span_stack
+        is_cite = "cite" in self._span_stack
+        is_blank = "blank" in self._span_stack
+        return {
+            "bold": self._bold_depth > 0 or is_chip or is_blank,
+            "italic": self._italic_depth > 0,
+            "chip": is_chip,
+            "cite": is_cite,
+            "blank": is_blank,
+        }
+
+    def _append_run(self, text: str) -> None:
+        if not text:
+            return
+        if self._in_caption:
+            self._caption_buf.append(text)
+            return
+        if self._in_cell:
+            self._cell_buf.append(text)
+            return
+        if self._in_table:
+            # Ignore stray whitespace between table structural tags
+            return
+        cleaned = _sanitize_export_text(text)
+        style = self._current_style()
+        if self._runs and self._runs[-1][1] == style:
+            prev_t, prev_s = self._runs[-1]
+            self._runs[-1] = (prev_t + cleaned, prev_s)
+        else:
+            self._runs.append((cleaned, style))
+
+    def _compact_runs(self, runs: List[Tuple[str, Dict[str, Any]]]) -> List[Tuple[str, Dict[str, Any]]]:
+        out: List[Tuple[str, Dict[str, Any]]] = []
+        for txt, st in runs:
+            norm = _normalize_inline_ws(txt.replace("\n", " "))
+            if norm:
+                out.append((norm, st))
+        if not out:
+            return []
+        # Strip leading/trailing whitespace on boundary runs
+        first_t, first_s = out[0]
+        out[0] = (first_t.lstrip(), first_s)
+        last_t, last_s = out[-1]
+        out[-1] = (last_t.rstrip(), last_s)
+        return [(t, s) for t, s in out if t]
+
+    def _flush_inline(self) -> None:
+        if not self._runs:
+            self._container_type = None
+            return
+        ctype = self._container_type or "paragraph"
+        if ctype == "heading":
+            compacted = self._compact_runs(self._runs)
+            text = "".join(t for t, _ in compacted).strip()
+            if text:
+                self.nodes.append({"type": "heading", "level": self._heading_level, "text": text})
+        elif ctype == "list_item":
+            compacted = self._compact_runs(self._runs)
+            if compacted:
+                top_list = self._list_stack[-1] if self._list_stack else {"ordered": False, "count": 1}
+                self.nodes.append(
+                    {
+                        "type": "list_item",
+                        "ordered": bool(top_list["ordered"]),
+                        "index": int(top_list["count"]),
+                        "runs": compacted,
+                    }
+                )
+        else:
+            # Loose text outside tags may contain explicit newlines; split cleanly into paragraphs
+            if self._container_type is None:
+                joined = "".join(t for t, _ in self._runs)
+                if "\n" in joined and all(not any(st.values()) for _, st in self._runs):
+                    for line in joined.splitlines():
+                        ln = _normalize_inline_ws(line).strip()
+                        if ln:
+                            self.nodes.append({"type": "paragraph", "runs": [(ln, {})]})
+                    self._runs = []
+                    self._container_type = None
+                    return
+            compacted = self._compact_runs(self._runs)
+            if compacted:
+                self.nodes.append({"type": "paragraph", "runs": compacted})
+        self._runs = []
+        self._container_type = None
+
+    def _flush_cell(self) -> None:
+        if not self._in_cell:
+            return
+        raw = "".join(self._cell_buf)
+        raw = _sanitize_export_text(raw)
+        lines = [re.sub(r"\s+", " ", ln).strip() for ln in raw.splitlines()]
+        cell_text = "\n".join(ln for ln in lines if ln)
+        self._current_row.append((cell_text, self._cell_is_th))
+        for _ in range(max(0, self._cell_colspan - 1)):
+            self._current_row.append(("", self._cell_is_th))
+        self._cell_buf = []
+        self._cell_colspan = 1
+        self._in_cell = False
+
+    def _flush_row(self) -> None:
+        if self._in_cell:
+            self._flush_cell()
+        if not self._in_row:
+            return
+        if self._current_row:
+            texts = [c[0] for c in self._current_row]
+            all_th = all(c[1] for c in self._current_row)
+            if any(t.strip() for t in texts):
+                if self._in_thead or (not self._header_rows and not self._body_rows and all_th):
+                    self._header_rows.append(texts)
+                else:
+                    self._body_rows.append(texts)
+        self._current_row = []
+        self._in_row = False
+
+    def _flush_table(self) -> None:
+        if self._in_row:
+            self._flush_row()
+        if not self._in_table:
+            return
+        headers: List[str] = []
+        rows: List[List[str]] = []
+        if self._header_rows:
+            headers = self._header_rows[0]
+            rows = list(self._header_rows[1:]) + list(self._body_rows)
+        elif self._body_rows:
+            headers = self._body_rows[0]
+            rows = list(self._body_rows[1:])
+
+        all_rows = ([headers] if headers else []) + rows
+        if all_rows:
+            max_cols = max(len(r) for r in all_rows)
+            if max_cols > 0:
+                cap_text = _normalize_inline_ws(_sanitize_export_text("".join(self._caption_buf))).strip()
+                if cap_text:
+                    self.nodes.append({"type": "paragraph", "runs": [(cap_text, {"bold": True})]})
+                headers_norm = headers + [""] * (max_cols - len(headers))
+                rows_norm = [r + [""] * (max_cols - len(r)) for r in rows]
+                self.nodes.append({"type": "table", "headers": headers_norm, "rows": rows_norm})
+
+        self._in_table = False
+        self._in_thead = False
+        self._in_caption = False
+        self._caption_buf = []
+        self._header_rows = []
+        self._body_rows = []
+        self._current_row = []
+
+    def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
+        t = tag.lower()
+        if t in {"script", "style"}:
+            self._skip_depth += 1
+            return
+        if self._skip_depth > 0:
+            return
+
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+
+        if t == "table":
+            self._flush_inline()
+            if self._in_table:
+                self._flush_table()
+            self._in_table = True
+            self._in_thead = False
+            self._header_rows = []
+            self._body_rows = []
+            self._current_row = []
+            return
+
+        if self._in_table:
+            if t == "caption":
+                self._in_caption = True
+                self._caption_buf = []
+            elif t == "thead":
+                self._in_thead = True
+            elif t == "tbody" or t == "tfoot":
+                self._in_thead = False
+            elif t == "tr":
+                if self._in_row:
+                    self._flush_row()
+                self._in_row = True
+                self._current_row = []
+            elif t in {"td", "th"}:
+                if not self._in_row:
+                    self._in_row = True
+                    self._current_row = []
+                if self._in_cell:
+                    self._flush_cell()
+                self._in_cell = True
+                self._cell_is_th = t == "th"
+                try:
+                    cs = int(attr_map.get("colspan") or 1)
+                except ValueError:
+                    cs = 1
+                self._cell_colspan = max(1, min(cs, 12))
+                self._cell_buf = []
+            elif t == "br" and self._in_cell:
+                self._cell_buf.append("\n")
+            return
+
+        if t in {"h1", "h2", "h3", "h4", "h5", "h6"}:
+            self._flush_inline()
+            self._container_type = "heading"
+            self._heading_level = 3 if t in {"h1", "h2", "h3"} else 4
+        elif t in {"p", "blockquote"}:
+            self._flush_inline()
+            self._container_type = "paragraph"
+        elif t in {"div", "section", "article", "header", "footer"}:
+            self._flush_inline()
+        elif t == "ul":
+            self._flush_inline()
+            self._list_stack.append({"ordered": False, "count": 0})
+        elif t == "ol":
+            self._flush_inline()
+            self._list_stack.append({"ordered": True, "count": 0})
+        elif t == "li":
+            self._flush_inline()
+            if not self._list_stack:
+                self._list_stack.append({"ordered": False, "count": 0})
+            self._list_stack[-1]["count"] += 1
+            self._container_type = "list_item"
+        elif t in {"strong", "b"}:
+            self._bold_depth += 1
+        elif t in {"em", "i"}:
+            self._italic_depth += 1
+        elif t == "span":
+            cls = attr_map.get("class", "").lower()
+            if "slot-chip" in cls:
+                self._span_stack.append("chip")
+            elif "cite-pill" in cls:
+                self._span_stack.append("cite")
+            elif "blank-inline" in cls or attr_map.get("data-blank"):
+                self._span_stack.append("blank")
+            else:
+                self._span_stack.append("")
+        elif t == "br":
+            if self._container_type == "paragraph":
+                self._flush_inline()
+                self._container_type = "paragraph"
+            else:
+                self._append_run(" ")
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in {"script", "style"}:
+            if self._skip_depth > 0:
+                self._skip_depth -= 1
+            return
+        if self._skip_depth > 0:
+            return
+
+        if t == "table":
+            self._flush_table()
+            return
+
+        if self._in_table:
+            if t == "caption":
+                self._in_caption = False
+            elif t == "thead":
+                self._in_thead = False
+            elif t == "tr":
+                self._flush_row()
+            elif t in {"td", "th"}:
+                self._flush_cell()
+            elif t in {"p", "div", "li"} and self._in_cell:
+                self._cell_buf.append("\n")
+            return
+
+        if t in {"h1", "h2", "h3", "h4", "h5", "h6", "p", "blockquote", "li", "div", "section", "article"}:
+            self._flush_inline()
+        elif t in {"ul", "ol"}:
+            self._flush_inline()
+            if self._list_stack:
+                self._list_stack.pop()
+        elif t in {"strong", "b"}:
+            if self._bold_depth > 0:
+                self._bold_depth -= 1
+        elif t in {"em", "i"}:
+            if self._italic_depth > 0:
+                self._italic_depth -= 1
+        elif t == "span":
+            if self._span_stack:
+                self._span_stack.pop()
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth > 0 or not data:
+            return
+        self._append_run(data)
+
+    def finalize(self) -> List[Dict[str, Any]]:
+        if self._in_table:
+            self._flush_table()
+        self._flush_inline()
+        return self.nodes
+
+
+def _parse_block_html_to_nodes(html_str: str, slots_map: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Render live slot-chip values and parse block HTML into structured Word nodes."""
+    rendered, _ = calc_mod.render_slot_chips_in_html(html_str or "", slots_map)
+    parser = _RichHTMLDocParser()
+    parser.feed(rendered)
+    parser.close()
+    return parser.finalize()
+
+
+def _apply_styled_runs(paragraph: Any, runs: List[Tuple[str, Dict[str, Any]]]) -> None:
+    for txt, st in runs:
+        if not txt:
+            continue
+        r = paragraph.add_run(txt)
+        if st.get("bold"):
+            r.bold = True
+        if st.get("italic"):
+            r.italic = True
+        if st.get("chip"):
+            r.font.color.rgb = RGBColor(0x29, 0x46, 0x54)
+        elif st.get("blank"):
+            r.font.color.rgb = RGBColor(0x9E, 0x3D, 0x1C)
+        elif st.get("cite"):
+            r.font.color.rgb = RGBColor(0x48, 0x50, 0x56)
+
+
+def _render_html_block_to_docx(
+    doc: Any,
+    html_str: str,
+    slots_map: Dict[str, Dict[str, Any]],
+    chapter_num: Optional[int] = None,
+    table_counter: Optional[Dict[int, int]] = None,
+    block_title: str = "",
+) -> None:
+    """Render structured HTML (paragraphs, subheadings, lists, native tables, live SlotChips) into Word."""
+    nodes = _parse_block_html_to_nodes(html_str, slots_map)
+    last_was_table_caption = False
+    for idx, node in enumerate(nodes):
+        ntype = node["type"]
+        if ntype == "heading":
+            lvl = min(max(int(node.get("level", 3)), 3), 4)
+            doc.add_heading(node["text"], level=lvl)
+            last_was_table_caption = False
+        elif ntype == "table":
+            headers = node.get("headers") or []
+            rows = node.get("rows") or []
+            if headers:
+                if chapter_num is not None and table_counter is not None:
+                    table_counter[chapter_num] = table_counter.get(chapter_num, 0) + 1
+                    tno = f"表 {chapter_num}-{table_counter[chapter_num]}"
+                    if not last_was_table_caption:
+                        cap_title = re.sub(r"^\d+(?:\.\d+)*\s*", "", block_title or "").strip() or "指标明细"
+                        p_cap = doc.add_paragraph()
+                        p_cap.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                        p_cap.paragraph_format.space_before = Pt(6)
+                        p_cap.paragraph_format.space_after = Pt(3)
+                        r_cap = p_cap.add_run(f"{tno} {cap_title}")
+                        r_cap.bold = True
+                        r_cap.font.size = Pt(10)
+                        _set_run_east_asia_font(r_cap, "黑体")
+                _add_styled_table(doc, headers, rows)
+                sp = doc.add_paragraph("")
+                sp.paragraph_format.space_after = Pt(4)
+            last_was_table_caption = False
+        elif ntype == "list_item":
+            style_name = "List Number" if node.get("ordered") else "List Bullet"
+            try:
+                p = doc.add_paragraph(style=style_name)
+            except Exception:
+                p = doc.add_paragraph()
+                prefix = f"{node.get('index', 1)}. " if node.get("ordered") else "• "
+                p.add_run(prefix)
+            _apply_styled_runs(p, node.get("runs") or [])
+            p.paragraph_format.space_after = Pt(3)
+            p.paragraph_format.line_spacing = 1.4
+            last_was_table_caption = False
+        else:
+            runs = node.get("runs") or []
+            plain_p = "".join(t for t, _ in runs).strip()
+            next_is_table = (idx + 1 < len(nodes) and nodes[idx + 1].get("type") == "table")
+            is_caption = next_is_table and (
+                plain_p.startswith("表")
+                or (len(runs) == 1 and bool(runs[0][1].get("bold")) and len(plain_p) <= 60)
+            )
+            p = doc.add_paragraph()
+            _apply_styled_runs(p, runs)
+            if is_caption:
+                p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                p.paragraph_format.space_before = Pt(6)
+                p.paragraph_format.space_after = Pt(3)
+                last_was_table_caption = True
+            else:
+                # CIECC submission body paragraph: 2-char Chinese first-line indent + 1.5 line spacing
+                p.paragraph_format.first_line_indent = Cm(0.74)
+                p.paragraph_format.space_after = Pt(6)
+                p.paragraph_format.line_spacing = 1.5
+                last_was_table_caption = False
+
+
+def _clean_text_for_export(html_str: str, slots_map: Dict[str, Dict[str, Any]]) -> str:
+    rendered, _ = calc_mod.render_slot_chips_in_html(html_str or "", slots_map)
+    txt = re.sub(r"</(?:p|div|li|tr|h[1-6])>", "\n", rendered, flags=re.IGNORECASE)
+    txt = re.sub(r"<br\s*/?>", "\n", txt, flags=re.IGNORECASE)
+    txt = re.sub(r"<td[^>]*>", " | ", txt, flags=re.IGNORECASE)
+    txt = re.sub(r"<[^>]+>", "", txt)
+    txt = _sanitize_export_text(txt)
+    lines = [re.sub(r"\s+", " ", ln).strip(" |") for ln in txt.splitlines()]
+    return "\n".join(ln for ln in lines if ln)
+
+
+def _set_cell_shading(cell: Any, fill_hex: str) -> None:
+    tcPr = cell._tc.get_or_add_tcPr()
+    shd = OxmlElement("w:shd")
+    shd.set(qn("w:val"), "clear")
+    shd.set(qn("w:color"), "auto")
+    shd.set(qn("w:fill"), fill_hex)
+    tcPr.append(shd)
+
+
+def _set_style_east_asia_font(style: Any, east_asia: str, latin: str = "SimSun") -> None:
+    style.font.name = latin
+    rpr = style.element.get_or_add_rPr()
+    rfonts = rpr.find(qn("w:rFonts"))
+    if rfonts is None:
+        rfonts = OxmlElement("w:rFonts")
+        rpr.append(rfonts)
+    rfonts.set(qn("w:eastAsia"), east_asia)
+
+
+def _set_run_east_asia_font(run: Any, east_asia: str) -> None:
+    rpr = run._r.get_or_add_rPr()
+    rfonts = rpr.find(qn("w:rFonts"))
+    if rfonts is None:
+        rfonts = OxmlElement("w:rFonts")
+        rpr.append(rfonts)
+    rfonts.set(qn("w:eastAsia"), east_asia)
+
+
+def _add_ooxml_field(paragraph: Any, instr_text: str, placeholder: str = "1", font_size_pt: float = 9.0) -> None:
+    """Insert a native OOXML Word field (e.g. PAGE, NUMPAGES, TOC)."""
+    r_begin = paragraph.add_run()
+    r_begin.font.size = Pt(font_size_pt)
+    fld_begin = OxmlElement("w:fldChar")
+    fld_begin.set(qn("w:fldCharType"), "begin")
+    r_begin._r.append(fld_begin)
+
+    r_instr = paragraph.add_run()
+    r_instr.font.size = Pt(font_size_pt)
+    instr = OxmlElement("w:instrText")
+    instr.set(qn("xml:space"), "preserve")
+    instr.text = f" {instr_text} "
+    r_instr._r.append(instr)
+
+    r_sep = paragraph.add_run()
+    r_sep.font.size = Pt(font_size_pt)
+    fld_sep = OxmlElement("w:fldChar")
+    fld_sep.set(qn("w:fldCharType"), "separate")
+    r_sep._r.append(fld_sep)
+
+    r_val = paragraph.add_run(placeholder)
+    r_val.font.size = Pt(font_size_pt)
+    r_val.font.color.rgb = RGBColor(0x5A, 0x62, 0x6A)
+
+    r_end = paragraph.add_run()
+    r_end.font.size = Pt(font_size_pt)
+    fld_end = OxmlElement("w:fldChar")
+    fld_end.set(qn("w:fldCharType"), "end")
+    r_end._r.append(fld_end)
+
+
+def _enable_update_fields_on_open(doc: Any) -> None:
+    settings_el = doc.settings.element
+    if settings_el.find(qn("w:updateFields")) is None:
+        uf = OxmlElement("w:updateFields")
+        uf.set(qn("w:val"), "true")
+        settings_el.append(uf)
+
+
+def _configure_doc_styles(doc: Any, typography_preset: str = "gov_fangsong") -> None:
+    for section in doc.sections:
+        section.top_margin = Cm(2.54)
+        section.bottom_margin = Cm(2.54)
+        section.left_margin = Cm(2.8)
+        section.right_margin = Cm(2.6)
+        section.different_first_page_header_footer = True
+
+    is_modern = typography_preset == "modern_yahei"
+    body_ea = "微软雅黑" if is_modern else "仿宋_GB2312"
+    body_ascii = "Microsoft YaHei" if is_modern else "SimSun"
+    head_ea = "微软雅黑" if is_modern else "黑体"
+    head_ascii = "Microsoft YaHei" if is_modern else "SimHei"
+
+    style = doc.styles["Normal"]
+    style.font.size = Pt(10.5 if is_modern else 11)
+    _set_style_east_asia_font(style, body_ea, body_ascii)
+
+    heading_specs = [
+        ("Heading 1", 16, RGBColor(0x14, 0x15, 0x15), 14, 8),
+        ("Heading 2", 13.5, RGBColor(0x29, 0x46, 0x54), 10, 5),
+        ("Heading 3", 12, RGBColor(0x29, 0x46, 0x54), 8, 4),
+        ("Heading 4", 11, RGBColor(0x3B, 0x45, 0x4C), 6, 3),
+    ]
+    for sname, pt_sz, color, sb, sa in heading_specs:
+        if sname in doc.styles:
+            hs = doc.styles[sname]
+            hs.font.size = Pt(pt_sz)
+            hs.font.bold = True
+            hs.font.color.rgb = color
+            hs.paragraph_format.space_before = Pt(sb)
+            hs.paragraph_format.space_after = Pt(sa)
+            _set_style_east_asia_font(hs, head_ea, head_ascii)
+
+    _enable_update_fields_on_open(doc)
+
+
+def _configure_headers_footers(
+    doc: Any,
+    project_name: str,
+    export_settings: Optional[Dict[str, str]] = None,
+) -> None:
+    """Add CIECC-grade running page header (project name + custom code/org) and footer (第 X 页 / 共 Y 页)."""
+    es = export_settings or {}
+    is_modern = es.get("typography_preset") == "modern_yahei"
+    hdr_font = "微软雅黑" if is_modern else "仿宋_GB2312"
+    proj_code = (es.get("project_code") or "").strip()
+    author_org = (es.get("author_org") or "").strip()
+    header_parts = [project_name]
+    if proj_code:
+        header_parts.append(f"编号：{proj_code}")
+    header_parts.append(author_org if author_org else "可行性研究报告（报批审查稿）")
+    header_text = " · ".join(header_parts)
+
+    for section in doc.sections:
+        header = section.header
+        hp = header.paragraphs[0] if header.paragraphs else header.add_paragraph()
+        hp.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+        hr = hp.add_run(header_text)
+        hr.font.size = Pt(9)
+        hr.font.color.rgb = RGBColor(0x6E, 0x76, 0x7E)
+        _set_run_east_asia_font(hr, hdr_font)
+        # Subtle bottom border on header paragraph
+        pPr = hp._p.get_or_add_pPr()
+        pBdr = OxmlElement("w:pBdr")
+        bottom = OxmlElement("w:bottom")
+        bottom.set(qn("w:val"), "single")
+        bottom.set(qn("w:sz"), "4")
+        bottom.set(qn("w:space"), "4")
+        bottom.set(qn("w:color"), "C8D1D7")
+        pBdr.append(bottom)
+        pPr.append(pBdr)
+
+        footer = section.footer
+        fp = footer.paragraphs[0] if footer.paragraphs else footer.add_paragraph()
+        fp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        r1 = fp.add_run("第 ")
+        r1.font.size = Pt(9)
+        r1.font.color.rgb = RGBColor(0x5A, 0x62, 0x6A)
+        _add_ooxml_field(fp, "PAGE", placeholder="1", font_size_pt=9.0)
+        r2 = fp.add_run(" 页 / 共 ")
+        r2.font.size = Pt(9)
+        r2.font.color.rgb = RGBColor(0x5A, 0x62, 0x6A)
+        _add_ooxml_field(fp, "NUMPAGES", placeholder="10", font_size_pt=9.0)
+        r3 = fp.add_run(" 页")
+        r3.font.size = Pt(9)
+        r3.font.color.rgb = RGBColor(0x5A, 0x62, 0x6A)
+
+
+def _add_toc_page(
+    doc: Any,
+    chapters: List[Dict[str, Any]],
+    std_tables: List[Dict[str, Any]],
+    charts_list: Optional[List[Dict[str, Any]]] = None,
+) -> None:
+    """Add Word native TOC page (OOXML TOC field + readable chapter/schedule overview)."""
+    p_toc_title = doc.add_paragraph()
+    p_toc_title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p_toc_title.paragraph_format.space_before = Pt(6)
+    p_toc_title.paragraph_format.space_after = Pt(12)
+    r_title = p_toc_title.add_run("目  录")
+    r_title.bold = True
+    r_title.font.size = Pt(16)
+    _set_run_east_asia_font(r_title, "黑体")
+
+    p_fld = doc.add_paragraph()
+    p_fld.paragraph_format.space_after = Pt(8)
+    _add_ooxml_field(
+        p_fld,
+        'TOC \\o "1-3" \\h \\z \\u',
+        placeholder="（在 Word 中右键“更新域”可自动刷新全部章节页码）",
+        font_size_pt=9.5,
+    )
+
+    # Visual chapter directory so non-Word viewers also see a crisp structured TOC
+    for ch in chapters:
+        p_item = doc.add_paragraph()
+        p_item.paragraph_format.space_after = Pt(4)
+        p_item.paragraph_format.left_indent = Cm(0.4)
+        r_ch = p_item.add_run(f"第{ch['num']}章  {ch['title']}")
+        r_ch.bold = True
+        r_ch.font.size = Pt(11)
+        _set_run_east_asia_font(r_ch, "黑体")
+
+    p_app = doc.add_paragraph()
+    p_app.paragraph_format.space_before = Pt(8)
+    p_app.paragraph_format.space_after = Pt(4)
+    p_app.paragraph_format.left_indent = Cm(0.4)
+    r_app = p_app.add_run("专业附表清单（确定性 0 误差核算）：")
+    r_app.bold = True
+    r_app.font.size = Pt(10.5)
+    r_app.font.color.rgb = RGBColor(0x29, 0x46, 0x54)
+    _set_run_east_asia_font(r_app, "黑体")
+    for tbl in std_tables:
+        pt = doc.add_paragraph()
+        pt.paragraph_format.space_after = Pt(2)
+        pt.paragraph_format.left_indent = Cm(1.0)
+        rt = pt.add_run(f"• {tbl['table_no']}  {tbl['title']}")
+        rt.font.size = Pt(10)
+        _set_run_east_asia_font(rt, "仿宋")
+
+    if charts_list:
+        p_fg = doc.add_paragraph()
+        p_fg.paragraph_format.space_before = Pt(6)
+        p_fg.paragraph_format.space_after = Pt(4)
+        p_fg.paragraph_format.left_indent = Cm(0.4)
+        r_fg = p_fg.add_run("工程与财务统计图清单（高清自动绘制）：")
+        r_fg.bold = True
+        r_fg.font.size = Pt(10.5)
+        r_fg.font.color.rgb = RGBColor(0x29, 0x46, 0x54)
+        _set_run_east_asia_font(r_fg, "黑体")
+        for ch_obj in charts_list:
+            pf = doc.add_paragraph()
+            pf.paragraph_format.space_after = Pt(2)
+            pf.paragraph_format.left_indent = Cm(1.0)
+            rf = pf.add_run(f"• {ch_obj['fig_no']}  {ch_obj['title']}")
+            rf.font.size = Pt(10)
+            _set_run_east_asia_font(rf, "仿宋")
+
+    doc.add_page_break()
+
+
+def _render_chart_figure(doc: Any, chart_obj: Dict[str, Any]) -> None:
+    """Embed a high-DPI publication PNG chart directly into Word with centered CIECC figure caption."""
+    png_bytes = chart_obj.get("png_bytes")
+    if not png_bytes:
+        return
+    p_img = doc.add_paragraph()
+    p_img.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p_img.paragraph_format.space_before = Pt(8)
+    p_img.paragraph_format.space_after = Pt(3)
+    p_img.paragraph_format.first_line_indent = Cm(0)
+    run_img = p_img.add_run()
+    run_img.add_picture(io.BytesIO(png_bytes), width=Cm(15.0))
+
+    p_cap = doc.add_paragraph()
+    p_cap.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p_cap.paragraph_format.space_before = Pt(2)
+    p_cap.paragraph_format.space_after = Pt(10)
+    p_cap.paragraph_format.first_line_indent = Cm(0)
+    r_cap = p_cap.add_run(f"{chart_obj['fig_no']}  {chart_obj['title']}")
+    r_cap.bold = True
+    r_cap.font.size = Pt(10.0)
+    r_cap.font.color.rgb = RGBColor(0x29, 0x46, 0x54)
+    _set_run_east_asia_font(r_cap, "黑体")
+
+
+def _render_standard_schedule(doc: Any, schedule: Dict[str, Any]) -> None:
+    """Embed one deterministic CIECC schedule (T1..T4) with auto-numbered caption & footnote."""
+    p_cap = doc.add_paragraph()
+    p_cap.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p_cap.paragraph_format.space_before = Pt(8)
+    p_cap.paragraph_format.space_after = Pt(4)
+    r_cap = p_cap.add_run(f"{schedule['table_no']} {schedule['title']}")
+    r_cap.bold = True
+    r_cap.font.size = Pt(10.5)
+    _set_run_east_asia_font(r_cap, "黑体")
+
+    _add_styled_table(doc, schedule["headers"], schedule["rows"])
+
+    if schedule.get("notes"):
+        p_note = doc.add_paragraph()
+        p_note.paragraph_format.space_before = Pt(3)
+        p_note.paragraph_format.space_after = Pt(8)
+        r_note = p_note.add_run(str(schedule["notes"]))
+        r_note.font.size = Pt(9)
+        r_note.font.color.rgb = RGBColor(0x5A, 0x62, 0x6A)
+        _set_run_east_asia_font(r_note, "仿宋")
+
+
+def _add_styled_table(doc: Any, headers: List[str], rows: List[List[str]]) -> Any:
+    ncols = max([len(headers)] + [len(r) for r in rows]) if (headers or rows) else 0
+    if ncols <= 0:
+        return None
+    norm_headers = [str(h) for h in headers] + [""] * (ncols - len(headers))
+    table = doc.add_table(rows=1 + len(rows), cols=ncols)
+    table.style = "Table Grid"
+    table.alignment = WD_TABLE_ALIGNMENT.CENTER
+    hdr_cells = table.rows[0].cells
+    for idx, h in enumerate(norm_headers):
+        hdr_cells[idx].text = _sanitize_export_text(str(h))
+        _set_cell_shading(hdr_cells[idx], "294654")
+        for p in hdr_cells[idx].paragraphs:
+            for r in p.runs:
+                r.bold = True
+                r.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+                r.font.size = Pt(9.5)
+    for r_idx, rdata in enumerate(rows, start=1):
+        rcells = table.rows[r_idx].cells
+        bg = "F5F7F9" if r_idx % 2 == 0 else "FFFFFF"
+        norm_row = list(rdata) + [""] * (ncols - len(rdata))
+        for c_idx in range(ncols):
+            rcells[c_idx].text = _sanitize_export_text(str(norm_row[c_idx]))
+            _set_cell_shading(rcells[c_idx], bg)
+            for p in rcells[c_idx].paragraphs:
+                for r in p.runs:
+                    r.font.size = Pt(9.5)
+    return table
+
+
+def _fmt_val(slot: Dict[str, Any]) -> str:
+    if slot.get("value") is None or slot.get("status") == "missing":
+        return "待补充"
+    v = slot["value"]
+    if isinstance(v, float):
+        s = f"{v:,.2f}".rstrip("0").rstrip(".") if abs(v) >= 1000 else f"{v:.2f}".rstrip("0").rstrip(".")
+    elif isinstance(v, int):
+        s = f"{v:,}" if abs(v) >= 1000 else str(v)
+    else:
+        s = str(v)
+    return s
+
+
+def build_report_docx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
+    """Generate a full government-approval .docx feasibility report with live recalculated slots."""
+    proj = db.get_project(project_id)
+    if not proj:
+        raise KeyError(f"Project not found: {project_id}")
+
+    # Ensure derived metrics are fresh before exporting
+    recalc_res = calc_mod.recalc_project(db, project_id, create_suggestions_for_locked=False)
+    slots = recalc_res["slots"]
+    slots_map = {s["slot_key"]: s for s in slots}
+    vitals = recalc_res["vitals"]
+    sensitivity = recalc_res["sensitivity"]
+    chapters = db.list_chapters(project_id)
+    refs = db.list_refs(project_id, adopted_only=True)
+    files = db.list_files(project_id)
+
+    export_settings = db.get_export_settings(project_id)
+    typography_preset = export_settings.get("typography_preset") or "gov_fangsong"
+    head_font_ea = "微软雅黑" if typography_preset == "modern_yahei" else "黑体"
+    body_font_ea = "微软雅黑" if typography_preset == "modern_yahei" else "仿宋_GB2312"
+
+    doc = docx.Document()
+    _configure_doc_styles(doc, typography_preset=typography_preset)
+    _configure_headers_footers(doc, proj["name"], export_settings=export_settings)
+
+    pack_id = proj.get("pack_id") or "edu-school"
+    std_tables = calc_mod.build_standard_tables(slots, vitals=vitals, refs=refs, pack_id=pack_id)
+    std_tables_by_ch: Dict[str, List[Dict[str, Any]]] = {}
+    for st in std_tables:
+        std_tables_by_ch.setdefault(st["chapter_id"], []).append(st)
+
+    try:
+        charts_bundle = charts_mod.build_project_charts(db, project_id, include_png_bytes=True)
+        charts_list = charts_bundle.get("charts") or []
+    except Exception:
+        charts_list = []
+    charts_by_id = {c["id"]: c for c in charts_list}
+
+    # ===== COVER PAGE =====
+    if export_settings.get("project_code"):
+        p_code = doc.add_paragraph(f"项目编号：{export_settings['project_code']}")
+        p_code.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+        p_code.runs[0].font.size = Pt(10.5)
+        p_code.runs[0].font.color.rgb = RGBColor(0x48, 0x50, 0x56)
+        _set_run_east_asia_font(p_code.runs[0], body_font_ea)
+    for _ in range(2):
+        doc.add_paragraph("")
+    p_tag = doc.add_paragraph("政府投资项目可行性研究报告（报批审查稿）")
+    p_tag.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p_tag.runs[0].font.size = Pt(12)
+    p_tag.runs[0].font.color.rgb = RGBColor(0x64, 0x86, 0x95)
+    _set_run_east_asia_font(p_tag.runs[0], head_font_ea)
+
+    p_title = doc.add_paragraph(proj["name"])
+    p_title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p_title.runs[0].bold = True
+    p_title.runs[0].font.size = Pt(22)
+    _set_run_east_asia_font(p_title.runs[0], head_font_ea)
+
+    sub_org = export_settings.get("author_org") or "1212zz-可研智写工作台（CIECC 报批版）"
+    p_sub = doc.add_paragraph(f"严格对标《发改投资规〔2023〕304号》通用大纲 · {sub_org}")
+    p_sub.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p_sub.runs[0].font.size = Pt(11)
+    p_sub.runs[0].font.color.rgb = RGBColor(0x48, 0x50, 0x56)
+    _set_run_east_asia_font(p_sub.runs[0], body_font_ea)
+
+    doc.add_paragraph("")
+    if pack_id == "industrial-park":
+        scale_row = [
+            "园区用地与规模",
+            f"{vitals.get('site_area_mu') or '待补'} 亩 / 可租赁面积 {vitals.get('leasable_area') or '待补'} m²",
+        ]
+    elif pack_id == "hospital":
+        scale_row = [
+            "医疗规模",
+            f"{vitals.get('bed_count') or '待补'} 床 / 日门急诊 {vitals.get('outpatient_daily') or '待补'} 人次",
+        ]
+    else:
+        scale_row = [
+            "办学规模",
+            f"{vitals.get('class_count') or '待补'} 班 / {vitals.get('total_students') or '待补'} 人",
+        ]
+    cover_rows = [
+        ["项目名称", proj["name"]],
+        ["建设地点", proj.get("location") or "—"],
+    ]
+    if export_settings.get("project_code"):
+        cover_rows.append(["项目编号", export_settings["project_code"]])
+    if export_settings.get("client_org"):
+        cover_rows.append(["委托单位", export_settings["client_org"]])
+    if export_settings.get("author_org"):
+        cover_rows.append(["编制单位", export_settings["author_org"]])
+    if export_settings.get("qualification_grade"):
+        cover_rows.append(["工程咨询资信等级", export_settings["qualification_grade"]])
+    cover_rows.extend([
+        scale_row,
+        ["总建筑面积", f"{vitals.get('total_area') or '待补'} m²（地上 {vitals.get('above_ground_area') or '待补'} m²，地下 {vitals.get('underground_area') or '待补'} m²）"],
+        ["估算总投资", f"{vitals.get('total_investment') or '待补'} 万元"],
+    ])
+    if pack_id == "industrial-park" and vitals.get("dscr") is not None:
+        cover_rows.append(["专项债覆盖倍数 (DSCR)", f"{vitals['dscr']:.2f} 倍（财预〔2020〕94号基准 ≥1.20 倍）"])
+    display_date = export_settings.get("report_date") or datetime.now().strftime("%Y年%m月%d日")
+    cover_rows.append(["编制日期", display_date])
+    _add_styled_table(doc, ["项目要素", "当前生效唯一口径"], cover_rows)
+
+    # Classic consulting cover signature block when custom org branding is set
+    sig_lines: List[str] = []
+    if export_settings.get("client_org"):
+        sig_lines.append(f"委 托 单 位：{export_settings['client_org']}")
+    if export_settings.get("author_org"):
+        sig_lines.append(f"编 制 单 位：{export_settings['author_org']}")
+    if export_settings.get("qualification_grade"):
+        sig_lines.append(f"资 信 等 级：{export_settings['qualification_grade']}")
+    if sig_lines:
+        sig_lines.append(f"编 制 日 期：{display_date}")
+        doc.add_paragraph("")
+        for sl in sig_lines:
+            ps = doc.add_paragraph(sl)
+            ps.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            ps.paragraph_format.space_before = Pt(3)
+            ps.paragraph_format.space_after = Pt(3)
+            ps.runs[0].bold = True
+            ps.runs[0].font.size = Pt(12)
+            _set_run_east_asia_font(ps.runs[0], head_font_ea)
+    doc.add_page_break()
+
+    # ===== WORD NATIVE TABLE OF CONTENTS =====
+    _add_toc_page(doc, chapters, std_tables, charts_list=charts_list)
+
+    # ===== 10 CHAPTERS BODY (WITH EMBEDDED CIECC DETERMINISTIC SCHEDULES T1..T5) =====
+    table_counter: Dict[int, int] = {}
+    for ch in chapters:
+        ch_num = int(ch["num"])
+        ch_id = ch["id"]
+        doc.add_heading(f"第{ch_num}章 {ch['title']}", level=1)
+
+        # Embed deterministic schedules for this chapter (T1 in ch01, T2 in ch03, T3 & T4 in ch07)
+        ch_schedules = std_tables_by_ch.get(ch_id, [])
+        if ch_schedules:
+            table_counter[ch_num] = len(ch_schedules)
+
+        blocks = db.get_chapter_blocks(project_id, ch_id)
+        if not blocks:
+            p_empty = doc.add_paragraph("（本章尚无正文块，待提资后补充。）")
+            p_empty.paragraph_format.first_line_indent = Cm(0.74)
+        else:
+            for blk in blocks:
+                title_clean = _RAW_PLACEHOLDER_RE.sub("【资料待补】", blk["title"])
+                if blk.get("locked"):
+                    title_clean = f"{title_clean} [人工定稿锁定]"
+                doc.add_heading(title_clean, level=2)
+                _render_html_block_to_docx(
+                    doc,
+                    blk.get("html_content", ""),
+                    slots_map,
+                    chapter_num=ch_num,
+                    table_counter=table_counter,
+                    block_title=title_clean,
+                )
+
+        # Render deterministic schedules and embedded high-DPI PNG charts (C1 after T2, C2 after T3, C3 after T5)
+        for sched in ch_schedules:
+            _render_standard_schedule(doc, sched)
+            if sched.get("id") == "T2" and "C1" in charts_by_id:
+                _render_chart_figure(doc, charts_by_id["C1"])
+            elif sched.get("id") == "T3" and "C2" in charts_by_id:
+                _render_chart_figure(doc, charts_by_id["C2"])
+            elif sched.get("id") == "T5" and "C3" in charts_by_id:
+                _render_chart_figure(doc, charts_by_id["C3"])
+
+    # ===== APPENDIX: FULL SLOT REGISTRY & SENSITIVITY =====
+    doc.add_page_break()
+    doc.add_heading("附表一：项目单一真相源参数台账汇总表", level=1)
+    slot_rows: List[List[str]] = []
+    for s in slots:
+        src = f"{s.get('source_file', '')} {s.get('source_page', '')}".strip() or (s.get("formula") or "—")
+        status_cn = {"confirmed": "已确认", "derived": "自动计算", "conflict": "待核差异", "missing": "待补充"}.get(s["status"], s["status"])
+        unit_disp = calc_mod.clean_unit(s.get("unit")) or "—"
+        slot_rows.append([s["group_name"], s["label"], _fmt_val(s), unit_disp, status_cn, src])
+    _add_styled_table(doc, ["分组", "指标名称", "当前值", "单位", "状态", "来源 / 计算公式"], slot_rows)
+    doc.add_paragraph("")
+
+    if sensitivity:
+        doc.add_heading("附表二：关键投资与规模指标 ±10% 敏感性分析表", level=1)
+        sens_rows = [
+            [
+                r["factor"],
+                r["change_pct"],
+                str(r["factor_value"]),
+                r["metric"],
+                f"{r['metric_value']} {calc_mod.clean_unit(r.get('unit'))}".strip(),
+                f"{r['delta']:+} ({r['delta_pct']})",
+            ]
+            for r in sensitivity
+        ]
+        _add_styled_table(doc, ["敏感因素", "变动幅度", "变动后取值", "影响指标", "重算结果", "变动量"], sens_rows)
+
+    # ===== APPENDIX: CITATIONS & PDF VERIFICATION LIST =====
+    doc.add_heading("附表三：编制依据与待核原 PDF 页码清单", level=1)
+    ref_rows: List[List[str]] = []
+    for r in refs:
+        pages = ", ".join(
+            str(cl.get("pdf_pages") or cl.get("clause_no") or "")
+            for cl in (r.get("clauses") or [])
+            if isinstance(cl, dict) and (cl.get("pdf_pages") or cl.get("clause_no"))
+        ) or "全文"
+        status_cn = "现行有效" if r.get("status") == "current" else f"已废止(→{r.get('superseded_by', '')})"
+        ref_rows.append([r["code"], r["title"], r["ref_type"], status_cn, pages, r.get("publisher") or r.get("url") or "—"])
+    if ref_rows:
+        _add_styled_table(doc, ["标准/文号", "名称", "来源类型", "效力状态", "核验页码/条款", "发布单位/链接"], ref_rows)
+    else:
+        doc.add_paragraph("暂未采纳依据条目。")
+
+    doc.add_heading("附表四：项目原始提资文件台账", level=2)
+    file_rows = [
+        [f["folder_cat"], f["filename"], str(f.get("page_count") or 0), f["status"], f.get("note") or "—"]
+        for f in files
+    ]
+    if file_rows:
+        _add_styled_table(doc, ["分类目录", "文件名称", "页数", "状态", "备注"], file_rows)
+
+    buf = io.BytesIO()
+    doc.save(buf)
+    safe_proj = re.sub(r'[\\/:*?"<>|\s]+', "_", proj["name"])
+    filename = f"{safe_proj}_可行性研究报告.docx"
+    return filename, buf.getvalue()
+
+
+def build_data_request(db: WorkbenchDB, project_id: str) -> Dict[str, Any]:
+    """Build priority-sorted Customer Data Request (score = mandatory_clauses * 2 + impacted_chapters)."""
+    proj = db.get_project(project_id)
+    if not proj:
+        raise KeyError(f"Project not found: {project_id}")
+
+    slots = db.list_slots(project_id)
+    blocks = db.get_all_blocks(project_id)
+    diffs = db.list_file_diffs(project_id)
+    interfaces = db.list_interfaces(project_id)
+    files_map = {f["id"]: f["filename"] for f in db.list_files(project_id)}
+
+    items: List[Dict[str, Any]] = []
+
+    # 1. Pending blank blocks & missing slots
+    missing_slots = {s["slot_key"]: s for s in slots if s["status"] == "missing" or s["value"] is None}
+    slot_chapters: Dict[str, List[str]] = {}
+    slot_clauses: Dict[str, int] = {}
+    for b in blocks:
+        b_keys = set(b.get("slot_keys") or [])
+        bm = b.get("blank_meta") or {}
+        if isinstance(bm, dict):
+            for k in ("missing_slot", "missing_slot_key", "slot_key"):
+                v = bm.get(k)
+                if isinstance(v, str) and v.strip():
+                    b_keys.add(v.strip())
+            if isinstance(bm.get("missing_slots"), list):
+                for v in bm["missing_slots"]:
+                    if isinstance(v, str) and v.strip():
+                        b_keys.add(v.strip())
+        for sk in b_keys:
+            if sk in missing_slots:
+                slot_chapters.setdefault(sk, [])
+                if b["chapter_id"] not in slot_chapters[sk]:
+                    slot_chapters[sk].append(b["chapter_id"])
+                raw_ic = bm.get("impact_clauses", 1) if isinstance(bm, dict) else 1
+                ic_cnt = len(raw_ic) if isinstance(raw_ic, (list, tuple, set)) else int(raw_ic or 1)
+                slot_clauses[sk] = max(slot_clauses.get(sk, 0), ic_cnt)
+
+    for sk, s in missing_slots.items():
+        if s.get("formula"):
+            # Skip purely derived slots; focus customer request on source inputs
+            continue
+        chs = slot_chapters.get(sk, [])
+        cl_cnt = slot_clauses.get(sk, 1 if chs else 0)
+        score = cl_cnt * 2 + len(chs)
+        items.append(
+            {
+                "kind": "缺失资料/参数",
+                "slot_key": sk,
+                "title": f"请补充《{s['label']}》及相关支撑原件",
+                "detail": s.get("source_quote") or f"当前参数 {s['label']}({s['unit']}) 缺失，相关章节暂作诚实留白。",
+                "impact_clauses": cl_cnt,
+                "impact_chapters": chs,
+                "priority_score": score,
+            }
+        )
+
+    # 2. Unresolved or ask_client file diffs
+    for d in diffs:
+        if d["diff_kind"] == "UNCHANGED":
+            continue
+        if d["decision"] in {"pending", "ask_client"}:
+            fname = files_map.get(d["file_id"], d["file_id"])
+            chs = [b["chapter_id"] for b in blocks if d["slot_key"] in (b.get("slot_keys") or [])]
+            chs = list(dict.fromkeys(chs))
+            cl_cnt = 2 if d["slot_key"] in {"eng_cost", "above_ground_area", "class_count"} else 1
+            items.append(
+                {
+                    "kind": "甲方拍板差异" if d["decision"] == "ask_client" else "待核文件差异",
+                    "slot_key": d["slot_key"],
+                    "title": f"请确认【{d['slot_label']}】口径：{d.get('old_val') or '缺失'} → {d['new_val']} {d['unit']}",
+                    "detail": f"来源《{fname}》{d.get('page', '')}：「{d.get('quote', '')}」",
+                    "impact_clauses": cl_cnt,
+                    "impact_chapters": chs,
+                    "priority_score": cl_cnt * 2 + len(chs),
+                }
+            )
+
+    # 3. Pending cross-discipline interface contracts
+    for ifc in interfaces:
+        if ifc["status"] == "pending":
+            chs = list(dict.fromkeys([ifc["from_chapter"], ifc["to_chapter"]]))
+            items.append(
+                {
+                    "kind": "跨专业接口待签认",
+                    "slot_key": ifc["param_key"],
+                    "title": f"{ifc['from_discipline']} → {ifc['to_discipline']}（{ifc['old_val']} → {ifc['new_val']}）",
+                    "detail": ifc["impact_note"],
+                    "impact_clauses": 1,
+                    "impact_chapters": chs,
+                    "priority_score": 2 + len(chs),
+                }
+            )
+
+    items.sort(key=lambda x: (-x["priority_score"], x["title"]))
+
+    # Markdown rendering
+    md_lines = [
+        f"# 客户《补充提资与口径确认单》— {proj['name']}",
+        "",
+        f"> 生成时间：{datetime.now().strftime('%Y-%m-%d %H:%M')} | 排序规则：`影响强条数 × 2 + 影响章节数`",
+        "",
+        "| 优先级 | 类型 | 需补充或确认事项 | 影响章节 | 详细说明 |",
+        "| :---: | :---: | :--- | :---: | :--- |",
+    ]
+    for idx, it in enumerate(items, start=1):
+        chs_str = ", ".join(it["impact_chapters"]) or "全篇"
+        md_lines.append(f"| P{idx} ({it['priority_score']}分) | {it['kind']} | {it['title']} | {chs_str} | {it['detail']} |")
+    if not items:
+        md_lines.append("| — | 已全部齐备 | 当前 0 项缺失资料与未决差异，可直接报批 | — | — |")
+    markdown = "\n".join(md_lines) + "\n"
+
+    # Real DOCX rendering
+    doc = docx.Document()
+    _configure_doc_styles(doc)
+    doc.add_heading(f"补充提资与口径确认单 — {proj['name']}", level=1)
+    doc.add_paragraph(f"生成日期：{datetime.now().strftime('%Y年%m月%d日')}    优先级排序公式：影响强条数 × 2 + 影响章节数")
+    table_rows = [
+        [
+            f"P{idx} ({it['priority_score']})",
+            it["kind"],
+            it["title"],
+            ", ".join(it["impact_chapters"]) or "全篇",
+            it["detail"],
+        ]
+        for idx, it in enumerate(items, start=1)
+    ] or [["—", "已齐备", "无待补充或待确认事项", "—", "所有参数与接口均已闭环"]]
+    _add_styled_table(doc, ["优先级", "事项类型", "需补充/确认事项", "影响章节", "原件说明"], table_rows)
+    buf = io.BytesIO()
+    doc.save(buf)
+
+    safe_proj = re.sub(r'[\\/:*?"<>|\s]+', "_", proj["name"])
+    return {
+        "filename_docx": f"{safe_proj}_客户补充提资单.docx",
+        "filename_md": f"{safe_proj}_客户补充提资单.md",
+        "items": items,
+        "markdown": markdown,
+        "docx_bytes": buf.getvalue(),
+    }
+
+
+def build_review_brief(db: WorkbenchDB, project_id: str) -> Dict[str, Any]:
+    """Build risk-tiered Review Brief (.md) covering Blind Review -> V1-V10 -> Sensitivity Top 5 -> Rubrics."""
+    proj = db.get_project(project_id)
+    if not proj:
+        raise KeyError(f"Project not found: {project_id}")
+
+    lint_res = verify_mod.run_lint(db, project_id, persist=False)
+    blind = db.get_latest_blind_review(project_id)
+    rubrics = db.list_rubrics(project_id)
+    interfaces = db.list_interfaces(project_id)
+    slots_map = {s["slot_key"]: s for s in db.list_slots(project_id)}
+    sensitivity = calc_mod.compute_sensitivity(slots_map, pack_id=proj.get("pack_id") or "edu-school")[:5]
+
+    lines = [
+        f"# 风险分级审校简报 — {proj['name']}",
+        "",
+        f"> 生成时间：{datetime.now().strftime('%Y-%m-%d %H:%M')} | V1–V10 状态：{'通过' if lint_res['summary']['pass'] else '存在待修硬伤'}（开放 {lint_res['summary']['open']} 项）",
+        "",
+        "## 一、强条独立盲审结论（DeepSeek Reasoner）",
+    ]
+    if blind and blind.get("items"):
+        lines.append(f"- 复核模型：`{blind.get('model')}` | 总结：{blind.get('summary')}")
+        for it in blind["items"]:
+            lines.append(f"- **[{it.get('severity', 'info').upper()}] {it.get('clause_code', '')}**（{it.get('chapter_id', '')}）：{it.get('verdict', '')} — {it.get('detail', '')}")
+    else:
+        lines.append("- 尚未触发 DeepSeek Reasoner 独立盲审（可在右侧「双核复核」一键运行）。")
+
+    lines.extend(["", "## 二、V1–V10 确定性硬伤扫描结果"])
+    if lint_res["findings"]:
+        for f in lint_res["findings"]:
+            lines.append(f"- **[{f['rule_id']} / {f['severity']}]** ({f['chapter_id']}) {f['title']} — {f['detail']}")
+    else:
+        lines.append("- V1–V10 全部 10 项确定性门禁 0 硬伤通过。")
+
+    lines.extend(["", "## 三、关键数值与 ±10% 敏感性分析 Top 5"])
+    if sensitivity:
+        lines.append("| 敏感因素 | 变动 | 影响指标 | 重算值 | 变动幅度 |")
+        lines.append("| :--- | :---: | :--- | :---: | :---: |")
+        for s in sensitivity:
+            lines.append(f"| {s['factor']} | {s['change_pct']} | {s['metric']} | {s['metric_value']} {s['unit']} | {s['delta_pct']} |")
+    else:
+        lines.append("- 关键投资/面积参数尚未补齐，暂无法计算敏感性。")
+
+    lines.extend(["", "## 四、专家审校清单与跨专业接口签认"])
+    for r in rubrics:
+        pin = "★常驻" if r.get("is_team_pinned") else "本项目"
+        lines.append(f"- **[{r['status'].upper()} | {pin}] {r['category']}**：{r['question']} {('— ' + r['finding_detail']) if r.get('finding_detail') else ''}")
+    if interfaces:
+        lines.append("")
+        lines.append("### 跨专业接口条件单")
+        for ifc in interfaces:
+            lines.append(f"- **[{ifc['status']}] {ifc['from_discipline']} → {ifc['to_discipline']}**：{ifc['old_val']} → {ifc['new_val']}（{ifc['impact_note']}）")
+
+    markdown = "\n".join(lines) + "\n"
+    safe_proj = re.sub(r'[\\/:*?"<>|\s]+', "_", proj["name"])
+    return {
+        "filename_md": f"{safe_proj}_风险分级审校简报.md",
+        "markdown": markdown,
+        "sections": {
+            "blind_review": blind,
+            "lint_summary": lint_res["summary"],
+            "sensitivity": sensitivity,
+            "rubrics": rubrics,
+            "interfaces": interfaces,
+        },
+    }
+
+
+def build_archive_zip(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
+    """Bundle a complete one-click delivery archive (.zip) containing:
+    - 00_交付清单与元数据_manifest.json
+    - 01_可行性研究报告_报批详稿.docx (with 3 embedded PNG charts)
+    - 02_投资估算与财务评价底稿_公式版.xlsx (7-sheet live-formula Excel model)
+    - 03_客户补充提资与确认单.docx
+    - 04_风险分级审校简报.md
+    - 05_图表原图/{图3-1_面积构成.png, 图7-1_投资构成.png, 图7-2_12年现金流.png}
+    """
+    proj = db.get_project(project_id)
+    if not proj:
+        raise KeyError(f"Project not found: {project_id}")
+
+    pack_id = proj.get("pack_id") or "edu-school"
+    _docx_name, docx_bytes = build_report_docx(db, project_id)
+    _xlsx_name, xlsx_bytes = excel_exporter.build_financial_xlsx(db, project_id)
+    dr = build_data_request(db, project_id)
+    rb = build_review_brief(db, project_id)
+    charts_bundle = charts_mod.build_project_charts(db, project_id, include_png_bytes=True)
+    charts_list = charts_bundle.get("charts") or []
+
+    vitals = calc_mod.compute_vitals(db, project_id)
+    slots = db.list_slots(project_id)
+    refs = db.list_refs(project_id, adopted_only=True)
+    std_tables = calc_mod.build_standard_tables(slots, vitals=vitals, refs=refs, pack_id=pack_id)
+
+    chart_name_map = {
+        "C1": "05_图表原图/图3-1_面积构成.png",
+        "C2": "05_图表原图/图7-1_投资构成.png",
+        "C3": "05_图表原图/图7-2_12年现金流.png",
+    }
+    chart_entries: List[Tuple[str, bytes]] = []
+    for c in charts_list:
+        cid = c.get("id", "")
+        png_b = c.get("png_bytes")
+        if cid in chart_name_map and png_b:
+            chart_entries.append((chart_name_map[cid], png_b))
+
+    archive_files = [
+        {"path": "01_可行性研究报告_报批详稿.docx", "size_bytes": len(docx_bytes)},
+        {"path": "02_投资估算与财务评价底稿_公式版.xlsx", "size_bytes": len(xlsx_bytes)},
+        {"path": "03_客户补充提资与确认单.docx", "size_bytes": len(dr["docx_bytes"])},
+        {"path": "04_风险分级审校简报.md", "size_bytes": len(rb["markdown"].encode("utf-8"))},
+    ] + [{"path": p, "size_bytes": len(b)} for p, b in chart_entries]
+
+    manifest = {
+        "project_id": project_id,
+        "name": proj["name"],
+        "pack_id": pack_id,
+        "location": proj.get("location") or "",
+        "version": __version__,
+        "generated_at": utc_now(),
+        "vitals": vitals,
+        "lint_summary": rb["sections"]["lint_summary"],
+        "tables_count": len(std_tables),
+        "charts_count": len(chart_entries),
+        "files": archive_files,
+    }
+    manifest_bytes = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("00_交付清单与元数据_manifest.json", manifest_bytes)
+        zf.writestr("01_可行性研究报告_报批详稿.docx", docx_bytes)
+        zf.writestr("02_投资估算与财务评价底稿_公式版.xlsx", xlsx_bytes)
+        zf.writestr("03_客户补充提资与确认单.docx", dr["docx_bytes"])
+        zf.writestr("04_风险分级审校简报.md", rb["markdown"].encode("utf-8"))
+        for cpath, cbytes in chart_entries:
+            zf.writestr(cpath, cbytes)
+
+    safe_proj = re.sub(r'[\\/:*?"<>|\s]+', "_", proj["name"])
+    filename = f"{safe_proj}_报批交付归档包.zip"
+    return filename, buf.getvalue()

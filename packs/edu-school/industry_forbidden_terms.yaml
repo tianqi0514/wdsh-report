@@ -1,0 +1,138 @@
+pack_id: edu-school
+version: "1.0.0"
+rule_id: V8
+description: 学校/教育建筑可研报告行业违禁脏词拦截表（专杀跨行业模板复制串词，如医院/病房/工业厂房词条）
+
+forbidden_terms:
+  - term: 住院部
+    category: medical_leak
+    severity: blocker
+    replacement: 教学楼
+    reason: 学校可研报告严禁混入医疗建筑功能区名称（跨行业模板串词硬伤）。
+
+  - term: 病房
+    category: medical_leak
+    severity: blocker
+    replacement: 教室
+    reason: 学校可研报告严禁混入“病房”等医院专有名词（典型模板复制翻车点）。
+
+  - term: 病床
+    category: medical_leak
+    severity: blocker
+    replacement: 学位
+    reason: 教育建筑规模指标为“班数/学位”，严禁混入医院“病床”指标。
+
+  - term: 床位数
+    category: medical_leak
+    severity: blocker
+    replacement: 学位数
+    reason: 学校可研规模指标应为“学位数”或“在校生数”，禁止使用医院“床位数”。
+
+  - term: 手术室
+    category: medical_leak
+    severity: blocker
+    replacement: 实验室
+    reason: 学校可研报告严禁混入医院“手术室”专有用房名称。
+
+  - term: 洁净手术部
+    category: medical_leak
+    severity: blocker
+    replacement: 专用实验教学区
+    reason: 属于医院洁净医疗空间专名，学校项目中不得出现。
+
+  - term: 门诊楼
+    category: medical_leak
+    severity: blocker
+    replacement: 综合楼
+    reason: 属于医院建筑单体名称，学校可研中应为教学楼/实验楼/综合楼。
+
+  - term: 急诊科
+    category: medical_leak
+    severity: blocker
+    replacement: 保健室
+    reason: 属于医院科室名称，中小学校对应功能用房为保健室/卫生室。
+
+  - term: 诊察室
+    category: medical_leak
+    severity: blocker
+    replacement: 卫生保健室
+    reason: 真实草稿 p.123 曾发生医院串词“诊察室”，学校建筑应规范写作“卫生室/保健室”。
+
+  - term: 发热门诊
+    category: medical_leak
+    severity: blocker
+    replacement: 校医观察室
+    reason: 属于医院感染门诊名称，学校建筑严禁混入“发热门诊”。
+
+  - term: 医技楼
+    category: medical_leak
+    severity: blocker
+    replacement: 实验楼
+    reason: 属于医院单体建筑名称，学校可研不得混入。
+
+  - term: 洁净走廊
+    category: medical_leak
+    severity: blocker
+    replacement: 教学内廊
+    reason: 属于医院洁污分区流线术语，学校可研不得混入。
+
+  - term: 病区
+    category: medical_leak
+    severity: blocker
+    replacement: 教学区
+    reason: 属于医院分区术语，学校可研应为教学区/运动区/静区/动区。
+
+  - term: 候诊大厅
+    category: medical_leak
+    severity: blocker
+    replacement: 门厅
+    reason: 属于医院空间术语，学校建筑应为门厅或共享中庭。
+
+  - term: 重症监护
+    category: medical_leak
+    severity: blocker
+    replacement: 安全监控室
+    reason: 属于医院 ICU 医疗术语，学校可研不得混入。
+
+  - term: 产房
+    category: medical_leak
+    severity: blocker
+    replacement: 专用教室
+    reason: 属于妇产医院用房名称，学校可研不得混入。
+
+  - term: 医疗废物暂存间
+    category: medical_leak
+    severity: blocker
+    replacement: 实验室危废暂存间
+    reason: 属于医院环保设施名称；学校化学实验废液应表述为“实验室危险废物暂存间”。
+
+  - term: 医院
+    category: medical_leak
+    severity: blocker
+    replacement: 学校
+    allow_context:
+      - 周边医院
+      - 附近医院
+      - 综合医院
+      - 三甲医院
+      - 送医
+      - 就医
+      - 医疗配套
+    reason: 仅允许在区位配套描述中提及周边医院，严禁将本项目主体误写为“医院”。
+
+  - term: 厂房
+    category: industrial_leak
+    severity: major
+    replacement: 校舍
+    allow_context:
+      - 现状厂房
+      - 原厂房
+      - 拆除厂房
+      - 周边厂房
+    reason: 教育建筑本体不得沿用工业园区模板中的“厂房”称谓。
+
+  - term: 生产车间
+    category: industrial_leak
+    severity: blocker
+    replacement: 劳动技术教室
+    reason: 工业项目模板串词，学校建筑严禁出现“生产车间”。

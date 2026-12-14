@@ -1,0 +1,333 @@
+pack_id: industrial-park
+version: "0.5.0"
+updated_at: "2026-12-14"
+
+precedence_order:
+  - gb55_full_mandatory
+  - national_law_policy
+  - industrial_specialty_standard
+  - national_standard
+  - local_guideline
+  - superseded
+
+mandatory_clauses:
+  - id: MC-PARK-01
+    ref_id: ZRZF-2023-72
+    code: 自然资发〔2023〕72号
+    clause_no: "控制指标"
+    title: 工业项目建设用地控制指标（容积率下限与固定资产投资强度）
+    chapter_scope: [ch01, ch03, ch04, ch07]
+    modality: mandatory
+    pdf_pages: 全文
+    check_slots: [site_area_mu, far, investment_intensity, total_investment]
+    exact_text: 工业项目建设用地须严格执行分行业容积率下限（一般制造业标准厂房不低于1.0–1.2，一二线高新区普遍≥1.5）与固定资产投资强度（万元/亩）控制指标，提高工业用地节约集约利用水平。
+    requirement_summary: 对标现行自然资发〔2023〕72号核验容积率下限与亩均固定资产投资强度，禁止引用已废止的国土资发〔2008〕24号。
+
+  - id: MC-PARK-02
+    ref_id: ZRZF-2023-72
+    code: 自然资发〔2023〕72号
+    clause_no: "7%红线"
+    title: 行政办公及生活服务设施用地面积占比 ≤7% 硬红线
+    chapter_scope: [ch01, ch03, ch04, ch05]
+    modality: mandatory
+    pdf_pages: 控制红线
+    check_slots: [admin_land_ratio_pct, support_area, total_area]
+    exact_text: 工业项目所需行政办公及生活服务设施用地面积不得超过工业项目总用地面积的 7%（建筑面积占比一般不超过总建筑面积的 15%），严禁在工业项目用地范围内建造成套住宅、专家楼、宾馆、招待所和培训中心等非生产性配套设施。
+    requirement_summary: 刚性校核 admin_land_ratio_pct ≤ 7.0%，严防“工业用地变相商住化”审查一票否决。
+
+  - id: MC-PARK-03
+    ref_id: CY-2020-94
+    code: 财预〔2020〕94号
+    clause_no: "收益融资平衡"
+    title: 地方政府专项债券收益与融资自求平衡（DSCR ≥ 1.20）
+    chapter_scope: [ch01, ch07, ch09, ch10]
+    modality: mandatory
+    pdf_pages: 全文
+    check_slots: [special_bond_amount, bond_interest_rate_pct, bond_term_years, annual_rent_revenue, annual_service_revenue, annual_operating_cost, occupancy_rate_pct, dscr]
+    exact_text: 发行地方政府专项债券的产业园区基础设施项目，须具有稳定且可量化的经营性专项收入（厂房及研发租金、物业停车与综合配套服务费），债券存续期内可用于还本付息的净现金流对债券本息总额的覆盖倍数（DSCR）应达到 1.20 倍及以上，实现收益与融资自求平衡。
+    requirement_summary: 确定性校验专项债本息覆盖倍数 DSCR ≥ 1.20，并开展出租率与租金下行敏感性压力测试。
+
+  - id: MC-PARK-04
+    ref_id: CY-2021-61
+    code: 财预〔2021〕61号
+    clause_no: "绩效管理"
+    title: 地方政府专项债券项目资金绩效管理与合规收入口径
+    chapter_scope: [ch06, ch07, ch09]
+    modality: mandatory
+    pdf_pages: 全文
+    check_slots: [special_bond_amount, dscr, occupancy_rate_pct]
+    exact_text: 专项债券项目须开展全生命周期绩效目标管理与事前绩效评估，收入测算应立足区域真实市场租金与合理出租率爬坡，严禁虚构收入、虚增覆盖倍数或以违规财政补贴兜底。
+    requirement_summary: 明确专项债资金绩效指标（达产出租率、入驻企业数、本息覆盖倍数与年度付息保障）。
+
+  - id: MC-PARK-05
+    ref_id: GB55037
+    code: GB 55037-2022
+    clause_no: "2.1.1"
+    title: 丙类标准厂房耐火等级、防火分区、防火间距与疏散
+    chapter_scope: [ch05, ch06]
+    modality: mandatory
+    pdf_pages: p.5
+    check_slots: [factory_area, building_floors, building_height]
+    exact_text: 多层及高层丙类标准厂房耐火等级不应低于二级（高层厂房不低于一级），防火分区最大允许建筑面积、厂房之间防火间距、封闭/防烟楼梯间及环形消防车道须全面满足全文强制防火底线（优先于旧版 GB 50016-2014 对应强制条文）。
+    requirement_summary: 核验丙类厂房耐火等级、防火分区面积、疏散距离与环形消防车道。
+
+  - id: MC-PARK-06
+    ref_id: GB55036
+    code: GB 55036-2022
+    clause_no: "3.0.1"
+    title: 工业厂房消防给水、自动喷淋与高位水箱配置
+    chapter_scope: [ch05]
+    modality: mandatory
+    pdf_pages: p.5
+    check_slots: [total_area, factory_area]
+    exact_text: 占地面积大于1500m²或总建筑面积大于3000m²的丙类厂房必须设置自动喷水灭火系统、室内外消火栓系统、消防水池及高位消防水箱，并配设机械排烟与火灾自动报警系统。
+    requirement_summary: 核查丙类标准厂房全覆盖自喷、室内外消火栓用水量与消防水池有效容积。
+
+  - id: MC-PARK-07
+    ref_id: GB55001
+    code: GB 55001-2021
+    clause_no: "2.1.1"
+    title: 工业标准厂房重荷载、大跨度结构安全与设计年限
+    chapter_scope: [ch05]
+    modality: mandatory
+    pdf_pages: p.3
+    check_slots: [factory_area, building_floors, building_height]
+    exact_text: 多层标准厂房主体结构设计工作年限不应低于50年，首层及标准层楼面活荷载、行车/吊车荷载及工业设备动力荷载组合须满足通用制造与研发生产可靠性要求。
+    requirement_summary: 明确厂房标准柱网、首层/标准层楼面荷载取值（如首层20–30kN/m²、标准层8–12kN/m²）与结构体系。
+
+  - id: MC-PARK-08
+    ref_id: GB55002
+    code: GB 55002-2021
+    clause_no: "2.1.1"
+    title: 工业厂房抗震设防标准与场地参数核验
+    chapter_scope: [ch04, ch05]
+    modality: mandatory
+    pdf_pages: p.3
+    check_slots: [seismic_intensity, geotech_bearing]
+    exact_text: 产业园区标准厂房、研发办公楼及变配电等重要动力配套建筑须按本地区抗震设防烈度与设防类别（标准设防类丙类，重要动力站房按需提高）落实抗震构造与场地液化判别。
+    requirement_summary: 核验抗震设防烈度、设计基本地震加速度及基于正式地勘报告的场地类别。
+
+  - id: MC-PARK-09
+    ref_id: GB55003
+    code: GB 55003-2021
+    clause_no: "2.1.1"
+    title: 地基基础正式岩土勘察与重荷载沉降控制
+    chapter_scope: [ch04, ch05]
+    modality: mandatory
+    pdf_pages: p.3
+    check_slots: [geotech_bearing]
+    exact_text: 标准厂房与地下车库基础设计前必须取得正式岩土工程勘察报告，严禁在无地勘依据时编造地基承载力特征值；重荷载厂房须严格控制不均匀沉降。
+    requirement_summary: 校验地基承载力特征值来源；缺失正式地勘报告时必须诚实留白。
+
+  - id: MC-PARK-10
+    ref_id: GB55020
+    code: GB 55020-2021
+    clause_no: "3.1.1"
+    title: 工业园区给排水防污染、雨污分流与高效节水
+    chapter_scope: [ch05, ch08]
+    modality: mandatory
+    pdf_pages: p.4
+    check_slots: [total_area, site_area]
+    exact_text: 产业园区应实行严格的雨污分流与生产废水/生活污水分质收集，生产用水管网采取防回流污染措施并全面配置高效节水器具；本规范替代废止的 GBJ50015-2003 / GB 50015-2003。
+    requirement_summary: 核查雨污分流、生产废水预处理纳管与中水/雨水回用措施。
+
+  - id: MC-PARK-11
+    ref_id: GB55024
+    code: GB 55024-2022
+    clause_no: "3.1.1"
+    title: 产业园区供配电负荷容量与消防双电源保障
+    chapter_scope: [ch05]
+    modality: mandatory
+    pdf_pages: p.4
+    check_slots: [factory_area, rd_office_area, total_area]
+    exact_text: 产业园区须按工业生产用电负荷密度合理规划10kV双回路电源与变配电室容量预留，消防用电设备、应急照明及智慧园区弱电机房须满足负荷分级与双电源切换要求。
+    requirement_summary: 核查厂房用电负荷指标（W/m²）、变配电容量预留及防雷接地安全。
+
+  - id: MC-PARK-12
+    ref_id: GB55030
+    code: GB 55030-2022
+    clause_no: "2.0.1"
+    title: 工业厂房屋面光伏协同防水与地下室一级防水年限
+    chapter_scope: [ch05]
+    modality: mandatory
+    pdf_pages: p.3
+    check_slots: [underground_area, factory_area]
+    exact_text: 地下车库与设备层防水设计工作年限不应低于工程结构设计工作年限（一级防水不少于3道设防）；拟安装屋顶分布式光伏的标准厂房屋面防水设计工作年限不应低于20年，确保与光伏25年运行周期协同。
+    requirement_summary: 核查屋面光伏荷载与一级/二级防水做法及对应造价计列。
+
+  - id: MC-PARK-13
+    ref_id: GB55015
+    code: GB 55015-2021
+    clause_no: "2.0.1"
+    title: 工业园区建筑节能、屋顶分布式光伏与碳排放测算
+    chapter_scope: [ch05, ch08]
+    modality: mandatory
+    pdf_pages: p.3
+    check_slots: [total_area, factory_area, green_star]
+    exact_text: 新建产业园区建筑应落实围护结构节能与高效机电系统，充分利用标准厂房大面积屋顶建设分布式太阳能光伏系统，开展建筑碳排放计算分析。
+    requirement_summary: 明确屋顶分布式光伏装机比例、绿色工业建筑星级与园区能耗双控措施。
+
+  - id: MC-PARK-14
+    ref_id: GWY-736
+    code: 国务院令第736号
+    clause_no: "第2条"
+    title: 排污许可管理条例与园区入驻产业环保准入
+    chapter_scope: [ch05, ch08, ch09]
+    modality: mandatory
+    pdf_pages: 第2条
+    check_slots: [factory_area]
+    exact_text: 产业园区及入驻生产企业须依法落实环境影响评价与排污许可管理制度，明确废气（VOCs等）、工业废水、噪声及危险废物合规收集处置与园区负面清单准入机制。
+    requirement_summary: 核查园区环评准入负面清单、废水预处理池、危废暂存与排污许可衔接。
+
+  - id: MC-PARK-15
+    ref_id: "304-2023"
+    code: 发改投资规〔2023〕304号
+    clause_no: "总纲"
+    title: 政府投资项目可行性研究报告编写通用大纲十章覆盖
+    chapter_scope: [ch01, ch02, ch06, ch07, ch09, ch10]
+    modality: mandatory
+    pdf_pages: 全篇基准
+    check_slots: [site_area_mu, total_area, total_investment]
+    exact_text: 政府投资产业园区基础设施项目可研须完整覆盖十章通用大纲，重点强化市场需求、要素保障、投融资平衡与风险管控深度。
+    requirement_summary: 全篇1–10章结构及专项债评估深度严格对标304号大纲。
+
+  - id: MC-PARK-16
+    ref_id: GWY-712
+    code: 国务院令第712号
+    clause_no: "第23条"
+    title: 政府投资项目审批与初步设计概算控制红线
+    chapter_scope: [ch01, ch07, ch10]
+    modality: mandatory
+    pdf_pages: 第23条
+    check_slots: [total_investment, special_bond_amount]
+    exact_text: 政府投资项目初步设计概算原则上不得超过经核定的可研投资估算；须明确项目资本金比例（基础设施与产业园区专项债项目资本金合规要求）与资金筹措闭环。
+    requirement_summary: 核查投资估算完整性、项目资本金比例与专项债额度合规匹配。
+
+  - id: MC-PARK-17
+    ref_id: GF-2019-26
+    code: 国发〔2019〕26号
+    clause_no: "资本金比例"
+    title: 产业园区基础设施项目资本金最低比例与合规筹措
+    chapter_scope: [ch01, ch07, ch10]
+    modality: mandatory
+    pdf_pages: 全文
+    check_slots: [total_investment, special_bond_amount]
+    exact_text: 产业园区基础设施及标准厂房项目须落实合规项目资本金（一般不低于总投资的20%–25%），严禁以借贷资金违规充当资本金。
+    requirement_summary: 校核项目资本金比例、财政预算内资金来源与专项债额度结构合规。
+
+  - id: MC-PARK-18
+    ref_id: NDRC-16
+    code: 国家发展改革委令第16号
+    clause_no: "第5条"
+    title: 工程施工、机电设备与前期服务依法公开招标限额
+    chapter_scope: [ch06]
+    modality: mandatory
+    pdf_pages: 第5条
+    check_slots: [eng_cost, infra_cost, other_cost]
+    exact_text: 施工单项合同估算价在400万元人民币以上、重要设备材料采购在200万元以上、勘察设计监理服务在100万元以上的必须依法公开招标。
+    requirement_summary: 核查第6章工程招标实施方案及招标范围、组织形式与方式合规。
+
+  - id: MC-PARK-19
+    ref_id: EIA-LAW
+    code: 中华人民共和国环境影响评价法
+    clause_no: "第16条"
+    title: 园区规划环评联动、分类环评与环保“三同时”验收
+    chapter_scope: [ch04, ch08, ch09]
+    modality: mandatory
+    pdf_pages: 第16条
+    check_slots: [site_area_mu, factory_area]
+    exact_text: 产业园区标准厂房建设项目须落实规划环评准入清单与建设项目环境影响评价分类管理，环保设施与主体工程同时设计、同时施工、同时投产。
+    requirement_summary: 核查环评前置要件、废水噪声危废防治设施“三同时”及入驻企业环评准入衔接。
+
+  - id: MC-PARK-20
+    ref_id: FG-2492
+    code: 发改投资〔2012〕2492号
+    clause_no: "核心条款"
+    title: 重大固定资产投资项目社会稳定风险评估与低风险闭环
+    chapter_scope: [ch08, ch09]
+    modality: mandatory
+    pdf_pages: 全文
+    check_slots: [site_area_mu, total_investment]
+    exact_text: 重点围绕合法性、合理性、可行性与可控性评估产业园区环保准入、货运交通与施工期周边社区影响，落实社会稳定风险低风险等级闭环。
+    requirement_summary: 核查第8、9章稳评识别维度、群众沟通机制与风险缓释预案完整性。
+
+superseded_standards:
+  - old_code: 国土资发〔2008〕24号
+    aliases: ["国土资发[2008]24号", "国土资发2008_24号"]
+    old_title: 工业项目建设用地控制指标（2008年版）
+    new_code: 自然资发〔2023〕72号
+    new_title: 工业项目建设用地控制指标（2023年版）
+    reason: 国土资发〔2008〕24号已于 2023 年废止并由自然资发〔2023〕72号全面替代（新版提高容积率与亩均产出控制要求，并严守行政配套用地 ≤7% 红线）。
+    severity: blocker
+
+  - old_code: GBJ50015-2003
+    aliases: ["GBJ 50015-2003", "GB 50015-2003", "GB50015-2003", "GB 50015-2009"]
+    old_title: 建筑给水排水设计规范（2003/2009版）
+    new_code: GB 55020-2021
+    new_title: 建筑给水排水与节水通用规范
+    reason: 旧版给排水规范已废止，强制性内容全面升级为全文强制通用规范 GB 55020-2021（配套 GB 50015-2019）。
+    severity: blocker
+
+  - old_code: GB 50015-2003
+    aliases: ["GB50015-2003"]
+    old_title: 建筑给水排水设计规范（2003版）
+    new_code: GB 55020-2021
+    new_title: 建筑给水排水与节水通用规范
+    reason: 旧版规范已废止，须替换为 GB 55020-2021。
+    severity: blocker
+
+  - old_code: GB 50016-2014
+    aliases: ["GB50016-2014", "GB 50016-2006", "GB50016-2006"]
+    old_title: 建筑设计防火规范（2014版强制条文已废止）
+    new_code: GB 55037-2022
+    new_title: 建筑防火通用规范
+    reason: GB 55037-2022 已废止 GB 50016-2014 全部强制性条文，丙类厂房防火强条须优先执行 GB 55037-2022（未废止非强制条文仅可作配套参考）。
+    severity: blocker
+
+  - old_code: GB 50187-93
+    aliases: ["GB50187-93", "GB 50187-1993"]
+    old_title: 工业企业总平面设计规范（1993版）
+    new_code: GB 50187-2012
+    new_title: 工业企业总平面设计规范（2012版）
+    reason: GB 50187-93 已被现行 GB 50187-2012 替代。
+    severity: blocker
+
+  - old_code: GB 50034-2013
+    aliases: ["GB50034-2013"]
+    old_title: 建筑照明设计标准（2013版）
+    new_code: GB 50034-2024
+    new_title: 建筑照明设计标准（2024版）
+    reason: GB 50034-2024 已实施并代替 GB 50034-2013。
+    severity: major
+
+  - old_code: GB 50500-2013
+    aliases: ["GB50500-2013"]
+    old_title: 建设工程工程量清单计价规范（2013版）
+    new_code: GB/T 50500-2024
+    new_title: 建设工程工程量清单计价标准
+    reason: GB/T 50500-2024 已实施并代替 GB 50500-2013。
+    severity: major
+
+  - old_code: 计价格〔2002〕10号
+    aliases: ["计价格[2002]10号", "计价格〔1999〕1283号"]
+    old_title: 原勘察设计/前期咨询政府指导价文件
+    new_code: 发改价格〔2015〕299号
+    new_title: 关于进一步放开建设项目专业服务价格的通知
+    reason: 建设项目专业服务收费已实行市场调节价，不得作为强制计费依据。
+    severity: major
+
+  - old_code: 发改价格〔2007〕670号
+    aliases: ["发改价格[2007]670号", "计价格〔2002〕1980号"]
+    old_title: 原工程监理/招标代理收费管理规定
+    new_code: 发改价格〔2015〕299号
+    new_title: 关于进一步放开建设项目专业服务价格的通知
+    reason: 监理及招标代理费已全面放开实行市场调节价。
+    severity: major
+
+  - old_code: 发改投资规〔2022〕632号
+    aliases: ["发改投资规[2022]632号"]
+    old_title: 国家发展改革委投资咨询评估管理办法（2022版）
+    new_code: 发改投资规〔2025〕1362号
+    new_title: 国家发展改革委关于修订印发委托投资咨询评估管理办法的通知
+    reason: 已由发改投资规〔2025〕1362号替代。
+    severity: major
