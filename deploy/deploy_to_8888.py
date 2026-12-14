@@ -117,6 +117,14 @@ def build_plugin_bundle(out_dir: Path, version_override: Optional[str] = None) -
     if packs_src.is_dir():
         copy_clean_tree(packs_src, pkg_dir / "dist" / "packs")
 
+    # 5. School mock intake sample kit -> dist/mock-intake-kit/ (edu-school only; replaces legacy zhongzi-1208 dir)
+    school_sample_src = root / "mock-intake-kit" / "丰台丽泽九年一贯制学校-全套模拟提资包"
+    if school_sample_src.is_dir():
+        copy_clean_tree(
+            school_sample_src,
+            pkg_dir / "dist" / "mock-intake-kit" / "丰台丽泽九年一贯制学校-全套模拟提资包",
+        )
+
     # Pre-flight validation on staged bundle
     for req_rel in (
         "dist/index.js",

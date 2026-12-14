@@ -1,12 +1,12 @@
 # 1212zz 可研智写工作台（`wdsh-report`）
 
-对标《国家发展改革委关于印发投资项目可行性研究报告编写大纲及说明的通知》（**发改投资规〔2023〕304号**）的工程可行性研究报告智能编审一体化工作台，面向 **WorkDSH** 插件生态（`workdsh-plugin-1212zz-writing`，当前版本 **v0.8.0**）。
+对标《国家发展改革委关于印发投资项目可行性研究报告编写大纲及说明的通知》（**发改投资规〔2023〕304号**）的工程可行性研究报告智能编审一体化工作台，面向 **WorkDSH** 插件生态（`workdsh-plugin-1212zz-writing`，当前版本 **v0.8.1**）。
 
 > **核心理念（「外重内轻 · 确定性内核 + 大模型编审」）**：所有工程指标计算、强制条文核查、专业附表闭合、财务模型（FIRR / FNPV / 专项债 DSCR）、高清统计图及版式排版均由确定性 Python 引擎 0 误差完成；大模型专注结构化提资抽取、深度工程论证、双核独立盲审与流式专业问答。
 
 ---
 
-## 核心能力（v0.8.0）
+## 核心能力（v0.8.1）
 
 - **三行业知识包零泄漏驱动（`packs/`）**：
   - `edu-school`（中小学及高校教育建筑可研）：GB 50099-2011、建标 109-2008、京教建〔2018〕11号、京人防发〔2020〕106号（9% 人防底线）、京发改〔2023〕1309号新能源 30% 补助，内置 **103 条**规范知识库及 **5 套** `STANDARD_JSONL_RUNTIME_V1` 条款图谱包。
@@ -15,7 +15,7 @@
 - **标准条文图谱引擎与两阶段优先剪枝（`backend/standards_graph.py`, `DERIVED_NOT_STORED`）**：
   - `<2ms` 内存加载 `STANDARD_JSONL_RUNTIME_V1` 条款图谱与 `standard_precedence.yaml`，自动展开 `EXPLAINS`（条文说明）、`USES_TABLE`（规范附表）、`USES_FORMULA`（计算公式）、`CONDITIONAL_ON` / `HAS_EXCEPTION`（前提与例外）及地方优先于国标规则（如 `京人防发〔2020〕106号` 优先于 `GB 50038-2005`）。
 - **单一真相源与 0.1s 确定性引擎（`backend/calc.py`, `backend/verify.py`）**：
-  - 严格 `MISSING` 传播（绝不静默填 0）；人工锁定段落（🔒 V7）绝不被覆写，上游变更或盲审修订自动生成红绿 `PatchSuggestion` 建议卡。
+  - 严格 `MISSING` 传播（绝不静默填 0）；参数台账冻结锁（`POST /slots/freeze-all` / `POST /slots/unfreeze-all`，冻结后 `PATCH /slots/:sk` 严拒 `409 SLOT_LOCKED`，批量提资跳过锁定项）与人工定稿段落锁（🔒 V7，`POST /audit/lint/fix-all`、AI 改写、审校补强与盲审修订均严格生成非破坏性红绿 `PatchSuggestion` 建议卡，绝不覆写锁定正文）。
   - **V1–V10 硬伤门禁**（引用溯源、缺料防编造 V3、行业串词 V8、裸占位符 V9、废止旧标自动升级 V10）+ 一键修复 + 纯内存确定性蜕变测试（`MT-01..04` / `MT-H01..H04` / `MT-P01..P04`）+ 专家改动率北极星指标。
   - **5 张 CIECC 报批级专业附表（`T1–T5`）** + **3 幅高清工程/财务统计图（`C1–C3`，SVG + 180-DPI PNG）**。
 - **多方案 What-If 沙盘比选与 Sheet 8 Excel（`backend/schemes.py`）**：
@@ -59,7 +59,7 @@ wdsh-report/
 │   ├── verify.py            # V1–V10 门禁、专家改动率与内存蜕变测试
 │   ├── ai_engine.py         # DeepSeek 多波次写稿、SSE 流式副驾驶、盲审与 Tavily 政策检索
 │   ├── server.py            # REST + Chunked SSE API 服务
-│   └── tests/test_core.py   # 24 项全覆盖确定性与 HTTP 单元测试
+│   └── tests/test_core.py   # 25 项全覆盖确定性与 HTTP 单元测试
 ├── frontend/                # 无框架单页工作台（Apple Liquid Frosted Glass）
 ├── packs/                   # 三行业知识包（edu-school [含5套JSONL图谱] / hospital / industrial-park）
 ├── plugin/                  # WorkDSH 插件壳、反向代理（SSE 零缓冲）与前端入口

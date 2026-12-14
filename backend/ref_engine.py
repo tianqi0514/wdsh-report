@@ -217,10 +217,16 @@ def run_web_policy_search(
 ) -> Dict[str, Any]:
     """Delegate live web policy search to ai_engine.tavily_policy_search and persist candidates as ref_type='web'."""
     proj = db.get_project(project_id) or {}
+    pack_id = str(proj.get("pack_id") or "edu-school").strip()
     effective_query = (query or "").strip()
     if not effective_query:
         loc = proj.get("location") or "北京市"
-        effective_query = f"{loc} 政府投资 学校 新能源供热 绿色建筑 政策 补助"
+        if pack_id == "hospital":
+            effective_query = f"{loc} 政府投资 综合医院 医疗卫生 建设标准 抗震 绿色建筑 政策"
+        elif pack_id == "industrial-park":
+            effective_query = f"{loc} 产业园区 标准厂房 地方政府专项债 工业用地 控制指标 政策"
+        else:
+            effective_query = f"{loc} 政府投资 中小学 教育建筑 新能源供热 绿色建筑 政策 补助"
 
     raw_results: List[Dict[str, Any]] = []
     if ai_engine is not None and hasattr(ai_engine, "tavily_policy_search"):

@@ -363,8 +363,8 @@ DEFAULT_STANDARDS_KB: List[Dict[str, Any]] = [
         "adopted": 1,
         "summary": "各类中学的主要教学用房不应设在五层以上，小学不应设在四层以上；规范生均用地与建筑层数安全要求。",
         "clauses": [
-            {"clause_no": "4.3.2", "title": "主要教学用房层数限制", "text": "各类小学的主要教学用房不应设在四层以上，各类中学的主要教学用房不应设在五层以上。", "commentary": "亮马J学校教学楼与实验楼均为地上4层、总高17.9m≤18.0m，完全满足规范要求。", "pdf_pages": "P17", "modality": "mandatory"},
-            {"clause_no": "4.2.3", "title": "校园总平面与动静分区", "text": "教学用房应布置在日照充足、空气流通、安静的地段，与运动场之间应采取防噪声措施。", "commentary": "北侧静区布置教学楼/实验楼，南侧动区布置半地下风雨操场与屋面运动场。", "pdf_pages": "P14", "modality": "mandatory"},
+            {"clause_no": "4.3.2", "title": "主要教学用房层数限制", "text": "各类小学的主要教学用房不应设在四层以上，各类中学的主要教学用房不应设在五层以上。", "commentary": "规划教学楼与实验楼层数及建筑总高须严格校核本条强制性要求。", "pdf_pages": "P17", "modality": "mandatory"},
+            {"clause_no": "4.2.3", "title": "校园总平面与动静分区", "text": "教学用房应布置在日照充足、空气流通、安静的地段，与运动场之间应采取防噪声措施。", "commentary": "总平面布局应合理划分教学静区与体育运动动区，并设置有效隔声降噪措施。", "pdf_pages": "P14", "modality": "mandatory"},
         ],
     },
     {
@@ -2120,6 +2120,15 @@ class WorkbenchDB:
             )
             return cur.rowcount
 
+    def unfreeze_all_slots(self, project_id: str) -> int:
+        now = utc_now()
+        with self._connect(self.project_db_path(project_id)) as conn:
+            cur = conn.execute(
+                "UPDATE project_slots SET locked = 0, updated_at = ? WHERE locked = 1",
+                (now,),
+            )
+            return cur.rowcount
+
     # ==================== CHAPTERS & BLOCKS ====================
 
     def _row_to_block(self, row: sqlite3.Row) -> Dict[str, Any]:
@@ -2343,6 +2352,16 @@ class WorkbenchDB:
         self.log_decision(project_id, "dismiss_suggestion", "block", block_id, {}, actor="human")
         return updated
 
+    def delete_block(self, project_id: str, block_id: str) -> Optional[Dict[str, Any]]:
+        blk = self.get_block(project_id, block_id)
+        if not blk:
+            return None
+        with self._connect(self.project_db_path(project_id)) as conn:
+            conn.execute("DELETE FROM document_blocks WHERE id = ?", (block_id,))
+        self.touch_project(project_id)
+        self.log_decision(project_id, "delete_block", "block", block_id, {"chapter_id": blk["chapter_id"], "title": blk["title"]}, actor="human")
+        return blk
+
     # ==================== FILES & DIFFS ====================
 
     def insert_file(self, project_id: str, file_rec: Dict[str, Any]) -> Dict[str, Any]:
@@ -2472,6 +2491,26 @@ class WorkbenchDB:
             )
             row = conn.execute("SELECT * FROM file_intake_diffs WHERE id = ?", (diff_id,)).fetchone()
         return dict(row) if row else None
+
+    def delete_file(self, project_id: str, file_id: str) -> Optional[Dict[str, Any]]:
+        fl = self.get_file(project_id, file_id)
+        if not fl:
+            return None
+        with self._connect(self.project_db_path(project_id)) as conn:
+            conn.execute("DELETE FROM file_intake_diffs WHERE file_id = ?", (file_id,))
+            conn.execute("DELETE FROM project_files WHERE id = ?", (file_id,))
+        sp = str(fl.get("stored_path") or "").strip()
+        if sp:
+            try:
+                p = Path(sp).resolve()
+                up_root = self.project_uploads_dir(project_id).resolve()
+                if p.is_file() and (up_root in p.parents):
+                    p.unlink()
+            except Exception:
+                pass
+        self.touch_project(project_id)
+        self.log_decision(project_id, "delete_file", "file", file_id, {"filename": fl.get("filename", "")}, actor="human")
+        return fl
 
     # ==================== REF SOURCES & FTS5 ====================
 
@@ -2790,6 +2829,14 @@ class WorkbenchDB:
         merged.update(fields)
         return self.upsert_rubric(project_id, merged)
 
+    def delete_rubric(self, project_id: str, rubric_id: str) -> bool:
+        with self._connect(self.project_db_path(project_id)) as conn:
+            cur = conn.execute("DELETE FROM review_rubrics WHERE id = ?", (rubric_id,))
+            deleted = cur.rowcount > 0
+        if deleted:
+            self.log_decision(project_id, "delete_rubric", "rubric", rubric_id, {}, actor="human")
+        return deleted
+
     def sync_rubric_to_pack_yaml(self, project_id: str, rubric: Dict[str, Any], pinned: bool) -> bool:
         """Persist a team-pinned rubric item into packs/<pack_id>/review_rubric.yaml (atomic write)."""
         proj = self.get_project(project_id)
@@ -2941,7 +2988,7 @@ class WorkbenchDB:
 
     def get_latest_wave_job(self, project_id: str) -> Optional[Dict[str, Any]]:
         with self._connect(self.project_db_path(project_id)) as conn:
-            row = conn.execute("SELECT * FROM wave_jobs ORDER BY updated_at DESC LIMIT 1").fetchone()
+            row = conn.execute("SELECT * FROM wave_jobs ORDER BY updated_at DESC, rowid DESC LIMIT 1").fetchone()
         if not row:
             return None
         d = dict(row)
@@ -2971,7 +3018,7 @@ class WorkbenchDB:
 
     def get_latest_blind_review(self, project_id: str) -> Optional[Dict[str, Any]]:
         with self._connect(self.project_db_path(project_id)) as conn:
-            row = conn.execute("SELECT * FROM blind_reviews ORDER BY created_at DESC LIMIT 1").fetchone()
+            row = conn.execute("SELECT * FROM blind_reviews ORDER BY created_at DESC, rowid DESC LIMIT 1").fetchone()
         if not row:
             return None
         d = dict(row)

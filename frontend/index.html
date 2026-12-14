@@ -32,9 +32,9 @@
             <span>＋ 新建多行业可研项目</span>
             <span class="pill neutral">学校/医院/产业园</span>
           </button>
-          <button class="proj-menu-action" onclick="closeProjectMenu();importMockMaterials()">
-            <span>📦 导入真实提资包</span>
-            <span class="pill ok">真实文件</span>
+          <button class="proj-menu-action" id="btn-import-sample-kit" onclick="closeProjectMenu();importMockMaterials()">
+            <span id="import-sample-kit-label">📦 载入学校全真模拟提资包 (5份)</span>
+            <span class="pill ok" id="import-sample-kit-pill">仅学校包</span>
           </button>
           <button class="proj-menu-action" onclick="closeProjectMenu();cloneDemoProject()">
             <span>✨ 克隆亮马J示范项目</span>
@@ -193,33 +193,33 @@
           <button class="btn btn-sm btn-slate" id="btn-ai-write-ch" onclick="triggerWriteCurrentChapter()" title="按所选模式结合强条与槽位生成/补全本章">✨ AI 写本章</button>
           <button class="btn btn-sm" onclick="openSlashMenuAtBtn(event)" title="敲 / 也可随时呼出 13 条快捷命令">/ 命令</button>
           <button class="btn btn-sm btn-terra" id="btn-diff-entry" onclick="openNextPendingDiff()">📄 审阅差异 (0)</button>
-          <button class="btn btn-sm" onclick="toggleRightRail()" title="切换右侧智能抽屉">💬 副驾</button>
+          <button class="btn btn-sm" onclick="focusCopilotTab()" title="打开/切换到 AI 副驾">💬 副驾</button>
         </div>
       </div>
 
       <!-- COLLAPSIBLE WORD-LIKE FORMATTING RIBBON -->
       <div class="word-ribbon" id="word-ribbon">
-        <select class="wselect" id="ribbon-heading-select" onchange="execFormat('formatBlock', this.value)">
+        <select class="wselect" id="ribbon-heading-select" onmousedown="saveEditorSelection()" onfocus="saveEditorSelection()" onchange="applyHeadingFormat(this.value)">
           <option value="P">正文</option>
           <option value="H2">二级标题</option>
           <option value="H3">三级标题</option>
         </select>
         <div class="wsep"></div>
-        <button class="wbtn" onclick="execFormat('bold')" title="加粗"><strong>B</strong></button>
-        <button class="wbtn" onclick="execFormat('italic')" title="斜体"><em>I</em></button>
-        <button class="wbtn" onclick="execFormat('underline')" title="下划线"><u>U</u></button>
+        <button class="wbtn" onmousedown="event.preventDefault()" onclick="execFormat('bold')" title="加粗"><strong>B</strong></button>
+        <button class="wbtn" onmousedown="event.preventDefault()" onclick="execFormat('italic')" title="斜体"><em>I</em></button>
+        <button class="wbtn" onmousedown="event.preventDefault()" onclick="execFormat('underline')" title="下划线"><u>U</u></button>
         <div class="wsep"></div>
-        <button class="wbtn" onclick="execFormat('justifyLeft')" title="左对齐">≡</button>
-        <button class="wbtn" onclick="execFormat('justifyCenter')" title="居中">≣</button>
-        <button class="wbtn" onclick="execFormat('insertUnorderedList')" title="项目列表">• 列表</button>
+        <button class="wbtn" onmousedown="event.preventDefault()" onclick="execFormat('justifyLeft')" title="左对齐">≡</button>
+        <button class="wbtn" onmousedown="event.preventDefault()" onclick="execFormat('justifyCenter')" title="居中">≣</button>
+        <button class="wbtn" onmousedown="event.preventDefault()" onclick="execFormat('insertUnorderedList')" title="项目列表">• 列表</button>
         <div class="wsep"></div>
-        <button class="wbtn" onclick="openQuickRefModal()">§ 插规范/政策</button>
-        <button class="wbtn" onclick="toggleFactStrip(true)">⊞ 插参数</button>
+        <button class="wbtn" onmousedown="event.preventDefault()" onclick="openQuickRefModal()">§ 插规范/政策</button>
+        <button class="wbtn" onmousedown="event.preventDefault()" onclick="toggleFactStrip(true)">⊞ 插参数</button>
         <div class="wsep"></div>
-        <button class="wbtn active" id="btn-rev-mode" onclick="toggleRevisionMode()">✎ 修订建议态</button>
-        <button class="wbtn" onclick="toggleActiveBlockLock()">🔒 锁当前段</button>
+        <button class="wbtn active" id="btn-rev-mode" onmousedown="event.preventDefault()" onclick="toggleRevisionMode()">✎ 修订建议态</button>
+        <button class="wbtn" onmousedown="event.preventDefault()" onclick="toggleActiveBlockLock()">🔒 锁当前段</button>
         <div class="wsep"></div>
-        <button class="wbtn active" onclick="openSlashMenuAtBtn(event)">/ 13 条命令</button>
+        <button class="wbtn active" onmousedown="event.preventDefault()" onclick="openSlashMenuAtBtn(event)">/ 13 条命令</button>
       </div>
 
       <!-- COLLAPSIBLE STANDARD / POLICY LENS BAR -->
@@ -250,7 +250,8 @@
             <div class="view-actions">
               <button class="btn btn-sm" onclick="openNextPendingDiff()">📄 核对文件差异</button>
               <button class="btn btn-sm btn-slate" id="btn-recalc-all" onclick="triggerRecalc()">⚡ 一键重算</button>
-              <button class="btn btn-sm btn-dark" onclick="freezeAllSlots()">🔒 锁定全部</button>
+              <button class="btn btn-sm btn-dark" id="btn-freeze-all" onclick="freezeAllSlots()">🔒 锁定全部</button>
+              <button class="btn btn-sm" id="btn-unfreeze-all" onclick="unfreezeAllSlots()" title="一键解锁全部已冻结参数以便修改">🔓 全部解锁</button>
             </div>
           </div>
           <div class="params-subtabs">
@@ -506,7 +507,10 @@
           <div class="info-card" id="audit-interfaces-card">
             <h4>
               <span>三、跨专业接口条件单</span>
-              <span class="pill neutral" id="iface-count-pill">0 待签认</span>
+              <span style="display:inline-flex;gap:5px;align-items:center;">
+                <span class="pill neutral" id="iface-count-pill">0 待签认</span>
+                <button class="btn btn-xs btn-slate" id="btn-new-interface" onclick="openNewInterfaceModal()" title="手动登记跨专业条件单">＋ 新建接口单</button>
+              </span>
             </h4>
             <div id="interfaces-list-box" class="rubric-list"></div>
           </div>
@@ -557,8 +561,8 @@
   <span class="sb-sep"></span>
   <button onclick="askCopilotAboutSelection()">💬 问副驾</button>
   <button onclick="openQuickRefModal();closeSelBubble()">§ 插依据</button>
-  <button onclick="toggleActiveBlockLock();closeSelBubble()">🔒 锁段</button>
-  <button onclick="openSlashMenuAtBtn(event)">/ 命令</button>
+  <button onclick="lockSelectedBlock();closeSelBubble()">🔒 锁段</button>
+  <button onclick="closeSelBubble();openSlashMenuAtBtn(event)">/ 命令</button>
 </div>
 
 <!-- 13-COMMAND SLASH PALETTE -->

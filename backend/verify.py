@@ -8,7 +8,7 @@ import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from . import calc as calc_mod
-from .db import WorkbenchDB, make_id
+from .db import WorkbenchDB, make_id, utc_now
 
 
 def _strip_html(html: str) -> str:
@@ -567,10 +567,14 @@ def run_lint_for_chapter(db: WorkbenchDB, project_id: str, chapter_id: str) -> D
 def fix_lint_issues(
     db: WorkbenchDB,
     project_id: str,
-    respect_lock: bool = False,
+    respect_lock: bool = True,
 ) -> Dict[str, Any]:
     """Deterministic one-click auto-fixer for V8 (forbidden terms), V9 (XXXX/broken xrefs -> BlankBlock),
-    V10 (superseded standards -> GB 55xxx), and V5 (unlocked slot chip sync)."""
+    V10 (superseded standards -> GB 55xxx), and V5 (slot chip sync).
+
+    V7 Hard Lock Safety: when respect_lock=True (default), locked blocks (`locked=1`) are NEVER
+    overwritten directly — instead a non-destructive red-green `PatchSuggestion` is attached.
+    """
     proj = db.get_project(project_id)
     pack_id = proj["pack_id"] if proj else "edu-school"
     pack_data = db.load_pack(pack_id)
@@ -595,17 +599,19 @@ def fix_lint_issues(
     blocks = db.get_all_blocks(project_id)
 
     actions: List[Dict[str, Any]] = []
+    locked_suggested_blocks: List[Dict[str, Any]] = []
     fixed_count = 0
 
     for blk in blocks:
-        if respect_lock and blk.get("locked"):
-            continue
+        is_locked = bool(blk.get("locked"))
         orig_html = blk.get("html_content") or ""
         new_html = orig_html
         new_stage = blk["stage"]
         new_blank_meta = blk.get("blank_meta")
         new_ref_ids = list(blk.get("ref_ids") or [])
         block_changed = False
+        blk_actions: List[Dict[str, Any]] = []
+        blk_fix_cnt = 0
 
         # Fix V8: replace industry forbidden terms (honoring allow_context)
         for ft in forbidden_terms:
@@ -637,9 +643,9 @@ def fix_lint_issues(
                     for ph, ac in placeholders.items():
                         temp_html = temp_html.replace(ph, ac)
                     new_html = temp_html
-                    fixed_count += cnt
+                    blk_fix_cnt += cnt
                     block_changed = True
-                    actions.append(
+                    blk_actions.append(
                         {
                             "rule_id": "V8",
                             "block_id": blk["id"],
@@ -650,9 +656,9 @@ def fix_lint_issues(
             else:
                 cnt = new_html.count(term)
                 new_html = new_html.replace(term, repl)
-                fixed_count += cnt
+                blk_fix_cnt += cnt
                 block_changed = True
-                actions.append(
+                blk_actions.append(
                     {
                         "rule_id": "V8",
                         "block_id": blk["id"],
@@ -671,7 +677,7 @@ def fix_lint_issues(
 
             new_html, n_sub = _V9_PLACEHOLDER_RE.subn(_v9_repl, new_html)
             if n_sub > 0:
-                fixed_count += n_sub
+                blk_fix_cnt += n_sub
                 block_changed = True
                 if new_blank_meta is None:
                     new_blank_meta = {
@@ -680,7 +686,7 @@ def fix_lint_issues(
                         "impact_clauses": 1,
                         "reason": "由 V9 门禁自动将裸占位符转为显式留白",
                     }
-                actions.append(
+                blk_actions.append(
                     {
                         "rule_id": "V9",
                         "block_id": blk["id"],
@@ -692,9 +698,9 @@ def fix_lint_issues(
         if _V9_BROKEN_XREF_RE.search(new_html):
             new_html, n_xr = _V9_BROKEN_XREF_RE.subn("详见本章对应附表", new_html)
             if n_xr > 0:
-                fixed_count += n_xr
+                blk_fix_cnt += n_xr
                 block_changed = True
-                actions.append(
+                blk_actions.append(
                     {
                         "rule_id": "V9",
                         "block_id": blk["id"],
@@ -714,14 +720,14 @@ def fix_lint_issues(
                 if pat.search(new_html):
                     new_html, n_sup = pat.subn(new_code, new_html)
                     if n_sup > 0:
-                        fixed_count += n_sup
+                        blk_fix_cnt += n_sup
                         block_changed = True
                         for r in refs:
                             if _norm_code(r["code"]) == _norm_code(new_code):
                                 if r["id"] not in new_ref_ids:
                                     new_ref_ids.append(r["id"])
                                 break
-                        actions.append(
+                        blk_actions.append(
                             {
                                 "rule_id": "V10",
                                 "block_id": blk["id"],
@@ -730,23 +736,53 @@ def fix_lint_issues(
                             }
                         )
 
-        # Fix V5: synchronize slot chips on unlocked blocks
-        if not blk.get("locked"):
-            synced_html, chip_ch = calc_mod.render_slot_chips_in_html(new_html, slots_map)
-            if synced_html != new_html:
-                new_html = synced_html
-                fixed_count += len(chip_ch)
-                block_changed = True
-                actions.append(
-                    {
-                        "rule_id": "V5",
-                        "block_id": blk["id"],
-                        "chapter_id": blk["chapter_id"],
-                        "action": f"同步更新 {len(chip_ch)} 处参数芯片口径",
-                    }
-                )
+        # Fix V5: synchronize slot chips
+        synced_html, chip_ch = calc_mod.render_slot_chips_in_html(new_html, slots_map)
+        if synced_html != new_html:
+            new_html = synced_html
+            blk_fix_cnt += len(chip_ch)
+            block_changed = True
+            blk_actions.append(
+                {
+                    "rule_id": "V5",
+                    "block_id": blk["id"],
+                    "chapter_id": blk["chapter_id"],
+                    "action": f"同步更新 {len(chip_ch)} 处参数芯片口径",
+                }
+            )
 
-        if block_changed:
+        if not block_changed:
+            continue
+
+        if respect_lock and is_locked:
+            # V7 hard protection: NEVER overwrite locked html_content — attach PatchSuggestion instead!
+            summary_acts = "；".join(a["action"] for a in blk_actions)
+            sug_obj = {
+                "id": make_id("sug_lint"),
+                "source": "lint_fix",
+                "title": "V1–V10 确定性硬伤修复建议",
+                "reason": f"本段已加 🔒 人工锁定，未自动覆写原文（建议修复：{summary_acts[:160]}）",
+                "old_excerpt": _strip_html(orig_html)[:220],
+                "new_excerpt": _strip_html(new_html)[:220],
+                "proposed_html": new_html,
+                "changed_slots": [],
+                "verdict": "待人工确认",
+                "created_at": utc_now(),
+            }
+            db.set_block_suggestion(project_id, blk["id"], sug_obj)
+            locked_suggested_blocks.append(
+                {
+                    "block_id": blk["id"],
+                    "chapter_id": blk["chapter_id"],
+                    "title": blk.get("title") or blk["id"],
+                    "actions": blk_actions,
+                    "suggestion_id": sug_obj["id"],
+                }
+            )
+            actions.extend(blk_actions)
+        else:
+            fixed_count += blk_fix_cnt
+            actions.extend(blk_actions)
             db.upsert_block(
                 project_id,
                 {
@@ -758,10 +794,19 @@ def fix_lint_issues(
                 },
             )
 
-    db.log_decision(project_id, "fix_lint_all", "lint", project_id, {"fixed_count": fixed_count, "actions": actions}, actor="human")
+    db.log_decision(
+        project_id,
+        "fix_lint_all",
+        "lint",
+        project_id,
+        {"fixed_count": fixed_count, "locked_suggested_count": len(locked_suggested_blocks), "actions": actions},
+        actor="human",
+    )
     after = run_lint(db, project_id, persist=True)
     return {
         "fixed_count": fixed_count,
+        "locked_suggested_blocks": locked_suggested_blocks,
+        "locked_suggested_count": len(locked_suggested_blocks),
         "actions": actions,
         "findings": after["findings"],
         "summary": after["summary"],

@@ -49,11 +49,22 @@ function resolvePythonBin() {
 }
 
 function resolveMockDir() {
-  const containerMock = path.join(dshHome, 'zhongzi-1208', 'mock_materials');
-  if (existsSync(containerMock)) return containerMock;
-  const hostMock = '/srv/zhongzi-1208/mock_materials';
-  if (existsSync(hostMock)) return hostMock;
-  return containerMock;
+  const schoolSample = '丰台丽泽九年一贯制学校-全套模拟提资包';
+  const bundledSchool = path.join(distDir, 'mock-intake-kit', schoolSample);
+  if (existsSync(bundledSchool)) return bundledSchool;
+  const prodSchool = path.join(data1212Root, 'mock-intake-kit', schoolSample);
+  if (existsSync(prodSchool)) return prodSchool;
+  const bundledRoot = path.join(distDir, 'mock-intake-kit');
+  if (existsSync(bundledRoot)) return bundledRoot;
+  return bundledSchool;
+}
+
+function redactLogText(raw) {
+  return String(raw || '')
+    .replace(/sk-[A-Za-z0-9_-]{8,}/g, '[REDACTED_KEY]')
+    .replace(/tvly-[A-Za-z0-9_-]{8,}/g, '[REDACTED_KEY]')
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
+    .replace(/((?:password|passwd|api[_-]?key|secret|token)\s*[:=]\s*)\S+/gi, '$1[REDACTED]');
 }
 
 function resolvePacksDir() {
@@ -94,9 +105,29 @@ function startInternalEngine() {
       },
       stdio: ['ignore', 'ignore', 'pipe'],
     });
-    // Drain stderr so child never blocks on pipe buffer; never log secrets.
-    child.stderr?.on('data', () => {});
-    child.on('exit', () => {
+    // Forward redacted Python stderr lines to host logs for observability without leaking secrets.
+    let stderrBuf = '';
+    child.stderr?.on('data', (chunk) => {
+      stderrBuf += chunk.toString('utf8');
+      const lines = stderrBuf.split(/\r?\n/);
+      stderrBuf = lines.pop() || '';
+      for (const ln of lines) {
+        const clean = redactLogText(ln).trim();
+        if (clean) console.error('[1212zz-py]', clean.slice(0, 600));
+      }
+      if (stderrBuf.length > 4096) {
+        console.error('[1212zz-py]', redactLogText(stderrBuf).slice(0, 600));
+        stderrBuf = '';
+      }
+    });
+    child.on('exit', (code, signal) => {
+      if (stderrBuf.trim()) {
+        console.error('[1212zz-py]', redactLogText(stderrBuf).trim().slice(0, 600));
+        stderrBuf = '';
+      }
+      if (!disposed) {
+        console.error(`[1212zz-py] internal engine exited (code=${code}, signal=${signal}); restarting in 1.5s`);
+      }
       child = null;
       if (!disposed) {
         restartTimer = setTimeout(launch, 1500);

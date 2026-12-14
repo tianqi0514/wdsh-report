@@ -1548,6 +1548,44 @@ body::after {
 @media (max-width: 780px) {
   .scheme-builder-top { grid-template-columns: 1fr; }
 }
+
+/* ==================== v0.8.1 LOCKED INPUTS, SLASH KEYBOARD NAV & SAFE DELETE ==================== */
+.param-inline-input:disabled,
+.fstrip-card input:disabled,
+.blank-input:disabled {
+  background: rgba(20, 21, 21, 0.05); color: var(--ink-3);
+  border-color: rgba(20, 21, 21, 0.12); cursor: not-allowed;
+}
+.slash-item.active {
+  background: var(--tone-slate-bg); outline: 1.5px solid var(--tone-slate-bd);
+  transform: translateX(2px);
+}
+.btn-del-confirm {
+  background: var(--err-bg) !important; color: var(--err-ink) !important;
+  border-color: var(--err-bd) !important; font-weight: 700;
+}
+.proj-menu-row {
+  display: flex; align-items: center; gap: 4px;
+}
+.proj-menu-row .proj-menu-item { flex: 1; min-width: 0; }
+.proj-del-btn {
+  border: 1px solid transparent; background: transparent; color: var(--ink-3);
+  border-radius: 8px; padding: 4px 6px; font-size: 11px; cursor: pointer;
+  flex-shrink: 0; transition: all 0.14s;
+}
+.proj-del-btn:hover { background: var(--err-bg); color: var(--err-ink); border-color: var(--err-bd); }
+.expert-guide-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; margin: 10px 0;
+}
+.expert-guide-card {
+  border: 1px solid var(--glass-border-strong); border-radius: 12px; padding: 10px 12px;
+  background: rgba(255, 255, 255, 0.90);
+}
+.expert-guide-card strong { font-size: 12.5px; color: var(--ink); display: block; margin-bottom: 3px; }
+.expert-guide-card span { font-size: 11.5px; color: var(--ink-2); line-height: 1.5; display: block; }
+@media (max-width: 640px) {
+  .expert-guide-grid { grid-template-columns: 1fr; }
+}
 .insp-meta { font-size: 11.5px; color: var(--ink-3); margin-bottom: 10px; }
 .insp-actions { display: flex; gap: 7px; align-items: center; flex-wrap: wrap; }
 .card-btn-row { display: flex; gap: 6px; align-items: center; margin-top: 9px; }

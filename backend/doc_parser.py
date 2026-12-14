@@ -11,7 +11,14 @@ import zipfile
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
-from .db import DEFAULT_SLOT_SCHEMA, format_slot_value, make_id, parse_numeric
+from .db import (
+    DEFAULT_HOSPITAL_SLOT_SCHEMA,
+    DEFAULT_INDUSTRIAL_PARK_SLOT_SCHEMA,
+    DEFAULT_SLOT_SCHEMA,
+    format_slot_value,
+    make_id,
+    parse_numeric,
+)
 
 
 def compute_sha256(data: bytes) -> str:
@@ -255,13 +262,18 @@ def _split_text_pages(text: str, chars_per_page: int = 1500) -> List[Dict[str, s
 
 # ==================== DETERMINISTIC REGEX SLOT EXTRACTOR ====================
 
-SLOT_META_MAP: Dict[str, Dict[str, str]] = {
-    s["slot_key"]: {"label": s["label"], "unit": s["unit"], "group_name": s["group_name"]}
-    for s in DEFAULT_SLOT_SCHEMA
-}
+SLOT_META_MAP: Dict[str, Dict[str, str]] = {}
+for _schema in (DEFAULT_INDUSTRIAL_PARK_SLOT_SCHEMA, DEFAULT_HOSPITAL_SLOT_SCHEMA, DEFAULT_SLOT_SCHEMA):
+    for _s in _schema:
+        SLOT_META_MAP[_s["slot_key"]] = {
+            "label": _s["label"],
+            "unit": _s["unit"],
+            "group_name": _s["group_name"],
+        }
 
-# Patterns: (slot_key, regex, unit_override, scale_fn_name)
+# Patterns: (slot_key, regex, target_unit)
 _EXTRACTION_RULES: List[Tuple[str, re.Pattern, str]] = [
+    # ---- Education / School ----
     (
         "class_count",
         re.compile(r"(?:(?:办学规模|建设规模|规模|新建|拟建|扩建|改扩建|设置|共设|完全中学|九年一贯制|小学|中学)[^0-9\n]{0,16}?(\d{1,3})\s*(?:个)?(?:教学)?班|(\d{1,3})\s*(?:个)?(?:教学)?班(?:制)?(?:完全中学|九年一贯制|小学|初中|高中|中学|学校))"),
@@ -272,6 +284,89 @@ _EXTRACTION_RULES: List[Tuple[str, re.Pattern, str]] = [
         re.compile(r"(?:每班(?:不超过|人数|定额|按)?|班额)[^0-9\n]{0,10}?(\d{2})\s*人"),
         "人/班",
     ),
+    # ---- Hospital ----
+    (
+        "bed_count",
+        re.compile(r"(?:总床位数|规划床位|编制床位|床位数|新建床位|拟建床位|设置床位|床位规模)[^0-9\n]{0,14}?([\d,]{2,6})\s*(?:张|床)"),
+        "床",
+    ),
+    (
+        "outpatient_daily",
+        re.compile(r"(?:日门急诊量|日均门急诊量|门急诊量|日门诊量)[^0-9\n]{0,14}?([\d,]+)\s*(?:人次(?:/日)?|人/日)"),
+        "人次/日",
+    ),
+    (
+        "medical_equip_cost",
+        re.compile(r"(?:大型医疗设备购置费|医疗设备购置费|医疗设备费|设备购置费)[^0-9\n]{0,16}?([\d,]+(?:\.\d+)?)\s*(亿元|万元)"),
+        "万元",
+    ),
+    (
+        "annual_medical_revenue",
+        re.compile(r"(?:达产年医疗(?:业务)?收入|年医疗(?:业务)?收入)[^0-9\n]{0,16}?([\d,]+(?:\.\d+)?)\s*(亿元|万元)"),
+        "万元/年",
+    ),
+    # ---- Industrial Park ----
+    (
+        "site_area_mu",
+        re.compile(r"(?:项目占地面积|总占地面积|规划占地面积|建设用地面积|用地面积|占地面积)[^0-9\n]{0,16}?([\d,]+(?:\.\d+)?)\s*亩"),
+        "亩",
+    ),
+    (
+        "factory_area",
+        re.compile(r"(?:标准厂房(?:建筑)?面积|厂房建筑面积)[^0-9\n]{0,16}?([\d,]+(?:\.\d+)?)\s*(万平方米|万m²|万㎡|m²|㎡|平方米)"),
+        "m²",
+    ),
+    (
+        "rd_office_area",
+        re.compile(r"(?:研发办公(?:建筑)?面积|科研办公(?:建筑)?面积)[^0-9\n]{0,16}?([\d,]+(?:\.\d+)?)\s*(万平方米|万m²|万㎡|m²|㎡|平方米)"),
+        "m²",
+    ),
+    (
+        "support_area",
+        re.compile(r"(?:配套服务(?:设施)?(?:建筑)?面积|生活配套(?:建筑)?面积)[^0-9\n]{0,16}?([\d,]+(?:\.\d+)?)\s*(万平方米|万m²|万㎡|m²|㎡|平方米)"),
+        "m²",
+    ),
+    (
+        "admin_land_ratio_pct",
+        re.compile(r"(?:行政办公(?:及生活服务设施|及配套)?用地占比)[^0-9\n]{0,14}?([\d.]+)\s*%"),
+        "%",
+    ),
+    (
+        "infra_cost",
+        re.compile(r"(?:市政管网及园区配套费|园区市政配套费|室外工程及管网费)[^0-9\n]{0,16}?([\d,]+(?:\.\d+)?)\s*(亿元|万元)"),
+        "万元",
+    ),
+    (
+        "special_bond_amount",
+        re.compile(r"(?:拟申请专项债(?:券)?额度|专项债(?:券)?额度|专项债(?:券)?发行规模)[^0-9\n]{0,16}?([\d,]+(?:\.\d+)?)\s*(亿元|万元)"),
+        "万元",
+    ),
+    (
+        "bond_interest_rate_pct",
+        re.compile(r"(?:专项债(?:券)?(?:发行)?利率|债券利率)[^0-9\n]{0,12}?([\d.]+)\s*%"),
+        "%",
+    ),
+    (
+        "bond_term_years",
+        re.compile(r"(?:专项债(?:券)?(?:存续)?期限|债券期限)[^0-9\n]{0,12}?(\d{1,2})\s*年"),
+        "年",
+    ),
+    (
+        "annual_rent_revenue",
+        re.compile(r"(?:满租年租金收入|年租金收入)[^0-9\n]{0,16}?([\d,]+(?:\.\d+)?)\s*(亿元|万元)"),
+        "万元/年",
+    ),
+    (
+        "annual_service_revenue",
+        re.compile(r"(?:年物业及增值服务收入|物业及增值服务收入|年物业服务收入)[^0-9\n]{0,16}?([\d,]+(?:\.\d+)?)\s*(亿元|万元)"),
+        "万元/年",
+    ),
+    (
+        "occupancy_rate_pct",
+        re.compile(r"(?:稳定期出租率|平均出租率|出租率)[^0-9\n]{0,12}?([\d.]+)\s*%"),
+        "%",
+    ),
+    # ---- Shared Cross-Pack Engineering & Financial ----
     (
         "site_area",
         re.compile(r"(?:总用地面积|规划用地面积|建设用地面积|项目用地面积|用地面积|占地面积)[^0-9\n]{0,16}?([\d,]+(?:\.\d+)?)\s*(公顷|万平方米|万m²|万㎡|m²|㎡|平方米)"),
@@ -288,19 +383,39 @@ _EXTRACTION_RULES: List[Tuple[str, re.Pattern, str]] = [
         "m²",
     ),
     (
+        "building_floors",
+        re.compile(r"(?:主楼地上层数|厂房地上层数|地上层数)[^0-9\n]{0,12}?(\d{1,2})\s*层"),
+        "层",
+    ),
+    (
         "building_height",
         re.compile(r"(?:建筑控制高度|建筑控高|建筑限高|建筑高度)[^0-9\n]{0,12}?([\d.]+)\s*(?:m|米)"),
         "m",
     ),
     (
+        "building_density",
+        re.compile(r"(?:建筑密度)[^0-9\n]{0,12}?([\d.]+)\s*%"),
+        "%",
+    ),
+    (
+        "green_rate",
+        re.compile(r"(?:绿地率|绿化率)[^0-9\n]{0,12}?([\d.]+)\s*%"),
+        "%",
+    ),
+    (
         "eng_cost",
-        re.compile(r"(?:工程费用|建筑安装工程费|建安工程费)[^0-9\n]{0,18}?([\d,]+(?:\.\d+)?)\s*(亿元|万元)"),
+        re.compile(r"(?:建安工程费用|工程费用|建筑安装工程费|建安工程费)[^0-9\n]{0,18}?([\d,]+(?:\.\d+)?)\s*(亿元|万元)"),
         "万元",
     ),
     (
         "other_cost",
         re.compile(r"(?:工程建设其他费(?:用)?)[^0-9\n]{0,16}?([\d,]+(?:\.\d+)?)\s*(亿元|万元)"),
         "万元",
+    ),
+    (
+        "annual_operating_cost",
+        re.compile(r"(?:达产年运营(?:维护)?成本(?:费用)?|年运营(?:维护)?成本)[^0-9\n]{0,16}?([\d,]+(?:\.\d+)?)\s*(亿元|万元)"),
+        "万元/年",
     ),
     (
         "renewable_energy_cost",
@@ -316,6 +431,16 @@ _EXTRACTION_RULES: List[Tuple[str, re.Pattern, str]] = [
         "air_defense_parking",
         re.compile(r"(?:人防停车位|人防车位|平战结合[^，。\n]{0,10}车位)[^0-9\n]{0,14}?(\d{1,4})\s*(?:个|辆)"),
         "个",
+    ),
+    (
+        "parking_spaces",
+        re.compile(r"(?:机动车停车位|总停车位|规划停车位|配建停车位|停车位)[^0-9\n]{0,14}?(\d{2,5})\s*(?:个|辆)"),
+        "个",
+    ),
+    (
+        "seismic_intensity",
+        re.compile(r"(?:抗震设防烈度)[^0-9\n]{0,10}?(\d(?:\.\d)?)\s*度"),
+        "度",
     ),
     (
         "geotech_bearing",
@@ -340,7 +465,7 @@ def _normalize_matched_value(raw_num: str, raw_unit: str, target_unit: str) -> O
             val *= 10000.0
         elif u in {"万平方米", "万m²", "万㎡"}:
             val *= 10000.0
-    elif target_unit == "万元":
+    elif target_unit in {"万元", "万元/年"}:
         if u == "亿元":
             val *= 10000.0
     return val
@@ -357,7 +482,20 @@ def extract_slots_deterministic(
     parsed_pages: List[Dict[str, str]],
     existing_slots: Optional[List[Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
-    """Deterministically extract engineering slot candidates with page + verbatim quote."""
+    """Deterministically extract engineering slot candidates with page + verbatim quote (pack-aware)."""
+    allowed_keys: Optional[Set[str]] = None
+    existing_meta: Dict[str, Dict[str, str]] = {}
+    if existing_slots:
+        keys = {str(s.get("slot_key") or "").strip() for s in existing_slots if isinstance(s, dict) and s.get("slot_key")}
+        if keys:
+            allowed_keys = keys
+            for s in existing_slots:
+                if isinstance(s, dict) and s.get("slot_key"):
+                    existing_meta[str(s["slot_key"])] = {
+                        "label": str(s.get("label") or s["slot_key"]),
+                        "unit": str(s.get("unit") or ""),
+                    }
+
     found: Dict[str, Dict[str, Any]] = {}
     for page_obj in parsed_pages:
         page_label = str(page_obj.get("page") or "P1")
@@ -366,6 +504,8 @@ def extract_slots_deterministic(
             continue
         for slot_key, pattern, target_unit in _EXTRACTION_RULES:
             if slot_key in found:
+                continue
+            if allowed_keys is not None and slot_key not in allowed_keys:
                 continue
             m = pattern.search(text)
             if not m:
@@ -382,9 +522,13 @@ def extract_slots_deterministic(
                 continue
             if slot_key == "students_per_class" and not (20 <= num_val <= 60):
                 continue
-            if slot_key == "building_height" and not (3 <= num_val <= 150):
+            if slot_key == "building_height" and not (3 <= num_val <= 250):
                 continue
-            meta = SLOT_META_MAP.get(slot_key, {"label": slot_key, "unit": target_unit})
+            if slot_key == "bed_count" and not (20 <= num_val <= 10000):
+                continue
+            if slot_key == "seismic_intensity" and not (6 <= num_val <= 9):
+                continue
+            meta = existing_meta.get(slot_key) or SLOT_META_MAP.get(slot_key, {"label": slot_key, "unit": target_unit})
             found[slot_key] = {
                 "slot_key": slot_key,
                 "slot_label": meta["label"],

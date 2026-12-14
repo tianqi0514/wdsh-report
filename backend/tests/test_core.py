@@ -113,6 +113,7 @@ class MockAIEngine:
             "model": "deepseek-flash",
             "elapsed_ms": 42.5,
             "citations": [{"code": "财预〔2020〕94号"}],
+            "actions": [{"label": "执行 V1–V10 审校", "cmd": "/审校"}],
         }
 
     def run_slash_command(
@@ -231,6 +232,7 @@ class MockAIEngine:
 
     def tavily_policy_search(self, project_id: str, query: Optional[str] = None) -> List[Dict[str, Any]]:
         self.calls.append("tavily_policy_search")
+        self.last_web_query = str(query or "")
         return [
             {
                 "id": "web_bj_2025_edu",
@@ -251,6 +253,39 @@ class MockAIEngine:
                 ],
             }
         ]
+
+    def rewrite_block(
+        self,
+        project_id: str,
+        block_id: str,
+        action: str = "simplify",
+        instruction: str = "",
+    ) -> Dict[str, Any]:
+        self.calls.append(f"rewrite_block:{action}:{block_id}")
+        blk = self.db.get_block(project_id, block_id)
+        if not blk:
+            return {"ok": False, "llm_error": "block not found"}
+        if action == "simplify":
+            summary_html = f"<p><strong>【AI精简摘要】</strong>{blk['title']}核心要点已凝练。</p>"
+            upd = self.db.upsert_block(project_id, {"id": block_id, "raw_summary_html": summary_html})
+            return {"ok": True, "action": action, "block": upd, "message": "精简摘要生成完成"}
+        proposed_html = (blk.get("html_content") or "") + f"<p>【AI {action} 改写】{instruction or '已补全合规论证'}</p>"
+        if blk.get("locked"):
+            sug = {
+                "id": f"sug_rw_{block_id}",
+                "reason": f"AI {action} 改写建议（人工锁定保护）",
+                "old_excerpt": (blk.get("html_content") or "")[:120],
+                "new_excerpt": proposed_html[:160],
+                "proposed_html": proposed_html,
+                "source": "rewrite",
+            }
+            upd = self.db.set_block_suggestion(project_id, block_id, sug)
+            return {"ok": True, "action": action, "block": upd, "suggestion": sug, "message": "段落已锁定，已生成红绿建议卡"}
+        upd = self.db.upsert_block(
+            project_id,
+            {"id": block_id, "html_content": proposed_html, "stage": "ready", "blank_meta": None},
+        )
+        return {"ok": True, "action": action, "block": upd, "message": "改写完成"}
 
 
 def _make_sample_docx_bytes(text: str) -> bytes:
@@ -1299,11 +1334,19 @@ class CoreBackendTests(unittest.TestCase):
             self.assertEqual(applied["vitals"]["total_students"], 1080)
             self.assertAlmostEqual(applied["vitals"]["total_investment"], 22652.79, places=2)
 
-            # 4. Slot PATCH & locked block suggestion accept/dismiss
+            # 4. Slot PATCH lock guard (409 SLOT_LOCKED when frozen) -> unlock -> PATCH & locked block suggestion accept/dismiss
+            st, body, _ = req("PATCH", "/api/projects/liangma-demo/slots/class_count", {"value": 30})
+            self.assertEqual(st, 409)
+            self.assertEqual(json.loads(body)["code"], "SLOT_LOCKED")
+
+            st, body, _ = req("PATCH", "/api/projects/liangma-demo/slots/class_count", {"locked": False})
+            self.assertEqual(st, 200)
+
             st, body, _ = req("PATCH", "/api/projects/liangma-demo/slots/class_count", {"value": 30})
             self.assertEqual(st, 200)
             s_upd = json.loads(body)
             self.assertEqual(s_upd["vitals"]["total_students"], 1350)
+            self.assertIn("sensitivity", s_upd)
 
             st, body, _ = req("GET", "/api/projects/liangma-demo/chapters/ch05")
             ch5 = json.loads(body)
@@ -1803,7 +1846,7 @@ class CoreBackendTests(unittest.TestCase):
                 manifest = json.loads(zf.read("00_交付清单与元数据_manifest.json").decode("utf-8"))
                 self.assertEqual(manifest["project_id"], pid)
                 self.assertEqual(manifest["pack_id"], "industrial-park")
-                self.assertEqual(manifest["version"], "0.8.0")
+                self.assertEqual(manifest["version"], "0.8.1")
                 self.assertEqual(manifest["tables_count"], 5)
                 self.assertEqual(manifest["charts_count"], 3)
 
@@ -1857,9 +1900,11 @@ class CoreBackendTests(unittest.TestCase):
                 self.assertEqual(etypes[-1], "done")
                 self.assertIn("DSCR=1.29×", events[-1]["reply"])
 
-            # Verify streamed conversation persisted to chat_messages
+            # Verify streamed conversation persisted to chat_messages (including interactive actions!)
             msgs = self.db.list_chat_messages(pid)
-            self.assertTrue(any(m["role"] == "assistant" and "DSCR=1.29×" in m["content"] for m in msgs))
+            a_msg = next((m for m in msgs if m["role"] == "assistant" and "DSCR=1.29×" in m["content"]), None)
+            self.assertIsNotNone(a_msg)
+            self.assertTrue(len((a_msg.get("meta") or {}).get("actions") or []) >= 1)
 
             # Empty message returns 400 JSON cleanly before opening stream
             req_bad = urllib.request.Request(
@@ -2741,6 +2786,243 @@ chapter_pruning_map:
             self.assertIn("编制与三级校审质量追溯表", review_txt)
             self.assertIn("总工定稿审定", review_txt)
             self.assertIn("[人工定稿锁定]", review_txt)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    # ---- 18. v0.8.1: Full Audit Fixes (V7 Lint/Rubric Locks, Slot Freeze/Unfreeze, CRUD, Multi-Pack, Zero Mocks) ----
+    def test_v081_audit_fixes_locks_crud_rubrics_and_no_mocks(self) -> None:
+        from backend.db import DEFAULT_STANDARDS_KB
+
+        # [B-12] Zero hardcoded "亮马J学校" commentary in generic DEFAULT_STANDARDS_KB
+        self.assertFalse(any("亮马J" in json.dumps(r, ensure_ascii=False) for r in DEFAULT_STANDARDS_KB))
+
+        self.db.ensure_demo_seeded()
+        server = create_server(self.cfg, ai_engine=self.ai, auto_seed_demo=True)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{port}"
+
+        def req(method: str, path: str, payload: Any = None) -> Tuple[int, Dict[str, Any]]:
+            data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+            hdrs = {"Content-Type": "application/json"} if payload is not None else {}
+            r = urllib.request.Request(f"{base}{path}", data=data, headers=hdrs, method=method)
+            try:
+                with urllib.request.urlopen(r, timeout=20) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read().decode("utf-8"))
+
+        try:
+            # 1. [B-01]/[V-01] Non-edu-school import-mock-materials MUST return HTTP 400 NO_PACK_SAMPLE (ZERO school leak!)
+            st, h_proj = req("POST", "/api/projects", {"name": "v081医院零泄漏项目", "pack_id": "hospital", "location": "北京市海淀区"})
+            self.assertEqual(st, 201)
+            hid = h_proj["project"]["id"]
+            st, err_mock = req("POST", f"/api/projects/{hid}/import-mock-materials", {})
+            self.assertEqual(st, 400)
+            self.assertEqual(err_mock["code"], "NO_PACK_SAMPLE")
+            self.assertEqual(len(self.db.list_files(hid)), 0)
+
+            st, p_proj = req("POST", "/api/projects", {"name": "v081产业园零泄漏项目", "pack_id": "industrial-park", "location": "北京市大兴区"})
+            self.assertEqual(st, 201)
+            park_id = p_proj["project"]["id"]
+            st, err_park_mock = req("POST", f"/api/projects/{park_id}/import-mock-materials", {})
+            self.assertEqual(st, 400)
+            self.assertEqual(err_park_mock["code"], "NO_PACK_SAMPLE")
+
+            # [B-06] Pack-aware default web search query must NEVER leak "学校" onto hospital/industrial-park
+            st, w_hosp = req("POST", f"/api/projects/{hid}/refs/web-search", {})
+            self.assertEqual(st, 200)
+            self.assertNotIn("学校", w_hosp["query"])
+            self.assertIn("医院", w_hosp["query"])
+
+            st, w_park = req("POST", f"/api/projects/{park_id}/refs/web-search", {})
+            self.assertEqual(st, 200)
+            self.assertNotIn("学校", w_park["query"])
+            self.assertIn("产业园", w_park["query"])
+
+            # [B-07] Deterministic regex extraction for hospital & industrial-park
+            hosp_pages = [{"page": "P1", "text": "拟新建综合医院，总床位数800床，日门急诊量3200人次/日，总用地面积52000m²，建安工程费用58000万元，大型医疗设备购置费15000万元，抗震设防烈度8度。"}]
+            h_ext = {x["slot_key"]: x["value"] for x in doc_parser.extract_slots_deterministic(hosp_pages, existing_slots=self.db.list_slots(hid))}
+            self.assertEqual(h_ext.get("bed_count"), 800)
+            self.assertEqual(h_ext.get("outpatient_daily"), 3200)
+            self.assertEqual(h_ext.get("medical_equip_cost"), 15000)
+            self.assertEqual(h_ext.get("seismic_intensity"), 8)
+
+            park_pages = [{"page": "P1", "text": "产业园项目占地面积120亩，标准厂房建筑面积110000m²，研发办公建筑面积25000m²，行政办公及生活服务设施用地占比6.2%，拟申请专项债额度35000万元，专项债发行利率3.1%，专项债存续期限10年，稳定期出租率88%。"}]
+            p_ext = {x["slot_key"]: x["value"] for x in doc_parser.extract_slots_deterministic(park_pages, existing_slots=self.db.list_slots(park_id))}
+            self.assertEqual(p_ext.get("site_area_mu"), 120)
+            self.assertEqual(p_ext.get("factory_area"), 110000)
+            self.assertEqual(p_ext.get("special_bond_amount"), 35000)
+            self.assertAlmostEqual(float(p_ext.get("admin_land_ratio_pct")), 6.2, places=2)
+            self.assertEqual(p_ext.get("occupancy_rate_pct"), 88)
+
+            # [B-01] On edu-school, POST /import-mock-materials imports real files from mock-intake-kit (NOT hardcoded 亮马J!)
+            edu_mock_proj = self.db.create_project("v081学校真实模拟提资包验证", pack_id="edu-school")
+            st, m_edu = req("POST", f"/api/projects/{edu_mock_proj['id']}/import-mock-materials", {})
+            self.assertEqual(st, 200)
+            self.assertGreaterEqual(m_edu["count"], 3)
+            self.assertFalse(any("亮马J" in (it["file"]["filename"]) for it in m_edu["imported"]))
+
+            # 2. [B-02]/[V-03] POST /audit/lint/fix-all MUST respect V7 lock: locked block gets suggestion, html untouched!
+            edu_proj = self.db.create_project("v081锁定与审校测试学校", pack_id="edu-school")
+            eid = edu_proj["id"]
+            locked_dirty = "<p>新建住院部教学楼，执行 GBJ50015-2003 标准，造价待定 XXXX。</p>"
+            unlocked_dirty = "<p>辅助区含病房表述，采用 GBJ50015-2003。</p>"
+            self.db.upsert_block(eid, {"id": "blk_lock_dirty", "chapter_id": "ch05", "seq": 1, "title": "5.1 锁定测试段", "stage": "ready", "owner": "human", "locked": True, "html_content": locked_dirty})
+            self.db.upsert_block(eid, {"id": "blk_unlock_dirty", "chapter_id": "ch05", "seq": 2, "title": "5.2 未锁测试段", "stage": "ready", "owner": "ai", "locked": False, "html_content": unlocked_dirty})
+
+            st, fix_res = req("POST", f"/api/projects/{eid}/audit/lint/fix-all", {})
+            self.assertEqual(st, 200)
+            self.assertIn("blk_lock_dirty", [x["block_id"] for x in fix_res["locked_suggested_blocks"]])
+            b_locked_after = self.db.get_block(eid, "blk_lock_dirty")
+            self.assertEqual(b_locked_after["html_content"], locked_dirty)  # NEVER overwritten!
+            self.assertIsNotNone(b_locked_after["suggestion"])
+            self.assertEqual(b_locked_after["suggestion"]["source"], "lint_fix")
+            self.assertIn("GB 55020-2021", b_locked_after["suggestion"]["proposed_html"])
+            self.assertNotIn("住院部", b_locked_after["suggestion"]["proposed_html"])
+
+            b_unlocked_after = self.db.get_block(eid, "blk_unlock_dirty")
+            self.assertIn("GB 55020-2021", b_unlocked_after["html_content"])
+            self.assertNotIn("病房", b_unlocked_after["html_content"])
+
+            # 3. [B-03]/[V-04] Slot freeze-all -> 409 SLOT_LOCKED -> apply-diffs skips locked -> unfreeze-all -> 200
+            self.db.upsert_slot(eid, "class_count", value=24, status="confirmed", owner="human")
+            self.db.upsert_slot(eid, "students_per_class", value=45, status="confirmed", owner="human")
+            st, frz = req("POST", f"/api/projects/{eid}/slots/freeze-all", {})
+            self.assertEqual(st, 200)
+            self.assertIn("vitals", frz)
+            self.assertIn("sensitivity", frz)
+
+            st, err_lk = req("PATCH", f"/api/projects/{eid}/slots/class_count", {"value": 36})
+            self.assertEqual(st, 409)
+            self.assertEqual(err_lk["code"], "SLOT_LOCKED")
+
+            # Upload conflicting file & try apply-diffs while frozen -> locked class_count MUST be skipped!
+            st, up_res = req("POST", f"/api/projects/{eid}/files/upload", {"filename": "v2变更.txt", "text_content": "建设规模调整为36班完全中学，总用地面积28000m²。"})
+            self.assertEqual(st, 201)
+            fid_v2 = up_res["file"]["id"]
+            st, ap_res = req("POST", f"/api/projects/{eid}/files/{fid_v2}/apply-diffs", {})
+            self.assertEqual(st, 200)
+            self.assertIn("class_count", ap_res["skipped_locked_slots"])
+            self.assertEqual(str(self.db.get_slot(eid, "class_count")["value"]), "24")
+
+            st, unfrz = req("POST", f"/api/projects/{eid}/slots/unfreeze-all", {})
+            self.assertEqual(st, 200)
+            self.assertGreater(unfrz["unfrozen_count"], 0)
+            self.assertIn("vitals", unfrz)
+            self.assertIn("sensitivity", unfrz)
+
+            # 9-year school class_count sync with primary_classes + middle_classes
+            self.db.upsert_slot(eid, "primary_classes", value=36, unit="班", status="confirmed", owner="human", locked=False)
+            self.db.upsert_slot(eid, "middle_classes", value=18, unit="班", status="confirmed", owner="human", locked=False)
+            self.db.upsert_slot(eid, "class_count", value=54, unit="班", status="confirmed", owner="human", locked=False)
+            st, cc_upd = req("PATCH", f"/api/projects/{eid}/slots/class_count", {"value": 60})
+            self.assertEqual(st, 200)
+            self.assertEqual(int(float(self.db.get_slot(eid, "primary_classes")["value"])), 40)
+            self.assertEqual(int(float(self.db.get_slot(eid, "middle_classes")["value"])), 20)
+            self.assertEqual(cc_upd["vitals"]["total_students"], 2500)  # 40*40 + 20*45
+
+            # 4. [B-04] POST /clone-demo creates brand-new project copy by default (NEVER overwrites liangma-demo!)
+            st, cloned = req("POST", "/api/projects/liangma-demo/clone-demo", {})
+            self.assertEqual(st, 201)
+            self.assertNotEqual(cloned["project"]["id"], "liangma-demo")
+            self.assertTrue(cloned["project"]["id"].startswith("proj_"))
+
+            # 5. [B-05]/[V-05]/[B-08]/[V-10] Full CRUD & Actions: DELETE file, DELETE block (409 locked), rewrite, rubrics run/delete/apply-patch V7, POST interfaces
+            st, del_f = req("DELETE", f"/api/projects/{eid}/files/{fid_v2}")
+            self.assertEqual(st, 200)
+            self.assertTrue(del_f["ok"])
+            self.assertIsNone(self.db.get_file(eid, fid_v2))
+
+            st, del_blk_err = req("DELETE", f"/api/projects/{eid}/blocks/blk_lock_dirty")
+            self.assertEqual(st, 409)
+            self.assertEqual(del_blk_err["code"], "BLOCK_LOCKED")
+
+            st, del_blk_ok = req("DELETE", f"/api/projects/{eid}/blocks/blk_unlock_dirty")
+            self.assertEqual(st, 200)
+            self.assertIsNone(self.db.get_block(eid, "blk_unlock_dirty"))
+
+            # POST /blocks/:bid/rewrite on locked block -> simplify updates summary, expand creates suggestion without touching html!
+            st, rw_simp = req("POST", f"/api/projects/{eid}/blocks/blk_lock_dirty/rewrite", {"action": "simplify"})
+            self.assertEqual(st, 200)
+            self.assertIn("AI精简摘要", rw_simp["block"]["raw_summary_html"])
+            st, rw_exp = req("POST", f"/api/projects/{eid}/blocks/blk_lock_dirty/rewrite", {"action": "expand", "instruction": "补充抗震说明"})
+            self.assertEqual(st, 200)
+            self.assertEqual(self.db.get_block(eid, "blk_lock_dirty")["html_content"], locked_dirty)
+            self.assertIsNotNone(rw_exp["suggestion"])
+
+            # Rubrics: run pending rubric -> apply-patch attaches V7 red/green suggestion card (onto locked blk_lock_dirty!) -> delete rubric
+            rubs = self.db.list_rubrics(eid)
+            self.assertGreaterEqual(len(rubs), 1)
+            rid0 = rubs[0]["id"]
+            st, r_run = req("POST", f"/api/projects/{eid}/audit/rubrics/{rid0}/run", {})
+            self.assertEqual(st, 200)
+            self.assertEqual(r_run["rubric"]["status"], "warn")
+            self.assertIn("古树", r_run["rubric"]["suggested_patch_html"])
+            # Point rubric explicitly at locked block blk_lock_dirty to prove V7 lock preservation!
+            self.db.update_rubric(eid, rid0, suggested_patch_block_id="blk_lock_dirty")
+
+            st, r_patch = req("POST", f"/api/projects/{eid}/audit/rubrics/{rid0}/apply-patch", {})
+            self.assertEqual(st, 200)
+            self.assertEqual(r_patch["block_id"], "blk_lock_dirty")
+            self.assertEqual(r_patch["chapter_id"], "ch05")
+            self.assertEqual(r_patch["suggestion"]["source"], "rubric")
+            self.assertEqual(self.db.get_block(eid, "blk_lock_dirty")["html_content"], locked_dirty)  # V7 preserved!
+
+            st, r_del = req("DELETE", f"/api/projects/{eid}/audit/rubrics/{rid0}")
+            self.assertEqual(st, 200)
+            self.assertIsNone(self.db.get_rubric(eid, rid0))
+
+            # POST /interfaces -> create manual cross-discipline handoff (both UI impact_note + legacy payload_text!)
+            st, ifc_res = req(
+                "POST",
+                f"/api/projects/{eid}/interfaces",
+                {
+                    "from_discipline": "暖通",
+                    "to_discipline": "电气",
+                    "from_chapter": "ch05",
+                    "to_chapter": "ch05",
+                    "param_key": "hvac_load_kw",
+                    "old_val": "502 kW",
+                    "new_val": "560 kW",
+                    "impact_note": "地源热泵冬季峰值配电负荷需复核至 560kW",
+                },
+            )
+            self.assertEqual(st, 201)
+            self.assertEqual(ifc_res["interface"]["from_discipline"], "暖通")
+            self.assertEqual(ifc_res["interface"]["param_key"], "hvac_load_kw")
+            self.assertEqual(ifc_res["interface"]["old_val"], "502 kW")
+            self.assertEqual(ifc_res["interface"]["new_val"], "560 kW")
+            self.assertIn("560kW", ifc_res["interface"]["impact_note"])
+
+            st, ifc_alias = req(
+                "POST",
+                f"/api/projects/{eid}/interfaces",
+                {"from_discipline": "建筑", "to_discipline": "结构", "payload_text": "屋面运动场增设隔声楼板荷载复核"},
+            )
+            self.assertEqual(st, 201)
+            self.assertIn("隔声楼板", ifc_alias["interface"]["impact_note"])
+
+            # 6. [B-09]/[B-10]/[B-14] blank_meta auto-clear + slash chat persistence + dynamic idle wave model
+            self.db.upsert_block(eid, {"id": "blk_blank_auto", "chapter_id": "ch03", "seq": 1, "title": "3.1 留白测试", "stage": "blank", "blank_meta": {"missing_slot": "site_area", "title": "待补用地"}, "html_content": "<p>待补</p>"})
+            st, s_fill = req("PATCH", f"/api/projects/{eid}/slots/site_area", {"value": 24000})
+            self.assertEqual(st, 200)
+            self.assertIsNone(self.db.get_block(eid, "blk_blank_auto")["blank_meta"])
+
+            st, sl1 = req("POST", f"/api/projects/{eid}/ai/slash", {"cmd": "/重算", "chapter_id": "ch05"})
+            self.assertEqual(st, 200)
+            st, sl2 = req("POST", f"/api/projects/{eid}/ai/slash", {"cmd": "/审校", "arg": "ch05"})
+            self.assertEqual(st, 200)
+            self.assertIn("CH05", sl2["message"])
+            chat_msgs = self.db.list_chat_messages(eid)
+            self.assertTrue(any(m["role"] == "user" and m["content"] == "/重算" for m in chat_msgs))
+            self.assertTrue(any(m["role"] == "assistant" and "CH05" in m["content"] for m in chat_msgs))
+
+            st, w_idle = req("GET", f"/api/projects/{eid}/ai/waves/status")
+            self.assertEqual(st, 200)
+            self.assertEqual(w_idle["job"]["chapters"][0]["model"], self.ai.is_configured()["fast_model"])
         finally:
             server.shutdown()
             server.server_close()

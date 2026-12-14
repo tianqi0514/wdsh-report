@@ -30,7 +30,7 @@ window.__ModuleLoader__.load({
         },
         React.createElement('iframe', {
           title: descriptor.title,
-          'data-workbench-version': '0.8.0',
+          'data-workbench-version': '0.8.1',
           src: '/apps/1212zz-writing/',
           style: {
             flex: 1,
@@ -48,6 +48,43 @@ window.__ModuleLoader__.load({
       await ctx
         .get('workdshWorkbenchClientRegistration')
         .registerManaged(ctx, descriptor, Writing1212zzWorkbench);
+
+      // Bridge iframe navigation request -> WorkDSH host experts view (replying ack with handled=true|false)
+      const onMessage = (ev) => {
+        if (!ev || ev.origin !== window.location.origin) return;
+        const data = ev.data;
+        if (!data || data.type !== '1212zz:navigate-experts') return;
+        let handled = false;
+        try {
+          const hostBtn = document.querySelector(
+            '[data-testid="nav-experts"], [data-testid="workdsh-nav-experts"], [data-workdsh-view="experts"]'
+          );
+          if (hostBtn && typeof hostBtn.click === 'function') {
+            hostBtn.click();
+            handled = true;
+          } else if (ctx && ctx.layout && typeof ctx.layout.selectPanel === 'function') {
+            const panelMap = ctx.layout.panels || ctx.layout._panels;
+            const knownIds = panelMap && typeof panelMap === 'object' ? Object.keys(panelMap) : [];
+            const targetPanel = knownIds.find((k) => /expert/i.test(String(k)));
+            if (targetPanel) {
+              ctx.layout.selectPanel(targetPanel);
+              handled = true;
+            }
+          }
+        } catch (_) {
+          handled = false;
+        }
+        try {
+          if (ev.source && typeof ev.source.postMessage === 'function') {
+            ev.source.postMessage({ type: '1212zz:navigate-experts-ack', handled }, ev.origin);
+          }
+        } catch (_) {}
+      };
+      window.addEventListener('message', onMessage);
+      if (typeof ctx.effect === 'function') {
+        ctx.effect(() => () => window.removeEventListener('message', onMessage), '1212zz-writing.experts-bridge');
+      }
+
       if (new URLSearchParams(location.search).get('1212zz-writing') === '1') {
         ctx.layout.selectPanel('workdsh-workbench:' + descriptor.id);
       }

@@ -146,14 +146,22 @@ def compute_edu_school_derived(
     if primary_classes is not None or middle_classes is not None:
         p_per = _num(slots_map, "primary_per_class") or 40.0
         m_per = _num(slots_map, "middle_per_class") or 45.0
-        if primary_classes is not None and middle_classes is not None:
-            total_students: Optional[float] = float(round(primary_classes * p_per + middle_classes * m_per))
+        pm_sum = (primary_classes or 0.0) + (middle_classes or 0.0)
+        # If user explicitly modified class_count and it diverges from primary_classes + middle_classes,
+        # scale primary/middle proportionally so class_count edits ALWAYS propagate cleanly!
+        if class_count is not None and pm_sum > 0 and abs(class_count - pm_sum) > 1e-6:
+            scale = class_count / pm_sum
+            eff_p = round((primary_classes or 0.0) * scale) if primary_classes is not None else 0
+            eff_m = max(0, int(round(class_count)) - eff_p) if middle_classes is not None else 0
+            total_students: Optional[float] = float(round(eff_p * p_per + eff_m * m_per))
+        elif primary_classes is not None and middle_classes is not None:
+            total_students = float(round(primary_classes * p_per + middle_classes * m_per))
         elif primary_classes is not None:
             total_students = float(round(primary_classes * p_per))
         else:
             total_students = float(round((middle_classes or 0.0) * m_per))
         if class_count is None:
-            class_count = (primary_classes or 0.0) + (middle_classes or 0.0)
+            class_count = pm_sum
     elif class_count is not None and students_per_class is not None:
         total_students = float(round(class_count * students_per_class))
     else:
@@ -2260,7 +2268,27 @@ def recalc_project(
     if unlocked_html_batch:
         db.bulk_update_block_html(project_id, unlocked_html_batch)
 
-    # Cross-discipline interface contract triggers
+    # Auto-clear stale blank_meta on blocks whose named missing_slot(s) are now confirmed/derived!
+    for blk in all_blocks:
+        bm = blk.get("blank_meta")
+        if not isinstance(bm, dict):
+            continue
+        bm_keys: List[str] = []
+        for k in ("missing_slot", "missing_slot_key", "slot_key"):
+            v = bm.get(k)
+            if isinstance(v, str) and v.strip():
+                bm_keys.append(SLOT_ALIASES.get(v.strip(), v.strip()))
+        if isinstance(bm.get("missing_slots"), list):
+            for v in bm["missing_slots"]:
+                if isinstance(v, str) and v.strip():
+                    bm_keys.append(SLOT_ALIASES.get(v.strip(), v.strip()))
+        if bm_keys and all(
+            (after_slots.get(mk) is not None and after_slots[mk].get("value") is not None and after_slots[mk].get("status") != "missing")
+            for mk in bm_keys
+        ):
+            db.upsert_block(project_id, {"id": blk["id"], "blank_meta": None, "_touch": False})
+
+    # Cross-discipline interface contract triggers (pack-aware: edu-school, hospital, industrial-park)
     triggered_interfaces: List[Dict[str, Any]] = []
     existing_ifcs = db.list_interfaces(project_id)
     if "hvac_load_kw" in changed_map:
@@ -2301,6 +2329,48 @@ def recalc_project(
                     "old_val": f"{ov} m²",
                     "new_val": f"{nv} m²",
                     "impact_note": f"地上建筑面积调整导致 9% 配建人防面积由 {ov} m² 变更为 {nv} m²，请结构与人防专业复核地下室柱网及人防车位指标。",
+                    "status": "pending",
+                    "signed_by": "",
+                    "signed_at": "",
+                },
+            )
+            triggered_interfaces.append(ifc)
+    if pack_id == "hospital" and "medical_equip_cost" in changed_map and explicit_changed:
+        ov, nv = changed_map["medical_equip_cost"]
+        if nv is not None and str(ov) != str(nv):
+            ifc = db.upsert_interface(
+                project_id,
+                {
+                    "id": "ifc_hosp_equip_1",
+                    "from_discipline": "医疗工艺专业",
+                    "from_chapter": "ch05",
+                    "to_discipline": "电气/辐射防护/造价专业",
+                    "to_chapter": "ch07",
+                    "param_key": "medical_equip_cost",
+                    "old_val": f"{ov} 万元" if ov is not None else "待补",
+                    "new_val": f"{nv} 万元",
+                    "impact_note": f"大型医疗设备购置费由 {ov} 万元调整为 {nv} 万元，请复核影像中心双回路配电容量、辐射屏蔽及乙类配置许可前置条件。",
+                    "status": "pending",
+                    "signed_by": "",
+                    "signed_at": "",
+                },
+            )
+            triggered_interfaces.append(ifc)
+    if pack_id == "industrial-park" and "special_bond_amount" in changed_map and explicit_changed:
+        ov, nv = changed_map["special_bond_amount"]
+        if nv is not None and str(ov) != str(nv):
+            ifc = db.upsert_interface(
+                project_id,
+                {
+                    "id": "ifc_park_bond_1",
+                    "from_discipline": "投融资与财务专业",
+                    "from_chapter": "ch07",
+                    "to_discipline": "风险管控与运营专业",
+                    "to_chapter": "ch09",
+                    "param_key": "special_bond_amount",
+                    "old_val": f"{ov} 万元" if ov is not None else "待补",
+                    "new_val": f"{nv} 万元",
+                    "impact_note": f"拟申请地方政府专项债额度由 {ov} 万元变更为 {nv} 万元，请复核财预〔2020〕94号本息覆盖倍数（DSCR ≥ 1.20倍）及资本金比例。",
                     "status": "pending",
                     "signed_by": "",
                     "signed_at": "",

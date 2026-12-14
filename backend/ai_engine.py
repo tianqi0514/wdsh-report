@@ -584,6 +584,138 @@ def _safe_import_sibling(module_name: str) -> Any:
             return None
 
 
+def _format_precedence_note(note: Any) -> str:
+    """Render a StandardsGraphEngine precedence_note dict or string cleanly without raw Python dict repr."""
+    if isinstance(note, dict):
+        text = str(
+            note.get("text")
+            or note.get("alert_badge")
+            or note.get("rule")
+            or note.get("reason")
+            or note.get("summary")
+            or ""
+        ).strip()
+        if text:
+            return text
+        loc = str(note.get("local_code") or note.get("new_code") or "").strip()
+        nat = str(note.get("national_code") or note.get("old_code") or "").strip()
+        if loc and nat:
+            return f"{loc} 优先于 {nat}"
+        return loc or nat
+    return str(note or "").strip()
+
+
+def _normalize_action_item(
+    act: Any,
+    default_cmd: str = "",
+    default_label: str = "",
+) -> Optional[Dict[str, Any]]:
+    """Ensure every Copilot action item carries valid non-empty `label`, `cmd`, and `type`."""
+    if not act:
+        return None
+    if isinstance(act, str):
+        s = act.strip()
+        if not s:
+            return None
+        return {
+            "type": "command" if s.startswith("/") else "action",
+            "label": default_label or s,
+            "cmd": s if s.startswith("/") else (default_cmd or s),
+        }
+    if not isinstance(act, dict):
+        return None
+    out = dict(act)
+    atype = str(out.get("type") or out.get("action") or "command").strip()
+    cmd = str(out.get("cmd") or default_cmd or "").strip()
+    label = str(out.get("label") or default_label or "").strip()
+    if not label:
+        type_labels = {
+            "open_tab": "打开相关面板",
+            "focus_slot": "查看参数溯源",
+            "insert_html": "插入参数芯片",
+            "open_diff_modal": "打开差异裁决台",
+            "refresh_all": "刷新全篇指标",
+            "focus_blank": "定位待补留白卡",
+            "refresh_block": "刷新目标段落",
+            "refresh_chapter": "刷新当前章节",
+            "open_export": "查看补充提资单",
+        }
+        label = type_labels.get(atype, "") or (f"执行 {cmd}" if cmd else "")
+    if not label:
+        return None
+    out["type"] = atype
+    out["label"] = label
+    if cmd:
+        out["cmd"] = cmd
+    return out
+
+
+def _select_balanced_blocks(
+    blocks: List[Dict[str, Any]],
+    total_budget: int = 22000,
+    max_per_block: int = 1100,
+    keyword_hints: Optional[List[str]] = None,
+) -> Tuple[List[str], List[str]]:
+    """Allocate a balanced per-chapter char budget across ALL chapters (ch01..ch10) so later chapters are never dropped."""
+    if not blocks:
+        return [], []
+    by_ch: Dict[str, List[Dict[str, Any]]] = {}
+    for b in blocks:
+        cid = str(b.get("chapter_id") or "ch01").strip() or "ch01"
+        by_ch.setdefault(cid, []).append(b)
+
+    ordered_cids = sorted(by_ch.keys())
+    per_ch_budget = max(1400, total_budget // max(1, len(ordered_cids)))
+    hints = [h.strip() for h in (keyword_hints or []) if h and len(h.strip()) >= 2]
+
+    sections: List[str] = []
+    chapters_reviewed: List[str] = []
+    used_total = 0
+
+    for cid in ordered_cids:
+        ch_blocks = by_ch[cid]
+
+        def _priority(blk: Dict[str, Any]) -> Tuple[int, int]:
+            html_s = str(blk.get("html_content") or "")
+            plain = _strip_html(html_s) + " " + str(blk.get("title") or "")
+            score = 0
+            if hints:
+                score += sum(3 for h in hints if h in plain)
+            if "<table" in html_s.lower():
+                score += 4
+            if "slot-chip" in html_s:
+                score += 3
+            if blk.get("stage") == "pending":
+                score += 2
+            if re.search(r"\d+(?:\.\d+)?\s*(?:万元|亿元|m²|㎡|%|倍|床|班|亩)", plain):
+                score += 2
+            return (-score, int(blk.get("seq") or 0))
+
+        ranked = sorted(ch_blocks, key=_priority)
+        ch_used = 0
+        ch_added = False
+        for b in ranked:
+            remaining_ch = per_ch_budget - ch_used
+            remaining_total = total_budget - used_total
+            if remaining_ch < 160 or remaining_total < 160:
+                break
+            cap = min(max_per_block, remaining_ch - 90, remaining_total - 90)
+            if cap < 80:
+                break
+            txt = _trim_on_sentence(_strip_html(b.get("html_content") or ""), cap)
+            entry = (
+                f"[chapter={cid} | block_id={b.get('id')} | title={b.get('title')} | "
+                f"stage={b.get('stage')} | locked={b.get('locked')}]\n{txt}"
+            )
+            sections.append(entry)
+            ch_used += len(entry)
+            used_total += len(entry)
+            ch_added = True
+        if ch_added:
+            chapters_reviewed.append(cid)
+    return sections, chapters_reviewed
+
+
 class AIEngine:
     """Hybrid Direct DeepSeek + Tavily AI Orchestration Engine."""
 
@@ -600,6 +732,7 @@ class AIEngine:
         self._tavily_key = self._load_tavily_key()
         self._last_llm_status = "ready" if self._deepseek_key else "unconfigured"
         self._last_llm_error: Optional[str] = None
+        self._last_extract_warning: Optional[str] = None
         self._assets_cache: Dict[str, Any] = {}
         self._wave_lock = threading.Lock()
         self._active_wave_threads: Dict[str, threading.Thread] = {}
@@ -1491,6 +1624,7 @@ class AIEngine:
             total_chars += len(block)
 
         llm_hits: Dict[str, Dict[str, Any]] = {}
+        self._last_extract_warning = None
         if page_chunks and self._has_deepseek_key():
             catalog_lines = [
                 f"- {c['slot_key']}: {c['label']} (单位: {c['unit'] or '无'})"
@@ -1555,9 +1689,17 @@ class AIEngine:
                             "page": page_str,
                             "quote": quote,
                         }
-            except Exception:
-                # Graceful fallback to deterministic regex extraction
-                pass
+            except Exception as exc:
+                # Surface diagnostic warning while cleanly preserving deterministic regex hits
+                self._last_extract_warning = self._redact(f"DeepSeek 槽位抽取降级为规则抽取：{exc}")[:220]
+                self._safe_log_decision(
+                    project_id,
+                    "extract_slots_llm_warning",
+                    "file",
+                    str((file_rec or {}).get("id") or filename),
+                    {"warning": self._last_extract_warning},
+                    actor="ai",
+                )
 
         # Merge: prefer LLM hits when valid, fill remaining high-confidence hits from regex; hard-filter by allowed_slot_keys!
         merged: Dict[str, Dict[str, Any]] = dict(regex_hits)
@@ -1710,6 +1852,7 @@ class AIEngine:
             "extracted_chars": int(scan_meta["extracted_chars"]),
             "warning": scan_meta["warning"],
             "ocr_warning": str(scan_meta["warning"] or ""),
+            "llm_warning": self._last_extract_warning,
         }
 
     # ------------------------------------------------------------------
@@ -2023,13 +2166,13 @@ class AIEngine:
 
         suggested_actions: List[Dict[str, Any]] = []
         if open_lints:
-            suggested_actions.append({"label": f"查看 {len(open_lints)} 项硬伤审校", "cmd": "/审校"})
+            suggested_actions.append({"type": "command", "label": f"查看 {len(open_lints)} 项硬伤审校", "cmd": "/审校"})
         if missing:
-            suggested_actions.append({"label": f"导出 {len(missing)} 项缺口提资单", "cmd": "/提资单"})
+            suggested_actions.append({"type": "command", "label": f"导出 {len(missing)} 项缺口提资单", "cmd": "/提资单"})
         if pending_ifaces:
-            suggested_actions.append({"label": f"复核 {len(pending_ifaces)} 项专业接口单", "cmd": "/接口单"})
+            suggested_actions.append({"type": "command", "label": f"复核 {len(pending_ifaces)} 项专业接口单", "cmd": "/接口单"})
         if not suggested_actions:
-            suggested_actions.append({"label": "触发全篇确定性重算", "cmd": "/重算"})
+            suggested_actions.append({"type": "command", "label": "触发全篇确定性重算", "cmd": "/重算"})
 
         return {
             "proj": proj,
@@ -2104,9 +2247,11 @@ class AIEngine:
             slash_res = self.run_slash_command(
                 project_id, cmd, arg, chapter_id=chapter_id, block_id=selected_block_id
             )
-            actions = [slash_res["action"]] if slash_res.get("action") else []
+            norm_act = _normalize_action_item(slash_res.get("action"), default_cmd=cmd)
+            actions = [norm_act] if norm_act else []
             return {
-                "reply": slash_res.get("message") or f"已执行命令 {cmd}",
+                "ok": bool(slash_res.get("ok", True)),
+                "reply": slash_res.get("message") or slash_res.get("reply") or f"已执行命令 {cmd}",
                 "model": slash_res.get("model", "deterministic"),
                 "actions": actions,
                 "slash_result": slash_res,
@@ -2197,9 +2342,10 @@ class AIEngine:
                 slash_res = self.run_slash_command(
                     project_id, cmd, arg, chapter_id=chapter_id, block_id=block_id
                 )
-                reply = str(slash_res.get("message") or f"已执行命令 {cmd}")
+                reply = str(slash_res.get("message") or slash_res.get("reply") or f"已执行命令 {cmd}")
                 used_m = str(slash_res.get("model") or "deterministic")
-                actions = [slash_res["action"]] if slash_res.get("action") else []
+                norm_act = _normalize_action_item(slash_res.get("action"), default_cmd=cmd)
+                actions = [norm_act] if norm_act else []
                 yield {"type": "delta", "text": reply}
                 yield {
                     "type": "done",
@@ -2435,6 +2581,8 @@ class AIEngine:
             res = fn(project_id, arg=arg, chapter_id=chapter_id, block_id=block_id)
             res.setdefault("cmd", raw_cmd)
             res.setdefault("ok", True)
+            if res.get("action"):
+                res["action"] = _normalize_action_item(res["action"], default_cmd=raw_cmd)
             return res
         except Exception as exc:
             return {
@@ -2501,7 +2649,9 @@ class AIEngine:
                 for cl in graph_clauses[:4]:
                     lines.append(self._format_graph_clause_line(cl, max_text=180))
                 if precedence_notes:
-                    lines.append("⚡ **优先适用提示**：" + "；".join(str(p) for p in precedence_notes[:3]))
+                    clean_pns = [s for s in (_format_precedence_note(p) for p in precedence_notes[:3]) if s]
+                    if clean_pns:
+                        lines.append("⚡ **优先适用提示**：" + "；".join(clean_pns))
             if top:
                 lines.append(f"\n检索「{query or '全部'}」命中依据库 {len(refs)} 条（展示前 {len(top)} 条）：")
                 for r in top:
@@ -2511,11 +2661,17 @@ class AIEngine:
         return {
             "ok": True,
             "message": msg,
-            "action": {"type": "open_tab", "tab": "refs", "query": query},
+            "action": {
+                "type": "open_tab",
+                "tab": "refs",
+                "query": query,
+                "label": f"在规范库查看「{query or '全部'}」",
+                "cmd": f"/查依据 {query}".strip(),
+            },
             "data": {
                 "query": query,
                 "graph_clauses": graph_clauses,
-                "precedence_notes": precedence_notes,
+                "precedence_notes": [_format_precedence_note(p) for p in precedence_notes if _format_precedence_note(p)],
                 "refs": top,
                 "total": len(refs or []) + len(graph_clauses),
             },
@@ -2543,7 +2699,11 @@ class AIEngine:
             for b in self.db.get_all_blocks(project_id) or []:
                 texts_to_scan.append((b.get("id") or b.get("chapter_id") or "", _strip_html(b.get("html_content") or "")))
 
-        code_pattern = re.compile(r"(?:GBJ|GB/T|GB|JGJ/T|JGJ|DB11/T|DB11|CJJ)\s*[0-9A-Za-z\.]+(?:[-—]\d{4})?")
+        code_pattern = re.compile(
+            r"(?:GBJ|GB/T|GB|JGJ/T|JGJ|DB11/T|DB11/|DB11|CJJ/T|CJJ|CECA/GC|建标)\s*[0-9A-Za-z\.]+(?:[-—]\d{4})?"
+            r"|(?:发改投资规|京发改|京教建|京人防发|自然资发|财预|国卫规划发|卫规财发)〔\d{4}〕\d+号"
+            r"|国务院令第?\d+号"
+        )
         found_codes: Dict[str, List[str]] = {}
         for loc, txt in texts_to_scan:
             for m in code_pattern.finditer(txt):
@@ -2555,10 +2715,10 @@ class AIEngine:
         superseded_hits = []
         current_hits = []
         for code, locs in found_codes.items():
-            compact = code.replace(" ", "")
+            compact = re.sub(r"[\s—–−]+", "", code).lower()
             matched_sup = None
             for old_k, repl in sup_map.items():
-                if old_k.replace(" ", "").lower() == compact.lower():
+                if re.sub(r"[\s—–−]+", "", old_k).lower() == compact:
                     matched_sup = (old_k, repl[0], repl[1])
                     break
             if matched_sup:
@@ -2584,7 +2744,7 @@ class AIEngine:
         return {
             "ok": True,
             "message": msg,
-            "action": {"type": "open_tab", "tab": "audit"},
+            "action": {"type": "open_tab", "tab": "audit", "label": "打开审校台复核现行标准", "cmd": "/审校"},
             "data": {"checked": current_hits, "superseded": superseded_hits},
         }
 
@@ -2615,12 +2775,16 @@ class AIEngine:
                 lines.append(f"- **{s.get('label')}** (`{s.get('slot_key')}`) = `{val_str}` ← {src}{page}{quote}")
             msg = "\n".join(lines)
 
+        first_sk = matched[0]["slot_key"] if matched else None
+        first_lbl = (matched[0].get("label") or first_sk) if matched else ""
         return {
             "ok": True,
             "message": msg,
             "action": {
                 "type": "focus_slot",
-                "slot_key": matched[0]["slot_key"] if matched else None,
+                "slot_key": first_sk,
+                "label": f"查看「{first_lbl}」参数溯源" if first_sk else "查看参数溯源",
+                "cmd": f"/查出处 {first_sk}" if first_sk else "/查出处",
             },
             "data": {"slots": matched[:12]},
         }
@@ -2653,14 +2817,25 @@ class AIEngine:
 
         sk = target["slot_key"]
         val = target.get("value")
-        unit = target.get("unit") or ""
+        unit = _clean_unit(target.get("unit"))
         display = f"{val}{unit}" if val is not None else "待补参数"
         chip_html = f'<span class="slot-chip" data-slot-key="{html_lib.escape(sk)}">{html_lib.escape(display)}</span>'
+        resolved_bid = block_id
+        if not resolved_bid:
+            t_blk = self._resolve_target_block(project_id, chapter_id, block_id)
+            resolved_bid = t_blk.get("id") if isinstance(t_blk, dict) else None
         return {
             "ok": True,
-            "message": f"已生成参数芯片 **{target.get('label')}** (`{sk}` = `{display}`)，可一键插入正文并自动联动重算。",
-            "action": {"type": "insert_html", "block_id": block_id, "html": chip_html},
-            "data": {"slot": target, "html": chip_html},
+            "message": f"已生成参数芯片 **{target.get('label')}** (`{sk}` = `{display}`)，已同步插入正文并关联单一真相源。",
+            "action": {
+                "type": "insert_html",
+                "label": f"插入参数芯片 {target.get('label') or sk}",
+                "cmd": f"/插参数 {sk}",
+                "block_id": resolved_bid,
+                "html": chip_html,
+                "slot_key": sk,
+            },
+            "data": {"slot": target, "slot_key": sk, "block_id": resolved_bid, "html": chip_html},
         }
 
     def _cmd_compare_diffs(self, project_id: str, arg: str, chapter_id: Optional[str], block_id: Optional[str]) -> Dict[str, Any]:
@@ -2702,7 +2877,12 @@ class AIEngine:
         return {
             "ok": True,
             "message": msg,
-            "action": {"type": "open_diff_modal", "file_id": target_file_id},
+            "action": {
+                "type": "open_diff_modal",
+                "file_id": target_file_id,
+                "label": f"裁决 {len(pending)} 项提资差异" if pending else "查看提资文件清单",
+                "cmd": "/比差异",
+            },
             "data": {
                 "diffs": pending[:30],
                 "pending_count": len(pending),
@@ -2734,7 +2914,7 @@ class AIEngine:
         return {
             "ok": True,
             "message": msg,
-            "action": {"type": "refresh_all"},
+            "action": {"type": "refresh_all", "label": "重新测算全篇指标", "cmd": "/重算"},
             "data": recalc_res,
         }
 
@@ -2766,6 +2946,8 @@ class AIEngine:
                     "type": "focus_blank",
                     "chapter_id": first.get("chapter_id") or cid,
                     "block_id": first.get("id"),
+                    "label": f"定位留白卡（{first.get('chapter_id') or cid}）",
+                    "cmd": "/留白",
                 },
                 "data": {"blanks": pending_blanks[:20], "count": len(pending_blanks), "target_block": first},
             }
@@ -2822,45 +3004,72 @@ class AIEngine:
         return {
             "ok": True,
             "message": f"🟠 已在章节 `{cid}` 新增诚实留白卡（不破坏原有正文、绝不写入 XXXX），已自动纳入《补充提资与确认单》。",
-            "action": {"type": "refresh_chapter", "chapter_id": cid, "block_id": created_blk.get("id")},
+            "action": {
+                "type": "refresh_chapter",
+                "chapter_id": cid,
+                "block_id": created_blk.get("id"),
+                "label": f"查看 {cid} 新增留白卡",
+                "cmd": "/留白",
+            },
             "data": {"block": created_blk},
         }
 
     def _cmd_condense_block(self, project_id: str, arg: str, chapter_id: Optional[str], block_id: Optional[str]) -> Dict[str, Any]:
         blk = self._resolve_target_block(project_id, chapter_id, block_id)
         if not blk:
-            return {"ok": False, "message": "未找到可精简的正文块。", "action": None, "data": {}}
+            return {"ok": False, "message": "未找到可精简的正文块。", "reply": "未找到可精简的正文块。", "action": None, "data": {}}
 
         orig_html = str(blk.get("html_content") or "")
         orig_plain = _strip_html(orig_html)
-        used_model = "deterministic"
+        if not orig_plain:
+            return {"ok": False, "message": "当前正文块内容为空，无需精简。", "reply": "当前正文块内容为空，无需精简。", "action": None, "data": {}}
 
-        if self._has_deepseek_key() and orig_plain:
-            try:
-                prompt = (
-                    "请将以下政府投资可研正文段精简为高密度核心要点（控制在原文 40%-55% 长度），"
-                    "必须完整保留所有 `<span class=\"slot-chip\" ...>...</span>` 参数芯片和 "
-                    "`<span class=\"cite-pill\" ...>...</span>` 引文胶囊 HTML 标签，严禁修改任何数字或新增未提供的事实。\n"
-                    f"补充要求：{arg or '保留结论、关键指标与规范依据'}\n\n"
-                    f"原文 HTML：\n{orig_html}\n\n"
-                    "请只输出精简后的纯 HTML 片段（使用 `<p>` / `<ul>`），不要 Markdown 代码块。"
-                )
-                pack_id_c = self._get_pack_id(project_id)
-                pack_c = self._safe_load_pack(project_id)
-                resp, used_model = self._call_deepseek(
-                    [
-                        {"role": "system", "content": self._get_pack_system_prompt("writer", pack_id_c, pack_c)},
-                        {"role": "user", "content": prompt},
-                    ],
-                    model=self.fast_model,
-                    temperature=0.2,
-                    max_tokens=1500,
-                )
-                condensed_html = re.sub(r"^```(?:html)?\s*|\s*```$", "", resp.strip(), flags=re.IGNORECASE)
-            except Exception:
-                condensed_html = f"<p><strong>要点精简：</strong>{html_lib.escape(orig_plain[:140])}……</p>"
-        else:
-            condensed_html = f"<p><strong>要点精简：</strong>{html_lib.escape(orig_plain[:140])}{'……' if len(orig_plain) > 140 else ''}</p>"
+        if not self._has_deepseek_key():
+            err_msg = "未配置 DeepSeek API Key，无法执行 AI 精简"
+            return {
+                "ok": False,
+                "model": "unconfigured",
+                "llm_error": err_msg,
+                "message": f"AI 调用失败：{err_msg}",
+                "reply": f"AI 调用失败：{err_msg}",
+                "action": None,
+                "data": {"block_id": blk["id"], "llm_error": err_msg},
+            }
+
+        try:
+            prompt = (
+                "请将以下政府投资可研正文段精简为高密度核心要点（控制在原文 40%-55% 长度），"
+                "必须完整保留所有 `<span class=\"slot-chip\" ...>...</span>` 参数芯片和 "
+                "`<span class=\"cite-pill\" ...>...</span>` 引文胶囊 HTML 标签，严禁修改任何数字或新增未提供的事实。\n"
+                f"补充要求：{arg or '保留结论、关键指标与规范依据'}\n\n"
+                f"原文 HTML：\n{orig_html}\n\n"
+                "请只输出精简后的纯 HTML 片段（使用 `<p>` / `<ul>`），不要 Markdown 代码块。"
+            )
+            pack_id_c = self._get_pack_id(project_id)
+            pack_c = self._safe_load_pack(project_id)
+            resp, used_model = self._call_deepseek(
+                [
+                    {"role": "system", "content": self._get_pack_system_prompt("writer", pack_id_c, pack_c)},
+                    {"role": "user", "content": prompt},
+                ],
+                model=self.fast_model,
+                temperature=0.2,
+                max_tokens=1500,
+            )
+            condensed_html = re.sub(r"^```(?:html)?\s*|\s*```$", "", resp.strip(), flags=re.IGNORECASE)
+            if not _strip_html(condensed_html):
+                raise RuntimeError("模型返回空白精简内容")
+        except Exception as exc:
+            err_msg = self._redact(str(exc))[:220]
+            return {
+                "ok": False,
+                "model": "error",
+                "llm_error": err_msg,
+                "message": f"AI 调用失败：{err_msg}",
+                "reply": f"AI 调用失败：{err_msg}",
+                "action": None,
+                "data": {"block_id": blk["id"], "llm_error": err_msg},
+            }
 
         suggestion = {
             "id": f"sug-{uuid.uuid4().hex[:8]}",
@@ -2894,7 +3103,14 @@ class AIEngine:
             "ok": True,
             "model": used_model,
             "message": msg,
-            "action": {"type": "refresh_block", "block_id": blk["id"]},
+            "reply": msg,
+            "action": {
+                "type": "refresh_block",
+                "block_id": blk["id"],
+                "chapter_id": blk.get("chapter_id"),
+                "label": "刷新已精简段落",
+                "cmd": "/展开",
+            },
             "data": {
                 "block_id": blk["id"],
                 "summary_html": condensed_html,
@@ -2906,50 +3122,69 @@ class AIEngine:
     def _cmd_expand_block(self, project_id: str, arg: str, chapter_id: Optional[str], block_id: Optional[str]) -> Dict[str, Any]:
         blk = self._resolve_target_block(project_id, chapter_id, block_id)
         if not blk:
-            return {"ok": False, "message": "未找到可展开的正文块。", "action": None, "data": {}}
+            return {"ok": False, "message": "未找到可展开的正文块。", "reply": "未找到可展开的正文块。", "action": None, "data": {}}
 
         orig_html = str(blk.get("html_content") or "")
         orig_plain = _strip_html(orig_html)
         slots = self.db.list_slots(project_id) if hasattr(self.db, "list_slots") else []
         confirmed = [s for s in slots if s.get("value") is not None]
         refs = [r for r in (self.db.list_refs(project_id) if hasattr(self.db, "list_refs") else []) if r.get("adopted")]
-        used_model = "deterministic"
 
-        if self._has_deepseek_key():
-            try:
-                slot_lines = "\n".join(
-                    f"- {s['slot_key']} ({s.get('label')}): {s['value']}{s.get('unit') or ''}"
-                    for s in confirmed[:25]
-                )
-                ref_lines = "\n".join(
-                    f"- [{r['id']}] {r.get('code')} 《{r.get('title')}》"
-                    for r in refs[:12]
-                )
-                prompt = (
-                    "请基于以下已确认项目参数与已采纳规范，对目标正文块进行专业可研论证展开（增加技术方案比选、指标对标或合规论述）。\n"
-                    "硬性约束：只能引用下方已确认参数（用 `<span class=\"slot-chip\" data-slot-key=\"...\">...</span>` 封装）与现行规范（用 `<span class=\"cite-pill\" data-ref-id=\"...\">...</span>` 封装）；严禁编造缺失参数，严禁输出 XXXX。\n"
-                    f"展开方向：{arg or '补充技术合规论证与工程指标分析'}\n\n"
-                    f"【已确认参数】\n{slot_lines}\n\n"
-                    f"【已采纳规范】\n{ref_lines}\n\n"
-                    f"【原文 HTML】\n{orig_html}\n\n"
-                    "请只输出展开后的 HTML 片段（`<p>` 标签），不要 Markdown 代码块。"
-                )
-                pack_id_e = self._get_pack_id(project_id)
-                pack_e = self._safe_load_pack(project_id)
-                resp, used_model = self._call_deepseek(
-                    [
-                        {"role": "system", "content": self._get_pack_system_prompt("writer", pack_id_e, pack_e)},
-                        {"role": "user", "content": prompt},
-                    ],
-                    model=self.fast_model,
-                    temperature=0.2,
-                    max_tokens=2000,
-                )
-                expanded_html = re.sub(r"^```(?:html)?\s*|\s*```$", "", resp.strip(), flags=re.IGNORECASE)
-            except Exception:
-                expanded_html = orig_html + "<p>（经核对项目现行技术指标及已采纳强制性规范，该方案在建设规模与技术经济口径上具备可实施性。）</p>"
-        else:
-            expanded_html = orig_html + "<p>（经核对项目现行技术指标及已采纳强制性规范，该方案在建设规模与技术经济口径上具备可实施性。）</p>"
+        if not self._has_deepseek_key():
+            err_msg = "未配置 DeepSeek API Key，无法执行 AI 展开"
+            return {
+                "ok": False,
+                "model": "unconfigured",
+                "llm_error": err_msg,
+                "message": f"AI 调用失败：{err_msg}",
+                "reply": f"AI 调用失败：{err_msg}",
+                "action": None,
+                "data": {"block_id": blk["id"], "llm_error": err_msg},
+            }
+
+        try:
+            slot_lines = "\n".join(
+                f"- {s['slot_key']} ({s.get('label')}): {s['value']}{_clean_unit(s.get('unit'))}"
+                for s in confirmed[:25]
+            )
+            ref_lines = "\n".join(
+                f"- [{r['id']}] {r.get('code')} 《{r.get('title')}》"
+                for r in refs[:12]
+            )
+            prompt = (
+                "请基于以下已确认项目参数与已采纳规范，对目标正文块进行专业可研论证展开（增加技术方案比选、指标对标或合规论述）。\n"
+                "硬性约束：只能引用下方已确认参数（用 `<span class=\"slot-chip\" data-slot-key=\"...\">...</span>` 封装）与现行规范（用 `<span class=\"cite-pill\" data-ref-id=\"...\">...</span>` 封装）；严禁编造缺失参数，严禁输出 XXXX。\n"
+                f"展开方向：{arg or '补充技术合规论证与工程指标分析'}\n\n"
+                f"【已确认参数】\n{slot_lines}\n\n"
+                f"【已采纳规范】\n{ref_lines}\n\n"
+                f"【原文 HTML】\n{orig_html}\n\n"
+                "请只输出展开后的 HTML 片段（`<p>` 标签），不要 Markdown 代码块。"
+            )
+            pack_id_e = self._get_pack_id(project_id)
+            pack_e = self._safe_load_pack(project_id)
+            resp, used_model = self._call_deepseek(
+                [
+                    {"role": "system", "content": self._get_pack_system_prompt("writer", pack_id_e, pack_e)},
+                    {"role": "user", "content": prompt},
+                ],
+                model=self.fast_model,
+                temperature=0.2,
+                max_tokens=2000,
+            )
+            expanded_html = re.sub(r"^```(?:html)?\s*|\s*```$", "", resp.strip(), flags=re.IGNORECASE)
+            if not _strip_html(expanded_html):
+                raise RuntimeError("模型返回空白展开内容")
+        except Exception as exc:
+            err_msg = self._redact(str(exc))[:220]
+            return {
+                "ok": False,
+                "model": "error",
+                "llm_error": err_msg,
+                "message": f"AI 调用失败：{err_msg}",
+                "reply": f"AI 调用失败：{err_msg}",
+                "action": None,
+                "data": {"block_id": blk["id"], "llm_error": err_msg},
+            }
 
         suggestion = {
             "id": f"sug-{uuid.uuid4().hex[:8]}",
@@ -2976,7 +3211,14 @@ class AIEngine:
             "ok": True,
             "model": used_model,
             "message": msg,
-            "action": {"type": "refresh_block", "block_id": blk["id"]},
+            "reply": msg,
+            "action": {
+                "type": "refresh_block",
+                "block_id": blk["id"],
+                "chapter_id": blk.get("chapter_id"),
+                "label": "刷新已展开段落",
+                "cmd": "/精简",
+            },
             "data": {
                 "block_id": blk["id"],
                 "suggestion": suggestion,
@@ -2988,30 +3230,68 @@ class AIEngine:
         blk = self._resolve_target_block(project_id, chapter_id, block_id)
         if not blk:
             return {"ok": False, "message": "请先选中一个正文块再执行 `/锁定`。", "action": None, "data": {}}
-        want_unlock = arg.lower() in {"unlock", "0", "false", "解锁", "取消"}
-        new_locked = 0 if want_unlock else 1
+        arg_low = arg.strip().lower()
+        was_locked = bool(blk.get("locked"))
+        if arg_low in {"unlock", "0", "false", "解锁", "取消", "取消锁定"}:
+            new_locked = 0
+            reason = arg if arg_low not in {"unlock", "0", "false"} else "快捷命令 /锁定 解锁"
+        elif arg_low in {"lock", "1", "true", "锁定", "加锁"}:
+            new_locked = 1
+            reason = "快捷命令 /锁定 人工定稿"
+        elif arg.strip() and not was_locked:
+            new_locked = 1
+            reason = arg.strip()[:120]
+        else:
+            # True toggle when invoked as bare `/锁定`
+            new_locked = 0 if was_locked else 1
+            reason = "快捷命令 /锁定 切换解锁" if not new_locked else "快捷命令 /锁定 人工定稿"
+
+        now_ts = _now_iso()
         updated = self.db.upsert_block(
             project_id,
             {
                 **blk,
                 "locked": new_locked,
                 "owner": "human" if new_locked else (blk.get("owner") or "ai"),
+                "locked_at": now_ts if new_locked else "",
+                "locked_by": "human" if new_locked else "",
+                "lock_reason": reason if new_locked else "",
             },
         )
+        resolved_cid = str(blk.get("chapter_id") or chapter_id or "")
+        if hasattr(self.db, "log_block_lock"):
+            try:
+                self.db.log_block_lock(
+                    project_id,
+                    str(blk["id"]),
+                    resolved_cid,
+                    str(blk.get("title") or ""),
+                    "lock" if new_locked else "unlock",
+                    actor="human",
+                    reason=reason,
+                )
+            except Exception:
+                pass
         self._safe_log_decision(
             project_id,
             "block_lock",
             "block",
             str(blk["id"]),
-            {"locked": bool(new_locked), "title": blk.get("title")},
+            {"locked": bool(new_locked), "title": blk.get("title"), "reason": reason},
             actor="human",
         )
-        state_txt = "🔓 已解锁（允许 AI 联动更新）" if want_unlock else "🔒 已人工锁定（AI 写入与重算仅可生成红绿建议卡，严禁覆盖）"
+        state_txt = "🔓 已解锁（允许 AI 联动更新）" if not new_locked else "🔒 已人工锁定（AI 写入与重算仅可生成红绿建议卡，严禁覆盖）"
         return {
             "ok": True,
             "message": f"块「{blk.get('title')}」{state_txt}。",
-            "action": {"type": "refresh_block", "block_id": blk["id"]},
-            "data": {"block": updated, "locked": new_locked},
+            "action": {
+                "type": "refresh_block",
+                "block_id": blk["id"],
+                "chapter_id": resolved_cid,
+                "label": "解锁该段" if new_locked else "重新锁定该段",
+                "cmd": "/锁定",
+            },
+            "data": {"block": updated, "locked": new_locked, "lock_reason": reason},
         }
 
     def _cmd_run_lint(self, project_id: str, arg: str, chapter_id: Optional[str], block_id: Optional[str]) -> Dict[str, Any]:
@@ -3035,7 +3315,7 @@ class AIEngine:
         return {
             "ok": True,
             "message": msg,
-            "action": {"type": "open_tab", "tab": "audit"},
+            "action": {"type": "open_tab", "tab": "audit", "label": "打开审校台查看机检结果", "cmd": "/审校"},
             "data": lint_res,
         }
 
@@ -3080,7 +3360,7 @@ class AIEngine:
         return {
             "ok": True,
             "message": msg,
-            "action": {"type": "open_export", "kind": "data-request"},
+            "action": {"type": "open_export", "kind": "data-request", "label": "打开补充提资与确认单", "cmd": "/提资单"},
             "data": {"items": items, "count": len(items)},
         }
 
@@ -3102,8 +3382,296 @@ class AIEngine:
         return {
             "ok": True,
             "message": msg,
-            "action": {"type": "open_tab", "tab": "audit", "section": "interfaces"},
+            "action": {"type": "open_tab", "tab": "audit", "section": "interfaces", "label": "前往审校台签认接口单", "cmd": "/接口单"},
             "data": {"interfaces": interfaces, "pending_count": len(pending)},
+        }
+
+    # ------------------------------------------------------------------
+    # Method 4.5 (v0.8.1): Single-Block AI Rewrite (simplify / expand / fill_blank / custom)
+    # ------------------------------------------------------------------
+
+    def rewrite_block(
+        self,
+        project_id: str,
+        block_id: str,
+        action: str = "simplify",
+        instruction: str = "",
+    ) -> Dict[str, Any]:
+        """Single-block real DeepSeek rewrite grounded on project slots, adopted refs & JSONL clause graph.
+
+        - action='simplify': generates crisp 1-2 sentence executive summary into raw_summary_html & sets is_collapsed=1 (V7-safe).
+        - action in ('expand', 'fill_blank', 'custom'): generates updated HTML; attaches strictly as red/green
+          suggestion_json if block is locked=1, otherwise persists to html_content (clearing blank_meta on fill_blank).
+        - ZERO silent canned fallback on LLM errors: returns ok=False with explicit llm_error.
+        """
+        blk = self.db.get_block(project_id, block_id) if hasattr(self.db, "get_block") else None
+        if not blk:
+            return {
+                "ok": False,
+                "action": action,
+                "block_id": block_id,
+                "llm_error": f"未找到正文块 {block_id}",
+                "reply": f"未找到正文块 {block_id}",
+                "message": f"未找到正文块 {block_id}",
+                "block": None,
+                "suggestion": None,
+            }
+
+        act = str(action or "simplify").strip().lower()
+        if act == "condense":
+            act = "simplify"
+        if act not in {"simplify", "expand", "fill_blank", "custom"}:
+            act = "custom"
+
+        if not self._has_deepseek_key():
+            err_msg = "未配置 DeepSeek API Key，无法执行 AI 改写"
+            return {
+                "ok": False,
+                "action": act,
+                "block_id": block_id,
+                "model": "unconfigured",
+                "llm_error": err_msg,
+                "reply": f"AI 调用失败：{err_msg}",
+                "message": f"AI 调用失败：{err_msg}",
+                "block": blk,
+                "suggestion": None,
+            }
+
+        proj = self.db.get_project(project_id) if hasattr(self.db, "get_project") else {}
+        pack_id = self._get_pack_id(project_id, proj=proj)
+        pack = self._safe_load_pack(project_id)
+        cid = str(blk.get("chapter_id") or "ch01")
+        orig_html = str(blk.get("html_content") or "")
+        orig_plain = _strip_html(orig_html)
+
+        slots = self.db.list_slots(project_id) if hasattr(self.db, "list_slots") else []
+        confirmed = [s for s in slots if s.get("status") in {"confirmed", "derived"} and s.get("value") is not None]
+        confirmed_keys = {s["slot_key"] for s in confirmed if s.get("slot_key")}
+        missing = [s for s in slots if s.get("status") == "missing" or s.get("value") is None]
+        refs = [r for r in (self.db.list_refs(project_id) if hasattr(self.db, "list_refs") else []) if r.get("status") != "superseded"]
+        adopted_refs = [r for r in refs if r.get("adopted")] or refs[:15]
+        ref_lookup = self._build_ref_lookup(refs, pack=pack)
+        forbidden_replacements = self._get_forbidden_terms_map(pack, pack_id=pack_id)
+        forbidden_terms = list(forbidden_replacements.keys())
+        superseded_map = self._get_superseded_map(pack)
+
+        slot_lines = "\n".join(
+            f"- {s['slot_key']} ({s.get('label')}): {s['value']}{_clean_unit(s.get('unit'))}"
+            for s in confirmed[:35]
+        )
+        missing_lines = ", ".join(f"{s['slot_key']}({s.get('label')})" for s in missing[:20]) or "无"
+        ref_lines = "\n".join(
+            f"- ref_id={r['id']} | {r.get('code')} 《{r.get('title')}》"
+            for r in adopted_refs[:20]
+        )
+        graph_digest = self._build_chapter_clause_graph_digest(pack_id, cid, max_chars=1800, project_id=project_id)
+        graph_sec = f"\n\n【权威标准条文图谱依据】\n{graph_digest}" if graph_digest else ""
+        extra_instr = str(instruction or "").strip()
+
+        if act == "simplify":
+            user_prompt = (
+                "请将以下政府投资可研正文段提炼为 1–2 句高密度决策级精炼摘要（供总工与领导快速审阅，控制在 80–160 汉字内）。\n"
+                "硬性约束：完整保留关键参数芯片 `<span class=\"slot-chip\" data-slot-key=\"...\">值+单位</span>` 与核心规范标签 "
+                "`<span class=\"cite-pill\" data-ref-id=\"...\">...</span>`，严禁修改数字或虚构事实，以完整句号收尾。\n"
+                + (f"补充要求：{extra_instr}\n" if extra_instr else "")
+                + f"\n【目标块（{cid} | {blk.get('title', '')}）】\n{orig_html}\n\n"
+                "请只输出精炼摘要的纯 HTML（`<p>...</p>`），不要 Markdown 代码块。"
+            )
+            max_toks = 1024
+        elif act == "fill_blank":
+            bm = blk.get("blank_meta") or {}
+            bm_reason = str(bm.get("reason") or bm.get("prompt") or "").strip()
+            user_prompt = (
+                "请基于下方已确认项目参数、已采纳规范及条文图谱，针对性补全该留白段落的可研专业正文。\n"
+                "硬性约束：\n"
+                "1. 所有引用数值必须来自下方已确认参数并封装为 `<span class=\"slot-chip\" data-slot-key=\"...\">值+单位</span>`（无量纲不加无字）；\n"
+                "2. 所有规范引用必须封装为 `<span class=\"cite-pill\" data-ref-id=\"...\">标准号 §条款</span>`；\n"
+                "3. 严禁编造缺失参数，严禁输出 XXXX；如关键原件参数依然缺失，应如实说明已落实部分并清晰注明待补前置条件。\n"
+                + (f"原留白缺口说明：{bm_reason}\n" if bm_reason else "")
+                + (f"补充要求：{extra_instr}\n" if extra_instr else "")
+                + f"\n【目标留白块（{cid} | {blk.get('title', '')}）】\n{orig_html}\n\n"
+                f"【已确认参数】\n{slot_lines}\n\n"
+                f"【缺失参数】\n{missing_lines}\n\n"
+                f"【已采纳规范】\n{ref_lines}{graph_sec}\n\n"
+                "请只输出补全后的完整正文 HTML（`<p>`/`<ul>`/`<table>`），不要 Markdown 代码块。"
+            )
+            max_toks = 3072
+        elif act == "expand":
+            user_prompt = (
+                "请基于下方已确认项目参数、已采纳规范及条文图谱，对目标正文段进行深度专业可研论证展开（补充技术方案比选、定额指标对标与合规核验）。\n"
+                "硬性约束：保留并正确封装 `<span class=\"slot-chip\">` 与 `<span class=\"cite-pill\">`，严禁编造缺失参数，严禁输出 XXXX。\n"
+                + (f"展开要求：{extra_instr}\n" if extra_instr else "")
+                + f"\n【原文 HTML（{cid} | {blk.get('title', '')}）】\n{orig_html}\n\n"
+                f"【已确认参数】\n{slot_lines}\n\n"
+                f"【缺失参数】\n{missing_lines}\n\n"
+                f"【已采纳规范】\n{ref_lines}{graph_sec}\n\n"
+                "请只输出展开后的完整正文 HTML（`<p>`/`<ul>`/`<table>`），不要 Markdown 代码块。"
+            )
+            max_toks = 3072
+        else:
+            user_prompt = (
+                f"请严格按以下修订指令改写目标可研正文块：{extra_instr or '提升专业可研表述规范性与数据严谨度'}\n"
+                "硬性约束：保留并正确封装 `<span class=\"slot-chip\">` 与 `<span class=\"cite-pill\">`，严禁编造缺失参数，严禁输出 XXXX。\n"
+                f"\n【原文 HTML（{cid} | {blk.get('title', '')}）】\n{orig_html}\n\n"
+                f"【已确认参数】\n{slot_lines}\n\n"
+                f"【已采纳规范】\n{ref_lines}{graph_sec}\n\n"
+                "请只输出改写后的完整正文 HTML（`<p>`/`<ul>`/`<table>`），不要 Markdown 代码块。"
+            )
+            max_toks = 3072
+
+        try:
+            resp, used_model = self._call_deepseek(
+                [
+                    {"role": "system", "content": self._get_pack_system_prompt("writer", pack_id, pack)},
+                    {"role": "user", "content": user_prompt},
+                ],
+                model=self.fast_model,
+                temperature=0.2,
+                max_tokens=max_toks,
+            )
+            new_html = re.sub(r"^```(?:html)?\s*|\s*```$", "", (resp or "").strip(), flags=re.IGNORECASE)
+            if not _strip_html(new_html):
+                raise RuntimeError("模型返回空内容")
+        except Exception as exc:
+            err_msg = self._redact(str(exc))[:220]
+            return {
+                "ok": False,
+                "action": act,
+                "block_id": block_id,
+                "model": "error",
+                "llm_error": err_msg,
+                "reply": f"AI 调用失败：{err_msg}",
+                "message": f"AI 调用失败：{err_msg}",
+                "block": blk,
+                "suggestion": None,
+            }
+
+        new_html = self._sanitize_generated_html(
+            new_html,
+            forbidden_terms,
+            superseded_map,
+            pack_id=pack_id,
+            forbidden_replacements=forbidden_replacements,
+        )
+        new_html = re.sub(r'(<span[^>]*class="slot-chip"[^>]*>[^<]*?)\s+无(</span>)', r"\1\2", new_html)
+        if ref_lookup:
+            def _canon_rw_ref(m: re.Match) -> str:
+                mr, _ = self._resolve_clause_ref(m.group(1), ref_lookup)
+                return f'data-ref-id="{mr["id"]}"' if (mr and mr.get("id")) else m.group(0)
+            new_html = re.sub(r'data-ref-id="([^"]+)"', _canon_rw_ref, new_html)
+
+        # Action: simplify -> store crisp AI summary in raw_summary_html & collapse (V7-safe: never touches html_content!)
+        if act == "simplify":
+            updated_blk = self.db.upsert_block(
+                project_id,
+                {
+                    **blk,
+                    "raw_summary_html": new_html,
+                    "is_collapsed": 1,
+                },
+            )
+            self._safe_log_decision(
+                project_id,
+                "rewrite_block_simplify",
+                "block",
+                str(block_id),
+                {"chapter_id": cid, "model": used_model},
+                actor="ai",
+            )
+            msg = f"✨ 已由 {used_model} 生成精炼摘要并折叠展示（未改动原文）。"
+            return {
+                "ok": True,
+                "action": act,
+                "block_id": block_id,
+                "model": used_model,
+                "locked_protected": bool(blk.get("locked")),
+                "block": updated_blk,
+                "summary_html": new_html,
+                "suggestion": None,
+                "reply": msg,
+                "message": msg,
+            }
+
+        # Actions: expand / fill_blank / custom
+        is_locked = bool(blk.get("locked"))
+        if is_locked:
+            # STRICT V7 INVARIANT: NEVER overwrite locked html_content — attach non-destructive suggestion_json!
+            act_lbl = {"expand": "AI 展开", "fill_blank": "AI 补全", "custom": "AI 定向改写"}.get(act, "AI 改写")
+            suggestion = {
+                "id": f"sug-rw-{uuid.uuid4().hex[:8]}",
+                "reason": f"{act_lbl}建议{('：' + extra_instr[:60]) if extra_instr else ''}",
+                "old_excerpt": _trim_on_sentence(orig_plain, 180),
+                "new_excerpt": _trim_on_sentence(_strip_html(new_html), 220),
+                "proposed_html": new_html,
+                "changed_slots": list(blk.get("slot_keys") or []),
+                "verdict": act,
+                "model": used_model,
+                "created_at": _now_iso(),
+            }
+            self.db.set_block_suggestion(project_id, block_id, suggestion)
+            refreshed = self.db.get_block(project_id, block_id) or blk
+            msg = f"🔒 块「{blk.get('title')}」已人工锁定，已遵守 V7 保护锁生成红绿改写建议卡供您审定。"
+            return {
+                "ok": True,
+                "action": act,
+                "block_id": block_id,
+                "model": used_model,
+                "locked_protected": True,
+                "block": refreshed,
+                "suggestion": suggestion,
+                "reply": msg,
+                "message": msg,
+            }
+
+        extracted_slots = sorted(set(re.findall(r'data-slot-key="([^"]+)"', new_html)) | set(blk.get("slot_keys") or []))
+        extracted_refs = sorted(set(re.findall(r'data-ref-id="([^"]+)"', new_html)) | set(blk.get("ref_ids") or []))
+        new_stage = blk.get("stage") or "ready"
+        new_blank_meta = blk.get("blank_meta")
+        if act == "fill_blank":
+            bm = blk.get("blank_meta") or {}
+            req_slots = [
+                k for k in (
+                    [bm.get("missing_slot"), bm.get("missing_slot_key")]
+                    + list(bm.get("missing_slots") or [])
+                )
+                if k
+            ]
+            # Promote to ready and clear blank_meta when required slots are confirmed (or no explicit missing slot blocked it)
+            if not req_slots or all(k in confirmed_keys for k in req_slots):
+                new_stage = "ready"
+                new_blank_meta = None
+
+        updated_blk = self.db.upsert_block(
+            project_id,
+            {
+                **blk,
+                "stage": new_stage,
+                "html_content": new_html,
+                "is_collapsed": 0,
+                "slot_keys": extracted_slots,
+                "ref_ids": extracted_refs,
+                "blank_meta": new_blank_meta,
+            },
+        )
+        self._safe_log_decision(
+            project_id,
+            f"rewrite_block_{act}",
+            "block",
+            str(block_id),
+            {"chapter_id": cid, "model": used_model, "stage": new_stage},
+            actor="ai",
+        )
+        msg = f"✨ 已由 {used_model} 完成单段改写并保存到正文（{cid} · {blk.get('title')}）。"
+        return {
+            "ok": True,
+            "action": act,
+            "block_id": block_id,
+            "model": used_model,
+            "locked_protected": False,
+            "block": updated_blk,
+            "suggestion": None,
+            "reply": msg,
+            "message": msg,
         }
 
     # ------------------------------------------------------------------
@@ -4456,12 +5024,17 @@ class AIEngine:
     def run_blind_review(
         self, project_id: str, chapter_id: Optional[str] = None
     ) -> Dict[str, Any]:
-        """Independent deepseek-reasoner blind review passing ONLY slots + mandatory refs + rendered text (pack-aware)."""
+        """Independent deepseek-reasoner blind review passing ONLY slots + mandatory refs + rendered text (pack-aware, balanced 10-ch coverage)."""
         proj = self.db.get_project(project_id) if hasattr(self.db, "get_project") else {}
         pack_id = self._get_pack_id(project_id, proj=proj)
         pack = self._safe_load_pack(project_id)
         display_name = self._get_pack_display_name(pack_id, pack)
         audit_sys_prompt = self._get_pack_system_prompt("audit", pack_id, pack)
+
+        raw_cid = str(chapter_id or "").strip()
+        is_full_scope = (not raw_cid) or (raw_cid.lower() in {"all", "full", "*"})
+        eff_chapter_id: Optional[str] = None if is_full_scope else raw_cid
+        scope_label = "all" if is_full_scope else "chapter"
 
         slots = self.db.list_slots(project_id) if hasattr(self.db, "list_slots") else []
         confirmed = [s for s in slots if s.get("status") in {"confirmed", "derived"} and s.get("value") is not None]
@@ -4473,12 +5046,54 @@ class AIEngine:
         registered_refs.sort(key=lambda r: (0 if r.get("ref_type") == "uploaded" else 1, 0 if r.get("adopted") else 1, str(r.get("code") or "")))
         superseded_refs = [r for r in refs if r.get("status") == "superseded"]
 
-        if chapter_id and hasattr(self.db, "get_chapter_blocks"):
-            blocks = self.db.get_chapter_blocks(project_id, chapter_id) or []
-        elif hasattr(self.db, "get_all_blocks"):
-            blocks = self.db.get_all_blocks(project_id) or []
+        all_project_blocks = self.db.get_all_blocks(project_id) if hasattr(self.db, "get_all_blocks") else []
+        if eff_chapter_id and hasattr(self.db, "get_chapter_blocks"):
+            blocks = self.db.get_chapter_blocks(project_id, eff_chapter_id) or []
         else:
-            blocks = []
+            blocks = list(all_project_blocks)
+
+        block_by_id: Dict[str, Dict[str, Any]] = {
+            str(b.get("id")): b for b in (all_project_blocks or blocks) if b.get("id")
+        }
+        blocks_by_ch: Dict[str, List[Dict[str, Any]]] = {}
+        for b in (all_project_blocks or blocks):
+            bcid = str(b.get("chapter_id") or "").strip()
+            if re.match(r"^ch\d{2}$", bcid):
+                blocks_by_ch.setdefault(bcid, []).append(b)
+        valid_ch_ids = sorted(blocks_by_ch.keys())
+        default_cid = (
+            eff_chapter_id
+            if (eff_chapter_id and re.match(r"^ch\d{2}$", eff_chapter_id))
+            else (valid_ch_ids[0] if valid_ch_ids else "ch01")
+        )
+
+        def _resolve_finding_location(raw_ch: Any, raw_bid: Any, text_hint: str = "") -> Tuple[str, Optional[str]]:
+            bid_str = str(raw_bid or "").strip()
+            if bid_str and bid_str in block_by_id:
+                bobj = block_by_id[bid_str]
+                bc = str(bobj.get("chapter_id") or "").strip()
+                if re.match(r"^ch\d{2}$", bc):
+                    return bc, bid_str
+            ch_str = str(raw_ch or "").strip().lower()
+            m_ch = re.match(r"^ch0?(\d{1,2})$", ch_str)
+            if m_ch:
+                norm_c = f"ch{int(m_ch.group(1)):02d}"
+                if norm_c in blocks_by_ch:
+                    return norm_c, (bid_str if bid_str in block_by_id else blocks_by_ch[norm_c][0].get("id"))
+            m_cn = re.search(r"(?:ch0?(\d{1,2})|第\s*(\d{1,2})\s*章)", f"{raw_ch or ''} {text_hint}", flags=re.IGNORECASE)
+            if m_cn:
+                n = int(m_cn.group(1) or m_cn.group(2))
+                norm_c = f"ch{n:02d}"
+                if norm_c in blocks_by_ch:
+                    return norm_c, blocks_by_ch[norm_c][0].get("id")
+            fallback_b = blocks_by_ch.get(default_cid, [None])[0]
+            return default_cid, (fallback_b.get("id") if isinstance(fallback_b, dict) else None)
+
+        std_code_re = re.compile(
+            r"(GB/T\s*\d+[-—]\d{4}|GB\s*\d+[-—]\d{4}|GBJ\s*\d+[-—]\d{4}|JGJ/T?\s*\d+[-—]\d{4}|"
+            r"DB11/T?\s*\d+[-—]\d{4}|CJJ/T?\s*\d+[-—]\d{4}|建标\s*\d+[-—]\d{4}|CECA/GC\s*[0-9\-]+|"
+            r"(?:京人防发|京教建|京发改|发改投资规|自然资发|财预|国卫规划发|卫规财发)〔\d{4}〕\d+号|国务院令第?\d+号)"
+        )
 
         # STRICT BLIND INPUT: ZERO drafting conversation history, ZERO writer reasoning!
         slot_table = "\n".join(
@@ -4497,41 +5112,45 @@ class AIEngine:
             )
         ref_table = "\n".join(ref_lines)
 
-        block_sections: List[str] = []
-        used_chars = 0
-        for b in blocks:
-            txt = _trim_on_sentence(_strip_html(b.get("html_content") or ""), 1200)
-            entry = (
-                f"[chapter={b.get('chapter_id')} | block_id={b.get('id')} | title={b.get('title')} | "
-                f"stage={b.get('stage')} | locked={b.get('locked')}]\n{txt}"
+        if is_full_scope:
+            block_sections, chapters_reviewed = _select_balanced_blocks(
+                blocks, total_budget=22000, max_per_block=1100
             )
-            if used_chars + len(entry) > 18000:
-                break
-            block_sections.append(entry)
-            used_chars += len(entry)
+        else:
+            block_sections, chapters_reviewed = _select_balanced_blocks(
+                blocks, total_budget=18000, max_per_block=1600
+            )
 
         review_id = f"rev-{uuid.uuid4().hex[:8]}"
         used_model = self.strong_model
 
         if self._has_deepseek_key() and block_sections:
             tables_digest_br = self._get_standard_tables_digest(
-                project_id, chapter_id or "all", slots, registered_refs, pack_id=pack_id
+                project_id, eff_chapter_id or "all", slots, registered_refs, pack_id=pack_id
             )
             tables_sec = (
                 f"\n\n【3.5 确定性专业附表基准（0 误差，含投资/面积/FIRR/FNPV 测算）】\n{tables_digest_br}"
                 if tables_digest_br
                 else ""
             )
+            scope_hint = (
+                f"本次为【全篇多章独立盲审】，覆盖章节：{', '.join(chapters_reviewed)}，请跨章重点核查第3/5/7/8/9/10章的技术经济口径闭合与强条落地；每条意见必须填写精确的 chapter_id（如 ch05/ch07，严禁留空或填 all）与 block_id。"
+                if is_full_scope
+                else f"本次为【单章独立盲审】，目标章节：{eff_chapter_id}。"
+            )
             user_prompt = (
-                f"请执行独立盲审（项目行业：{display_name} [{pack_id}]；你未参与撰稿，仅依据下方单一真相源、现行强制规范与成稿正文进行客观核查）。\n\n"
+                f"请执行独立盲审（项目行业：{display_name} [{pack_id}]；你未参与撰稿，仅依据下方单一真相源、现行强制规范与成稿正文进行客观核查）。\n"
+                f"{scope_hint}\n\n"
                 f"【1. 已确认/派生槽位（唯一事实依据）】\n{slot_table}\n\n"
                 f"【2. 缺失槽位（凡涉及下列槽位均不得断言达标/符合）】\n{missing_table}\n\n"
                 f"【3. 现行规范与政策清单】\n{ref_table}{tables_sec}\n\n"
                 f"【4. 待审成稿正文】\n" + "\n\n".join(block_sections) + "\n\n"
-                "请严格返回 JSON 对象（保持推理简洁，items 最多返回 6 条最高优先级意见，每条 detail <= 120 字）：\n"
-                '{"summary": "总体盲审结论（1-3句）", "items": [{"chapter_id": "chXX", "block_id": "对应block_id", '
-                '"severity": "high|medium|low|info", "clause_code": "相关标准号或规则ID", '
-                '"verdict": "pass|warn|fail", "detail": "具体审核意见与依据", '
+                "请严格返回 JSON 对象（保持推理简洁，items 返回 4–6 条最高优先级意见，每条 finding <= 120 字）：\n"
+                '{"summary": "总体盲审结论（1-3句）", "items": [{"title": "问题简明标题", "chapter_id": "ch05", "block_id": "对应block_id", '
+                '"standard_code": "关联现行标准号（如 GB 50099-2011，无则留空）", "clause_no": "条款号（如 4.3.2，无则留空）", '
+                '"severity": "high|medium|low|info", "verdict": "pass|warn|fail", '
+                '"finding": "具体审核意见与依据", '
+                '"suggested_fix": "明确可落地的修订建议", '
                 '"suggested_patch_html": "<p>可选的补强或修订HTML建议（保留slot-chip和cite-pill），若无需修改则为null</p>"}]}'
             )
             try:
@@ -4553,23 +5172,57 @@ class AIEngine:
                 for idx, it in enumerate(raw_items or []):
                     if not isinstance(it, dict):
                         continue
+                    finding_txt = str(it.get("finding") or it.get("detail") or it.get("finding_detail") or "").strip()
+                    title_txt = str(it.get("title") or it.get("finding_title") or "").strip()
+                    resolved_cid, resolved_bid = _resolve_finding_location(
+                        it.get("chapter_id"), it.get("block_id"), f"{title_txt} {finding_txt}"
+                    )
+                    std_code = str(it.get("standard_code") or "").strip()
+                    raw_cc = str(it.get("clause_code") or "").strip()
+                    if not std_code:
+                        m_sc = std_code_re.search(f"{raw_cc} {title_txt} {finding_txt}")
+                        if m_sc:
+                            std_code = m_sc.group(1).strip()
+                    clause_no = str(it.get("clause_no") or "").strip()
+                    if not clause_no:
+                        m_cn = re.search(r"[§第]\s*(\d+(?:\.\d+)*)", f"{raw_cc} {title_txt} {finding_txt}")
+                        if m_cn:
+                            clause_no = m_cn.group(1).strip()
+                    clause_code = (
+                        f"{std_code} §{clause_no}".strip()
+                        if (std_code and clause_no)
+                        else (std_code or (raw_cc if raw_cc not in {"R1-R7", "R1"} else ""))
+                    )
+                    if not title_txt:
+                        title_txt = clause_code or f"{resolved_cid} 合规核查意见 #{idx + 1}"
+                    sug_fix = str(it.get("suggested_fix") or "").strip()
+                    sug_html = it.get("suggested_patch_html") or None
+                    if not sug_fix and sug_html:
+                        sug_fix = _trim_on_sentence(_strip_html(str(sug_html)), 180)
                     items.append(
                         {
                             "id": f"{review_id}-{idx + 1}",
-                            "chapter_id": str(it.get("chapter_id") or chapter_id or (blocks[0].get("chapter_id") if blocks else "ch01")),
-                            "block_id": it.get("block_id"),
+                            "title": title_txt,
+                            "chapter_id": resolved_cid,
+                            "block_id": resolved_bid,
+                            "standard_code": std_code,
+                            "clause_no": clause_no,
+                            "clause_code": clause_code,
                             "severity": str(it.get("severity") or "medium").lower(),
-                            "clause_code": str(it.get("clause_code") or "R1-R7"),
                             "verdict": str(it.get("verdict") or "warn").lower(),
-                            "detail": str(it.get("detail") or "").strip(),
-                            "suggested_patch_html": it.get("suggested_patch_html") or None,
+                            "finding": finding_txt,
+                            "detail": finding_txt,
+                            "suggested_fix": sug_fix,
+                            "suggested_patch_html": sug_html,
                         }
                     )
                 review_obj = {
                     "id": review_id,
-                    "chapter_id": chapter_id,
+                    "scope": scope_label,
+                    "chapter_id": eff_chapter_id or "all",
+                    "chapters_reviewed": chapters_reviewed,
                     "model": used_model,
-                    "summary": str(parsed.get("summary") or f"独立盲审完成，共输出 {len(items)} 条复核意见。"),
+                    "summary": str(parsed.get("summary") or f"独立盲审完成（覆盖 {len(chapters_reviewed)} 章），共输出 {len(items)} 条复核意见。"),
                     "items": items,
                     "created_at": _now_iso(),
                 }
@@ -4579,43 +5232,63 @@ class AIEngine:
                     project_id,
                     "blind_review",
                     "chapter",
-                    str(chapter_id or "all"),
-                    {"model": used_model, "items_count": len(items)},
+                    str(eff_chapter_id or "all"),
+                    {"model": used_model, "scope": scope_label, "chapters_reviewed": chapters_reviewed, "items_count": len(items)},
                     actor="ai",
                 )
                 return review_obj
             except Exception as exc:
                 br_llm_error = self._last_llm_error or self._redact(str(exc))[:220]
         else:
-            br_llm_error = None
+            br_llm_error = None if self._has_deepseek_key() else "未配置 DeepSeek API Key"
 
-        # Deterministic offline fallback blind review (never fails in unit tests)
+        # Honest degraded fallback: NEVER falsely claim verdict="pass" when Reasoner did not run!
+        fallback_reason = br_llm_error or ("无待审正文块" if not block_sections else "离线模式")
         fallback_items: List[Dict[str, Any]] = []
-        for idx, b in enumerate(blocks[:6]):
+        sampled_blocks: List[Dict[str, Any]] = []
+        seen_cids = set()
+        for b in blocks:
+            bc = str(b.get("chapter_id") or default_cid)
+            if bc not in seen_cids or not is_full_scope:
+                sampled_blocks.append(b)
+                seen_cids.add(bc)
+            if len(sampled_blocks) >= 6:
+                break
+        for idx, b in enumerate(sampled_blocks):
             is_pending = b.get("stage") == "pending"
+            rcid, rbid = _resolve_finding_location(b.get("chapter_id"), b.get("id"))
+            finding_msg = (
+                f"块「{b.get('title')}」处于待补资料留白状态，需补充原件后再由 {self.strong_model} 复核强条结论。"
+                if is_pending
+                else f"由于模型调用降级（{fallback_reason}），块「{b.get('title')}」尚未完成独立深度盲审，请稍后重试或人工核验。"
+            )
             fallback_items.append(
                 {
                     "id": f"{review_id}-{idx + 1}",
-                    "chapter_id": b.get("chapter_id") or chapter_id or "ch01",
-                    "block_id": b.get("id"),
-                    "severity": "medium" if is_pending else "info",
-                    "clause_code": "V3/R2" if is_pending else "R1",
-                    "verdict": "warn" if is_pending else "pass",
-                    "detail": (
-                        f"块「{b.get('title')}」处于待补资料留白状态，需在甲方补充原件后再复核强条结论。"
-                        if is_pending
-                        else f"块「{b.get('title')}」口径与项目槽位表一致，未发现明显越权断言。"
-                    ),
+                    "title": f"{b.get('title') or rcid}（待人工/重跑复核）",
+                    "chapter_id": rcid,
+                    "block_id": rbid,
+                    "standard_code": "",
+                    "clause_no": "",
+                    "clause_code": "",
+                    "severity": "medium",
+                    "verdict": "warn",
+                    "finding": finding_msg,
+                    "detail": finding_msg,
+                    "suggested_fix": "请检查模型连通性后重新点击「启动独立盲审」，或结合项目单一真相源与强制条文图谱人工复核。",
                     "suggested_patch_html": None,
+                    "fallback_reason": fallback_reason,
                 }
             )
-        diag_prefix = f"【降级提示：{br_llm_error}】" if br_llm_error else ""
         fallback_review = {
             "id": review_id,
-            "chapter_id": chapter_id,
-            "model": "deterministic",
-            "summary": f"{diag_prefix}已完成独立确定性核查（覆盖 {len(blocks)} 个正文块，缺失槽位 {len(missing)} 项）。",
+            "scope": scope_label,
+            "chapter_id": eff_chapter_id or "all",
+            "chapters_reviewed": chapters_reviewed,
+            "model": "degraded",
+            "summary": f"【盲审降级提示：{fallback_reason}】未能完成 {self.strong_model} 独立深度盲审，已将涉及的 {len(fallback_items)} 处重点块标记为待复核（warn），不作通过结论。",
             "items": fallback_items,
+            "fallback_reason": fallback_reason,
             "llm_error": br_llm_error,
             "created_at": _now_iso(),
         }
@@ -4628,20 +5301,39 @@ class AIEngine:
     # ------------------------------------------------------------------
 
     def run_custom_rubric(
-        self, project_id: str, rubric_item: Dict[str, Any]
+        self,
+        project_id: str,
+        rubric_item: Any,
+        scope: Optional[Any] = None,
+        existing_rubric_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Evaluate a custom chief-engineer rubric question using deepseek-reasoner across project chapters (pack-aware)."""
+        """Evaluate a custom chief-engineer rubric question using deepseek-reasoner across ALL scoped chapters (pack-aware, balanced coverage)."""
         proj = self.db.get_project(project_id) if hasattr(self.db, "get_project") else {}
         pack_id = self._get_pack_id(project_id, proj=proj)
         pack = self._safe_load_pack(project_id)
         display_name = self._get_pack_display_name(pack_id, pack)
         audit_sys_prompt = self._get_pack_system_prompt("audit", pack_id, pack)
 
-        question = str((rubric_item or {}).get("question") or "").strip()
-        category = str((rubric_item or {}).get("category") or "总工专项审校").strip()
-        scope_chapters = (rubric_item or {}).get("scope_chapters") or []
-        if isinstance(scope_chapters, str):
-            scope_chapters = [c.strip() for c in scope_chapters.split(",") if c.strip()]
+        if isinstance(rubric_item, str):
+            question = rubric_item.strip()
+            category = "总工专项审校"
+            raw_scope = scope
+        elif isinstance(rubric_item, dict):
+            question = str(rubric_item.get("question") or "").strip()
+            category = str(rubric_item.get("category") or "总工专项审校").strip()
+            raw_scope = scope if scope is not None else rubric_item.get("scope_chapters")
+        else:
+            question = ""
+            category = "总工专项审校"
+            raw_scope = scope
+
+        scope_chapters: List[str] = []
+        if isinstance(raw_scope, str):
+            raw_s = raw_scope.strip()
+            if raw_s and raw_s.lower() not in {"all", "full", "*"}:
+                scope_chapters = [c.strip() for c in raw_s.split(",") if c.strip() and c.strip().lower() != "all"]
+        elif isinstance(raw_scope, (list, tuple)):
+            scope_chapters = [str(c).strip() for c in raw_scope if str(c).strip() and str(c).strip().lower() != "all"]
 
         slots = self.db.list_slots(project_id) if hasattr(self.db, "list_slots") else []
         refs = self.db.list_refs(project_id) if hasattr(self.db, "list_refs") else []
@@ -4651,6 +5343,11 @@ class AIEngine:
         else:
             target_blocks = all_blocks
 
+        keywords = [w for w in re.findall(r"[\u4e00-\u9fa5A-Za-z0-9]{2,}", question) if len(w) >= 2][:8]
+        block_lines, chapters_reviewed = _select_balanced_blocks(
+            target_blocks, total_budget=18000, max_per_block=850, keyword_hints=keywords
+        )
+
         slot_summary = "\n".join(
             f"- {s['slot_key']} ({s.get('label')}): {s.get('value')}{_clean_unit(s.get('unit'))} [{s.get('status')}]"
             for s in slots[:35]
@@ -4659,34 +5356,44 @@ class AIEngine:
             f"- {r.get('code')} 《{r.get('title')}》 ({r.get('status')}, adopted={r.get('adopted')})"
             for r in refs[:25]
         )
-        block_lines: List[str] = []
-        used = 0
-        for b in target_blocks:
-            line = f"[{b.get('id')} | {b.get('chapter_id')} | {b.get('title')}]: {_strip_html(b.get('html_content') or '')[:600]}"
-            if used + len(line) > 14000:
-                break
-            block_lines.append(line)
-            used += len(line)
+
+        def _persist_if_existing(res_dict: Dict[str, Any]) -> Dict[str, Any]:
+            if existing_rubric_id and hasattr(self.db, "update_rubric"):
+                try:
+                    upd = self.db.update_rubric(
+                        project_id,
+                        existing_rubric_id,
+                        status=str(res_dict.get("status") or "warn"),
+                        finding_detail=str(res_dict.get("finding_detail") or ""),
+                        suggested_patch_block_id=str(res_dict.get("suggested_patch_block_id") or ""),
+                        suggested_patch_html=str(res_dict.get("suggested_patch_html") or ""),
+                    )
+                    if upd:
+                        res_dict["rubric"] = upd
+                except Exception:
+                    pass
+            return res_dict
 
         result: Dict[str, Any] = {
             "status": "warn",
             "finding_detail": "",
             "suggested_patch_block_id": target_blocks[0]["id"] if target_blocks else None,
             "suggested_patch_html": None,
+            "chapters_reviewed": chapters_reviewed,
             "model": self.strong_model,
         }
 
         if self._has_deepseek_key() and question:
             user_prompt = (
                 f"【项目行业】{display_name} ({pack_id})\n"
-                f"【总工专项审校问题（类别：{category}）】\n{question}\n\n"
+                f"【总工专项审校问题（类别：{category}，覆盖章节：{', '.join(chapters_reviewed)}）】\n{question}\n\n"
                 f"【项目参数槽位】\n{slot_summary}\n\n"
                 f"【依据库】\n{ref_summary}\n\n"
-                f"【相关章节正文】\n" + "\n".join(block_lines) + "\n\n"
+                f"【相关章节正文】\n" + "\n\n".join(block_lines) + "\n\n"
                 "请严格返回 JSON 对象：\n"
                 '{"status": "ok或warn", "finding_detail": "专业核查结论（明确指出已覆盖或缺失的具体条款/指标/章节）", '
                 '"suggested_patch_block_id": "最适合补强的现有 block_id（若状态为 ok 可为 null）", '
-                '"suggested_patch_html": "<p>可直接插入或修订该块的补强正文 HTML（必须使用真实槽位与现行依据，不得编造数据），若为 ok 可为 null</p>"}'
+                '"suggested_patch_html": "<p>可直接作为修订建议卡补强该块的专业正文 HTML（必须使用真实槽位与现行依据，不得编造数据），若为 ok 可为 null</p>"}'
             )
             try:
                 content, used_model = self._call_deepseek(
@@ -4715,43 +5422,45 @@ class AIEngine:
                         "finding_detail": str(parsed.get("finding_detail") or "已完成总工专项审校。").strip(),
                         "suggested_patch_block_id": patch_bid,
                         "suggested_patch_html": parsed.get("suggested_patch_html") or None,
+                        "chapters_reviewed": chapters_reviewed,
                         "model": used_model,
                     }
-                    return result
+                    return _persist_if_existing(result)
             except Exception as exc:
                 rubric_llm_error = self._last_llm_error or self._redact(str(exc))[:220]
         else:
-            rubric_llm_error = None
+            rubric_llm_error = None if self._has_deepseek_key() else "未配置 DeepSeek API Key"
 
-        # Deterministic keyword-matching fallback for offline unit tests
-        keywords = [w for w in re.findall(r"[\u4e00-\u9fa5A-Za-z0-9]{2,}", question) if len(w) >= 2][:6]
+        # Honest degraded fallback: NEVER falsely mark status="ok" when LLM did not run!
         matched_block = None
         for b in target_blocks:
             plain = _strip_html(b.get("html_content") or "") + " " + str(b.get("title") or "")
             if any(k in plain for k in keywords):
                 matched_block = b
                 break
-        diag_note = f"（{rubric_llm_error}）" if rubric_llm_error else ""
-        if matched_block:
+        diag_note = f"（AI 调用降级：{rubric_llm_error}）" if rubric_llm_error else ""
+        fallback_bid = (matched_block or (target_blocks[0] if target_blocks else {})).get("id")
+        if matched_block and not rubric_llm_error:
             result = {
-                "status": "ok",
-                "finding_detail": f"已在块「{matched_block.get('title')}」（{matched_block.get('chapter_id')}）中检测到与「{question[:30]}」相关的论述，建议人工复核数据口径。{diag_note}",
-                "suggested_patch_block_id": matched_block.get("id"),
+                "status": "warn",
+                "finding_detail": f"已在块「{matched_block.get('title')}」（{matched_block.get('chapter_id')}）中检测到与「{question[:30]}」相关的论述，但离线模式未执行深度语义核查，请人工复核。",
+                "suggested_patch_block_id": fallback_bid,
                 "suggested_patch_html": None,
-                "model": "deterministic",
+                "chapters_reviewed": chapters_reviewed,
+                "model": "degraded",
                 "llm_error": rubric_llm_error,
             }
         else:
-            fallback_bid = target_blocks[0]["id"] if target_blocks else None
             result = {
                 "status": "warn",
-                "finding_detail": f"当前成稿尚未充分回应专项审校项「{question}」，建议在对应章节补充合规依据与专项说明。{diag_note}",
+                "finding_detail": f"尚未完成「{question}」的深度 AI 核查，请检查模型服务后重试或在目标章节补充专项说明。{diag_note}",
                 "suggested_patch_block_id": fallback_bid,
-                "suggested_patch_html": f"<p>【专项补强建议】针对「{html_lib.escape(question)}」，应结合本项目经确认参数及现行强制规范进一步核实并在评审前完善专项论述。</p>",
-                "model": "deterministic",
+                "suggested_patch_html": None,
+                "chapters_reviewed": chapters_reviewed,
+                "model": "degraded",
                 "llm_error": rubric_llm_error,
             }
-        return result
+        return _persist_if_existing(result)
 
     # ------------------------------------------------------------------
     # Method 9: Tavily Live Web Policy & Standards Search
@@ -5170,7 +5879,9 @@ class AIEngine:
                     ) or {}
                     cl_nodes = list(gres.get("clauses") or []) if isinstance(gres, dict) else []
                     for pn in (gres.get("precedence_notes") or [])[:3] if isinstance(gres, dict) else []:
-                        graph_context_lines.append(f"⚡ 优先口径：{pn}")
+                        pn_txt = _format_precedence_note(pn)
+                        if pn_txt:
+                            graph_context_lines.append(f"⚡ 优先口径：{pn_txt}")
                 if not cl_nodes and hasattr(graph, "search_clauses"):
                     sres = self._call_graph_method(
                         graph,

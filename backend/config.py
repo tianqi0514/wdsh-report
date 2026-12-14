@@ -88,7 +88,11 @@ def load_config(overrides: Optional[dict] = None) -> WorkbenchConfig:
         data_dir=_resolve_dir("W1212_DATA_DIR", "/data/dsh/1212zz/workbench", runtime_root / "workbench"),
         projects_dir=_resolve_dir("W1212_PROJECTS_DIR", "/data/dsh/1212zz/可研项目", runtime_root / "projects"),
         packs_dir=_resolve_dir("W1212_PACKS_DIR", "/data/dsh/1212zz/packs", root / "packs"),
-        mock_dir=_resolve_dir("W1212_MOCK_DIR", "/srv/zhongzi-1208/mock_materials", root / "mock_materials"),
+        mock_dir=_resolve_dir(
+            "W1212_MOCK_DIR",
+            "/data/dsh/1212zz/mock-intake-kit/丰台丽泽九年一贯制学校-全套模拟提资包",
+            root / "mock-intake-kit" / "丰台丽泽九年一贯制学校-全套模拟提资包",
+        ),
         static_dir=static_dir,
         credentials_path=Path(os.environ.get("W1212_CREDENTIALS_PATH", "/data/dsh/.credentials.yaml")),
         experts_dir=Path(os.environ.get("W1212_EXPERTS_DIR", "/data/dsh/storages/workdsh_experts")),

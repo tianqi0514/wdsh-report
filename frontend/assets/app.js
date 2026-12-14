@@ -102,6 +102,14 @@
     isSavingScheme: false,
     isInsertingScheme: false,
     isImportingJsonlZip: false,
+    isImportingMock: false,
+    savedRange: null,
+    slashActiveIdx: 0,
+    slashFilteredCmds: [],
+    nativeExpertsAcked: false,
+    confirmDeleteKey: null,
+    confirmDeleteTimer: null,
+    slotClickTimer: null,
   };
 
   /* ==================== UTILITIES & API CLIENT ==================== */
@@ -191,7 +199,10 @@
     }
     if (!resp.ok) {
       const errMsg = (payload && (payload.error || payload.message)) || `请求失败 (HTTP ${resp.status})`;
-      throw new Error(errMsg);
+      const err = new Error(errMsg);
+      err.status = resp.status;
+      err.payload = payload;
+      throw err;
     }
     return payload;
   }
@@ -621,9 +632,39 @@
     };
   }
 
+  function armOrExecuteDelete(key, label, onConfirm, rerender) {
+    if (STATE.confirmDeleteKey === key) {
+      STATE.confirmDeleteKey = null;
+      clearTimeout(STATE.confirmDeleteTimer);
+      STATE.confirmDeleteTimer = null;
+      onConfirm();
+      return;
+    }
+    STATE.confirmDeleteKey = key;
+    clearTimeout(STATE.confirmDeleteTimer);
+    STATE.confirmDeleteTimer = setTimeout(() => {
+      if (STATE.confirmDeleteKey === key) {
+        STATE.confirmDeleteKey = null;
+        if (typeof rerender === 'function') rerender();
+      }
+    }, 4200);
+    if (typeof rerender === 'function') rerender();
+    toast(`再次点击「确认删?」即可永久删除「${label}」`, 3200);
+  }
+
   function renderProjectMenu() {
     const listEl = $('proj-menu-list');
     if (!listEl) return;
+    const isSchool = !STATE.project || !STATE.project.pack_id || STATE.project.pack_id === 'edu-school';
+    if ($('import-sample-kit-label')) {
+      $('import-sample-kit-label').textContent = isSchool
+        ? '📦 载入学校全真模拟提资包 (5份)'
+        : '📦 载入示例提资包（请上传本行业真实文件）';
+    }
+    if ($('import-sample-kit-pill')) {
+      $('import-sample-kit-pill').textContent = isSchool ? '仅学校包' : '需上传';
+      $('import-sample-kit-pill').className = `pill ${isSchool ? 'ok' : 'neutral'}`;
+    }
     if (!STATE.projects.length) {
       listEl.innerHTML = `<div class="empty-hint" style="padding:10px;">暂无项目</div>`;
       return;
@@ -633,17 +674,40 @@
       const stats = p.stats || {};
       const pend = (stats.pending_blocks || 0) + (stats.pending_diffs || 0);
       const pm = getPackMeta(p.pack_id);
+      const delKey = `proj:${p.id}`;
+      const isArmed = STATE.confirmDeleteKey === delKey;
+      const canDelete = !p.is_demo && STATE.projects.length > 1;
       return `
-        <button class="proj-menu-item ${active ? 'active' : ''}" onclick="closeProjectMenu();selectProject('${escAttr(p.id)}')">
-          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;">
-            ${active ? '● ' : ''}${pm.icon} ${escHtml(p.name)}
-          </span>
-          <span style="display:inline-flex;gap:4px;flex-shrink:0;">
-            ${p.is_demo ? '<span class="pill ok">示范</span>' : `<span class="pill neutral">${escHtml(pm.shortLabel)}</span>`}
-            ${pend > 0 ? `<span class="pill warn">${pend}待办</span>` : '<span class="pill green">就绪</span>'}
-          </span>
-        </button>`;
+        <div class="proj-menu-row">
+          <button class="proj-menu-item ${active ? 'active' : ''}" onclick="closeProjectMenu();selectProject('${escAttr(p.id)}')">
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;">
+              ${active ? '● ' : ''}${pm.icon} ${escHtml(p.name)}
+            </span>
+            <span style="display:inline-flex;gap:4px;flex-shrink:0;">
+              ${p.is_demo ? '<span class="pill ok">示范</span>' : `<span class="pill neutral">${escHtml(pm.shortLabel)}</span>`}
+              ${pend > 0 ? `<span class="pill warn">${pend}待办</span>` : '<span class="pill green">就绪</span>'}
+            </span>
+          </button>
+          ${canDelete ? `<button class="proj-del-btn ${isArmed ? 'btn-del-confirm' : ''}" onclick="deleteProjectItem('${escAttr(p.id)}','${escJsArg(p.name)}',event)" title="删除此项目">${isArmed ? '确认删?' : '🗑'}</button>` : ''}
+        </div>`;
     }).join('');
+  }
+
+  function deleteProjectItem(projId, projName, ev) {
+    if (ev && ev.stopPropagation) ev.stopPropagation();
+    armOrExecuteDelete(`proj:${projId}`, projName || projId, async () => {
+      try {
+        await apiFetch(`api/projects/${encodeURIComponent(projId)}`, { method: 'DELETE' });
+        toast(`✓ 已删除项目「${projName || projId}」`);
+        await refreshProjectList();
+        if (STATE.projectId === projId) {
+          const next = STATE.projects[0];
+          if (next) await selectProject(next.id, { silent: true });
+        }
+      } catch (err) {
+        toast(`删除项目失败：${err.message}`, 3500);
+      }
+    }, renderProjectMenu);
   }
 
   function toggleProjectMenu(ev) {
@@ -789,7 +853,7 @@
       </div>
       <div class="form-field">
         <label>建设地点</label>
-        <input id="new-proj-location" value="北京市朝阳区" placeholder="例如：北京市海淀区" />
+        <input id="new-proj-location" value="" placeholder="如：北京市丰台区 / 上海市浦东新区" />
       </div>
       <div class="info-card" style="font-size:12px;color:var(--ink-2);" id="new-proj-pack-hint">
         新建项目将自动预置：发改 304 号文 10 章大纲、对应行业核心参数槽位、强条规范底库、V8 行业防串词门禁与团队常驻审校清单（<code>review_rubric.yaml</code>）。
@@ -845,12 +909,12 @@
   async function cloneDemoProject() {
     if (!STATE.projectId) return;
     try {
-      toast('正在克隆亮马J示范项目...');
-      const res = await apiFetch(projApi('clone-demo'), { method: 'POST', body: {} });
+      toast('正在克隆示范项目副本...');
+      const res = await apiFetch(projApi('clone-demo'), { method: 'POST', body: { as_new: true } });
       await refreshProjectList();
       if (res && res.project && res.project.id) {
         await selectProject(res.project.id, { silent: true });
-        toast(`已载入示范副本：${res.project.name}`);
+        toast(`✓ 已创建示范副本：${res.project.name}`);
       }
     } catch (err) {
       toast(`克隆示范项目失败：${err.message}`, 3500);
@@ -858,14 +922,22 @@
   }
 
   async function importMockMaterials() {
-    if (!STATE.projectId) return;
+    if (!STATE.projectId || STATE.isImportingMock) return;
+    const packId = (STATE.project && STATE.project.pack_id) || 'edu-school';
+    if (packId !== 'edu-school') {
+      toast('当前行业暂无预置示例提资包，请使用「＋ 上传提资」上传真实文件', 4000);
+      openUploadScopeModal();
+      return;
+    }
+    STATE.isImportingMock = true;
     try {
-      toast('正在导入真实提资包并执行解析抽取...');
+      toast('正在载入学校全真模拟提资包（5份）并执行解析抽取...', 5000);
       const res = await apiFetch(projApi('import-mock-materials'), { method: 'POST', body: {} });
-      await Promise.all([refreshFilesAndDiffs(), refreshChaptersSummary()]);
+      await Promise.all([refreshFilesAndDiffs(), refreshChaptersSummary(), fetchProvenance()]);
+      renderVitals();
       const imported = (res && res.imported) || [];
       switchLeftTab('files');
-      toast(`已导入 ${res.count || imported.length} 份真实提资文件`);
+      toast(`✓ 已载入 ${res.count || imported.length} 份学校全真模拟提资文件`);
       const withDiff = imported.find((x) => x.diffs && x.diffs.length);
       if (withDiff && withDiff.file && withDiff.file.id) {
         openFileDiffModal(withDiff.file.id);
@@ -873,18 +945,62 @@
         openFileDiffModal(imported[0].file.id);
       }
     } catch (err) {
-      toast(`导入真实提资包失败：${err.message}`, 3500);
+      toast(`载入示例提资包失败：${err.message}`, 4000);
+    } finally {
+      STATE.isImportingMock = false;
     }
   }
 
   function openNativeExperts() {
+    STATE.nativeExpertsAcked = false;
+    let posted = false;
     try {
-      const targetUrl = '/?workdsh-view=experts';
-      window.open(targetUrl, '_blank', 'noopener');
-      toast('已在新标签页打开 WorkDSH 原生 1212zz 专家会话');
-    } catch (_) {
-      window.location.href = '/?workdsh-view=experts';
-    }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({ type: '1212zz:navigate-experts' }, '*');
+        posted = true;
+      }
+    } catch (_) {}
+
+    setTimeout(() => {
+      if (STATE.nativeExpertsAcked) return;
+      openNativeExpertsModal(posted);
+    }, posted ? 300 : 10);
+  }
+
+  function openNativeExpertsModal(inIframe = false) {
+    $('modal-title').textContent = '🤖 1212zz 原生专家协作入口（WorkDSH）';
+    $('modal-body').innerHTML = `
+      <p style="font-size:12.5px;color:var(--ink-2);margin-bottom:10px;line-height:1.6;">
+        ${inIframe
+          ? '请在左侧 <strong>WorkDSH 导航栏 → 专家（Experts）</strong> 中直接点击以下 4 个已部署的原生 <code>1212zz-*</code> 专家会话，或继续在本工作台右侧「AI 副驾 / 统一审校台 / 双核复核」中一站式调用：'
+          : '当前已部署以下 4 个 WorkDSH 原生 <code>1212zz-*</code> 专家，可在 WorkDSH 宿主侧栏切换对话，或直接在本工作台内一站式协同：'}
+      </p>
+      <div class="expert-guide-grid">
+        <div class="expert-guide-card">
+          <strong>📥 1212zz-extract · 提资抽取专家</strong>
+          <span>解析 PDF/DOCX/XLSX 规划批复与方案说明，抽取单一真相源参数并比对历史差异。</span>
+        </div>
+        <div class="expert-guide-card">
+          <strong>✍️ 1212zz-writing-team · 可研写作专家团</strong>
+          <span>按发改投资规〔2023〕304 号大纲与三波次协同，产出强条合规的报批正文。</span>
+        </div>
+        <div class="expert-guide-card">
+          <strong>🧠 1212zz-audit · 双核独立盲审专家</strong>
+          <span>脱离写作历史独立审计全文强条、数值闭合与逻辑缺口，输出 V7 安全红绿建议卡。</span>
+        </div>
+        <div class="expert-guide-card">
+          <strong>📊 1212zz-shape-maker · 图表与结构化建模</strong>
+          <span>生成 5 大工程/财务附表、3 幅高清统计图与 8-Sheet 真公式财务底稿。</span>
+        </div>
+      </div>
+      <div class="prov-check ok" style="margin-bottom:0;">
+        💡 提示：工作台内置「AI 副驾 + 全链路溯源 + 统一审校台 + 双核复核」已直连同一底层模型、规范图谱与项目数据库，无需切换页面即可完成全流程编审。
+      </div>`;
+    $('modal-foot').innerHTML = `
+      <button class="btn" onclick="closeModal();switchRightTab('blind')">🧠 打开工作台双核盲审</button>
+      <button class="btn btn-slate" onclick="closeModal();focusCopilotTab()">💬 打开工作台 AI 副驾</button>
+      <button class="btn btn-dark" onclick="closeModal()">知道了</button>`;
+    openModal();
   }
 
   /* ==================== DYNAMIC ISLAND VITALS ==================== */
@@ -1064,11 +1180,14 @@
                     : (isSup ? '已替代' : (fl.status === 'missing' ? '缺失' : '最新'));
                   const statusColor = hasDiff ? 'var(--tone-terra-deep);font-weight:700;' : 'var(--ink-3);';
                   const scopeInfo = formatFileScopeBadge(fl);
+                  const fDelKey = `file:${fl.id}`;
+                  const fArmed = STATE.confirmDeleteKey === fDelKey;
                   return `
                     <div class="file-node ${hasDiff ? 'has-diff' : ''} ${isSup ? 'superseded' : ''}" onclick="openFileDiffModal('${escAttr(fl.id)}')">
                       <div class="file-node-top">
                         <span class="ext-tag ${escAttr(ext)}">${escHtml(ext)}</span>
                         <span class="file-node-name" title="${escAttr(fl.filename)}">${escHtml(fl.filename)}</span>
+                        ${fl.status !== 'missing' ? `<button class="proj-del-btn ${fArmed ? 'btn-del-confirm' : ''}" style="padding:1px 5px;font-size:10px;" onclick="deleteFileItem('${escAttr(fl.id)}','${escJsArg(fl.filename)}',event)" title="删除该提资文件及抽取差异">${fArmed ? '确认删?' : '🗑'}</button>` : ''}
                       </div>
                       <div class="file-node-sub">
                         <span style="color:${statusColor}">${statusLabel}${fl.page_count ? ` · ${fl.page_count}页` : ''}</span>
@@ -1087,6 +1206,20 @@
   function toggleFolder(folderName) {
     STATE.folderOpen[folderName] = STATE.folderOpen[folderName] === false;
     renderLeftRail();
+  }
+
+  function deleteFileItem(fileId, filename, ev) {
+    if (ev && ev.stopPropagation) ev.stopPropagation();
+    armOrExecuteDelete(`file:${fileId}`, filename || fileId, async () => {
+      try {
+        await apiFetch(projApi(`files/${encodeURIComponent(fileId)}`), { method: 'DELETE' });
+        await Promise.all([refreshFilesAndDiffs(), fetchProvenance()]);
+        renderVitals();
+        toast(`✓ 已删除提资文件「${filename || fileId}」`);
+      } catch (err) {
+        toast(`删除文件失败：${err.message}`, 3500);
+      }
+    }, renderLeftRail);
   }
 
   /* ==================== REAL FILE UPLOAD (TARGET SCOPE) & DIFF RESOLUTION MODAL ==================== */
@@ -2062,7 +2195,7 @@
             <button class="btn btn-sm btn-dark" onclick="fillBlankSlot('${escAttr(block.id)}','${escAttr(slotKey)}')">填入并 0.1s 重算</button>
           </div>` : `
           <div class="blank-fill-row">
-            <button class="btn btn-sm btn-slate" onclick="triggerWriteCurrentChapter()">✨ 尝试 AI 补全本段</button>
+            <button class="btn btn-sm btn-slate" id="btn-blank-ai-${escAttr(block.id)}" onclick="aiRewriteBlankBlock('${escAttr(block.id)}')">✨ 尝试 AI 补全本段</button>
           </div>`}
       </div>`;
   }
@@ -2122,9 +2255,10 @@
               <button class="lock-badge ${b.locked ? 'locked is-locked' : ''}" onclick="event.stopPropagation();toggleBlockLock('${escAttr(b.id)}')" title="${escAttr(lockTooltip)}">
                 ${b.locked ? '🔒 人工已锁定' : '🔓 可自动更新'}
               </button>
-              <button class="btn btn-xs" onclick="event.stopPropagation();toggleBlockCollapse('${escAttr(b.id)}')" title="切换精炼摘要 / 完整详表">
+              <button class="btn btn-xs" id="btn-collapse-${escAttr(b.id)}" onclick="event.stopPropagation();toggleBlockCollapse('${escAttr(b.id)}')" title="切换 AI 精炼摘要 / 完整详表">
                 ${b.is_collapsed ? '/展开' : '/精简'}
               </button>
+              ${!b.locked ? `<button class="btn btn-xs ${STATE.confirmDeleteKey === 'blk:' + b.id ? 'btn-del-confirm' : ''}" onclick="event.stopPropagation();deleteBlockItem('${escAttr(b.id)}','${escJsArg(b.title || b.id)}')" title="删除此未锁定段落">${STATE.confirmDeleteKey === 'blk:' + b.id ? '确认删?' : '🗑'}</button>` : ''}
             </div>
           </div>
 
@@ -2389,24 +2523,52 @@
     toggleBlockLock(STATE.activeBlockId);
   }
 
+  function deleteBlockItem(blockId, blockTitle) {
+    armOrExecuteDelete(`blk:${blockId}`, blockTitle || blockId, async () => {
+      try {
+        await apiFetch(projApi(`blocks/${encodeURIComponent(blockId)}`), { method: 'DELETE' });
+        await Promise.all([
+          refreshChaptersSummary(),
+          loadChapter(STATE.activeChapterId, { skipViewSwitch: true }),
+          fetchProvenance(),
+        ]);
+        renderVitals();
+        toast(`✓ 已删除段落「${blockTitle || blockId}」`);
+      } catch (err) {
+        toast(`删除段落失败：${err.message}`, 3500);
+      }
+    }, renderEditor);
+  }
+
   async function toggleBlockCollapse(blockId, forceCollapsed = null) {
     const block = STATE.blocks.find((b) => b.id === blockId);
     if (!block) return;
     const nextCollapsed = forceCollapsed !== null ? forceCollapsed : !block.is_collapsed;
+    const btn = $(`btn-collapse-${blockId}`);
     try {
-      let summaryHtml = block.raw_summary_html;
-      if (nextCollapsed && !summaryHtml) {
-        // Generate concise summary from text if backend didn't pre-populate raw_summary_html
-        const tmp = document.createElement('div');
-        tmp.innerHTML = block.html_content || '';
-        const plain = (tmp.textContent || '').trim();
-        summaryHtml = `<p><strong>【精炼摘要】</strong>${escHtml(plain.slice(0, 140))}${plain.length > 140 ? '…' : ''}</p>`;
+      // When condensing a block that has no AI summary yet, call real AI rewrite endpoint (ZERO fake truncation!)
+      if (nextCollapsed && !block.raw_summary_html) {
+        if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> 精简中'; }
+        toast('正在调用 AI 生成本段精炼摘要…', 4000);
+        const rw = await apiFetch(projApi(`blocks/${encodeURIComponent(blockId)}/rewrite`), {
+          method: 'POST',
+          body: { action: 'simplify' },
+        });
+        if (rw && rw.ok === false) {
+          toast(`AI 精简失败：${rw.llm_error || rw.reply || '模型暂不可用'}`, 4000);
+          return;
+        }
+        if (rw && rw.block) replaceLocalBlock(rw.block);
+        else await loadChapter(STATE.activeChapterId, { skipViewSwitch: true });
+        renderEditor();
+        toast('✓ 已通过 AI 生成本段精炼摘要');
+        return;
       }
+
       const res = await apiFetch(projApi(`blocks/${encodeURIComponent(blockId)}`), {
         method: 'PATCH',
         body: {
           is_collapsed: nextCollapsed,
-          ...(nextCollapsed && !block.raw_summary_html ? { raw_summary_html: summaryHtml } : {}),
           locked: block.locked,
         },
       });
@@ -2415,6 +2577,42 @@
       toast(nextCollapsed ? '已执行 /精简：切换精炼摘要' : '已执行 /展开：显示完整正文');
     } catch (err) {
       toast(`切换折叠失败：${err.message}`, 3500);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function aiRewriteBlankBlock(blockId) {
+    const btn = $(`btn-blank-ai-${blockId}`);
+    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> AI 补全中…'; }
+    toast('正在调用 AI 结合已确认槽位与强条定向补全本段…', 5000);
+    try {
+      const res = await apiFetch(projApi(`blocks/${encodeURIComponent(blockId)}/rewrite`), {
+        method: 'POST',
+        body: { action: 'fill_blank' },
+      });
+      if (res && res.ok === false) {
+        toast(`AI 补全失败：${res.llm_error || res.reply || '模型暂不可用'}`, 4000);
+        return;
+      }
+      await Promise.all([
+        refreshChaptersSummary(),
+        loadChapter(STATE.activeChapterId, { skipViewSwitch: true }),
+        fetchProvenance(),
+      ]);
+      renderVitals();
+      if (res && res.suggestion) {
+        STATE.revisionMode = true;
+        $('btn-rev-mode')?.classList.add('active');
+        await jumpToPatchCard(STATE.activeChapterId, blockId);
+        toast('✓ 已为锁定段生成 AI 补全红绿建议卡');
+      } else {
+        toast('✓ 已定向完成本段 AI 补全并同步更新状态');
+      }
+    } catch (err) {
+      toast(`AI 补全本段失败：${err.message}`, 4000);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '✨ 尝试 AI 补全本段'; }
     }
   }
 
@@ -2429,11 +2627,15 @@
         STATE.dirtySnapshots[blockId] = res.block.html_content || '';
       }
       if (res && res.vitals) STATE.vitals = { ...STATE.vitals, ...res.vitals };
-      await refreshChaptersSummary();
+      await Promise.all([
+        refreshChaptersSummary(),
+        runLintScan({ silent: true }),
+        fetchProvenance(),
+      ]);
       renderEditor();
       renderVitals();
       fetchQualityMetrics(false);
-      toast('✓ 已接受红绿修订建议并更新正文');
+      toast('✓ 已接受红绿修订建议并同步刷新校验状态');
     } catch (err) {
       toast(`接受修订失败：${err.message}`, 3500);
     }
@@ -2464,16 +2666,23 @@
     const val = (!Number.isNaN(num) && raw !== '') ? num : raw;
     try {
       await updateSlotValue(slotKey, val, { source_file: '手工留白补录' });
-      // Also transition blank block to ready if backend kept it pending
-      await apiFetch(projApi(`blocks/${encodeURIComponent(blockId)}`), {
-        method: 'PATCH',
-        body: { stage: 'ready', locked: false },
+      // Try targeted AI fill_blank rewrite so stale placeholder prose is cleanly updated; fallback to stage=ready
+      const rw = await apiFetch(projApi(`blocks/${encodeURIComponent(blockId)}/rewrite`), {
+        method: 'POST',
+        body: { action: 'fill_blank' },
       }).catch(() => null);
+      if (!rw || rw.ok === false) {
+        await apiFetch(projApi(`blocks/${encodeURIComponent(blockId)}`), {
+          method: 'PATCH',
+          body: { stage: 'ready', blank_meta: null, locked: false },
+        }).catch(() => null);
+      }
       await Promise.all([
         refreshChaptersSummary(),
         loadChapter(STATE.activeChapterId, { skipViewSwitch: true }),
+        fetchProvenance(),
       ]);
-      toast(`已补录 ${slotKey} = ${val} 并完成全篇 0.1s 重算`);
+      toast(`✓ 已补录 ${slotKey} = ${val} 并完成全篇 0.1s 重算与段落更新`);
     } catch (err) {
       toast(`补录失败：${err.message}`, 3500);
     }
@@ -2600,6 +2809,12 @@
         <strong style="font-size:14px;">${escHtml(formatValWithUnit(slot.value, dispUnit))}</strong>
         <button class="btn btn-sm btn-dark" onclick="closePopover();inspectDerived('${escAttr(slotKey)}')">🧮 公式溯源链</button>
         <button class="btn btn-sm btn-slate" onclick="closePopover();toggleFactStrip(true)">调源头参数</button>`;
+    } else if (slot.locked) {
+      $('pop-controls').innerHTML = `
+        <strong style="font-size:14px;">${escHtml(formatValWithUnit(slot.value, dispUnit))}</strong>
+        <span class="pill neutral">🔒 已冻结</span>
+        <button class="btn btn-sm btn-dark" onclick="closePopover();toggleSlotLock('${escAttr(slotKey)}')">🔓 解锁参数</button>
+        <button class="btn btn-sm" onclick="closePopover();inspectFactProvenance('${escAttr(slotKey)}')">📄 溯源</button>`;
     } else {
       $('pop-controls').innerHTML = `
         <input type="text" id="pop-input" class="blank-input" style="width:110px;" value="${escAttr(slot.value ?? '')}" onkeydown="if(event.key==='Enter'){applyPopoverEdit('${escAttr(slotKey)}');}" />
@@ -2657,13 +2872,20 @@
       renderParamsTable();
       fetchStandardTables();
       fetchProvenance();
+      fetchSchemes();
 
       const slot = STATE.slotMap[slotKey];
       const triggered = (res.triggered_interfaces && res.triggered_interfaces.length)
         ? ` · 触发 ${res.triggered_interfaces.length} 项跨专业接口单` : '';
       toast(`已更新「${(slot && slot.label) || slotKey} = ${formatNum(value)}」，全篇联动重算完成${triggered}`);
     } catch (err) {
-      toast(`更新参数失败：${err.message}`, 3500);
+      if (err && (err.status === 409 || String(err.message || '').includes('LOCKED') || String(err.message || '').includes('冻结'))) {
+        toast('🔒 该参数已冻结锁定，请先点击 🔒 解锁后再修改', 3800);
+        renderParamsTable();
+        renderFactStrip();
+      } else {
+        toast(`更新参数失败：${err.message}`, 3500);
+      }
     }
   }
 
@@ -2717,9 +2939,9 @@
       return `
       <div class="fstrip-card">
         <label>${escHtml(item.label || item.slot_key)}</label>
-        <input type="text" value="${escAttr(item.value ?? '')}" onchange="updateSlotValue('${escAttr(item.slot_key)}', isNaN(Number(this.value)) ? this.value : Number(this.value))" />
+        <input type="text" value="${escAttr(item.value ?? '')}" ${item.locked ? 'disabled title="🔒 该参数已锁定，请先点击右侧 🔒 解锁"' : ''} onchange="updateSlotValue('${escAttr(item.slot_key)}', isNaN(Number(this.value)) ? this.value : Number(this.value))" />
         ${u ? `<span style="font-size:11px;color:var(--ink-3);">${escHtml(u)}</span>` : ''}
-        <span style="cursor:pointer;" onclick="toggleSlotLock('${escAttr(item.slot_key)}')" title="点击切换参数锁">${item.locked ? '🔒' : '🔓'}</span>
+        <span style="cursor:pointer;" onclick="toggleSlotLock('${escAttr(item.slot_key)}')" title="${item.locked ? '点击解锁参数' : '点击锁定参数'}">${item.locked ? '🔒' : '🔓'}</span>
       </div>`;
     }).join('')
       + `<button class="btn btn-sm btn-slate" onclick="triggerRecalc()">⚡ 重算</button>`
@@ -2820,9 +3042,10 @@
               const [pCls, pTxt] = statusMap[s.status] || ['neutral', s.status || '正常'];
               const valCell = isDerived
                 ? `<strong title="${escAttr(s.formula ? '公式：' + s.formula : '自动计算')}">${isMissing ? 'MISSING' : formatNum(s.value)}</strong>`
-                : `<input type="text" class="param-inline-input ${isMissing ? 'missing' : ''}"
+                : `<input type="text" class="param-inline-input ${isMissing ? 'missing' : ''} ${s.locked ? 'is-locked' : ''}"
                      value="${escAttr(s.value ?? '')}"
                      placeholder="待补充"
+                     ${s.locked ? 'disabled title="🔒 该参数已冻结锁定，请先点击右侧 🔒 解锁后再修改"' : ''}
                      onchange="updateSlotValue('${escAttr(s.slot_key)}', this.value.trim()==='' ? null : (isNaN(Number(this.value)) ? this.value.trim() : Number(this.value)))" />`;
               return `
                 <tr>
@@ -2863,6 +3086,7 @@
         refreshInterfaces(),
         fetchStandardTables(),
         fetchProvenance(),
+        fetchSchemes(),
       ]);
       renderParamsTable();
       renderFactStrip();
@@ -3550,14 +3774,44 @@
   }
 
   async function freezeAllSlots() {
+    const btn = $('btn-freeze-all');
+    if (btn) btn.disabled = true;
     try {
       const res = await apiFetch(projApi('slots/freeze-all'), { method: 'POST', body: {} });
       applySlotsPayload(res);
       renderParamsTable();
       renderFactStrip();
-      toast(`已锁定全部 ${res.frozen_count || 0} 项已确认参数 🔒`);
+      renderVitals();
+      await fetchProvenance();
+      if (STATE.rightTab === 'inspector' && STATE.provActiveCat === 'fact' && STATE.inspectedItem && STATE.inspectedItem.key) {
+        renderFactProvenance(STATE.inspectedItem.key);
+      }
+      toast(`🔒 已锁定全部 ${res.frozen_count || 0} 项已确认参数`);
     } catch (err) {
       toast(`锁定失败：${err.message}`, 3500);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function unfreezeAllSlots() {
+    const btn = $('btn-unfreeze-all');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await apiFetch(projApi('slots/unfreeze-all'), { method: 'POST', body: {} });
+      applySlotsPayload(res);
+      renderParamsTable();
+      renderFactStrip();
+      renderVitals();
+      await fetchProvenance();
+      if (STATE.rightTab === 'inspector' && STATE.provActiveCat === 'fact' && STATE.inspectedItem && STATE.inspectedItem.key) {
+        renderFactProvenance(STATE.inspectedItem.key);
+      }
+      toast(`🔓 已解锁全部 ${res.unfrozen_count ?? res.unlocked_count ?? 0} 项参数`);
+    } catch (err) {
+      toast(`解锁失败：${err.message}`, 3500);
+    } finally {
+      if (btn) btn.disabled = false;
     }
   }
 
@@ -4023,6 +4277,10 @@
   function renderRefsGraphPreview() {
     const root = $('refs-graph-results');
     if (!root) return;
+    if (STATE.refCat === 'uploaded' || STATE.refCat === 'web') {
+      root.innerHTML = '';
+      return;
+    }
     const gd = STATE.refGraphData;
     const clauses = gd && Array.isArray(gd.clauses) ? gd.clauses : [];
     if (!clauses.length) {
@@ -4281,7 +4539,7 @@
       STATE.webSearchBanner = { query: (res && res.query) || q || '项目画像政策检索', count: added.length };
       STATE.refCat = 'web';
       document.querySelectorAll('#ref-cat-bar .btn').forEach((b) => b.classList.toggle('active-toggle', b.dataset.refcat === 'web'));
-      await fetchRefs();
+      await Promise.all([fetchRefs(), fetchProvenance()]);
       toast(`Tavily 实时检索命中 ${added.length} 条政策/规范`);
     } catch (err) {
       toast(`Web 政策检索失败：${err.message}`, 3500);
@@ -4309,9 +4567,11 @@
         fetchStandardTables();
       }
       renderRefsPrecedenceBar();
-    renderRefsGraphPreview();
-    renderRefsList();
+      renderRefsGraphPreview();
+      renderRefsList();
       renderLensBar();
+      fetchProvenance();
+      fetchSchemes();
       if (STATE.inspectedItem && STATE.inspectedItem.type === 'ref' && STATE.inspectedItem.id === refId) {
         inspectRef(refId);
       }
@@ -4428,7 +4688,7 @@
                   ${jc.lint_pass === true ? '<span class="pill green">V1–V10 通过</span>' : (jc.lint_pass === false ? '<span class="pill warn">V1–V10 有提示</span>' : '')}
                   ${jc.heal_rounds ? `<span>自愈 ${jc.heal_rounds} 轮</span>` : ''}
                   ${jc.elapsed_s ? `<span>${jc.elapsed_s}s</span>` : ''}
-                  <button class="btn btn-xs" style="margin-left:auto;" onclick="runSingleChapterFromProgress('${escAttr(c.id)}')">⚡ 单章生成/重跑</button>
+                  <button class="btn btn-xs" id="btn-wave-ch-${escAttr(c.id)}" style="margin-left:auto;" onclick="runSingleChapterFromProgress('${escAttr(c.id)}')">⚡ 单章生成/重跑</button>
                 </div>
                 ${jc.error ? `<div style="font-size:11px;color:var(--err-ink);">${escHtml(jc.error)}</div>` : ''}
               </div>`;
@@ -4478,21 +4738,38 @@
   }
 
   async function runSingleChapterFromProgress(chapterId) {
+    const btn = $(`btn-wave-ch-${chapterId}`);
+    if (btn && btn.disabled) return;
     const mode = STATE.draftMode || 'full';
     const modeLabel = mode === 'detailed' ? '报批详稿' : '精炼初稿';
+    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> 生成中…'; }
     toast(`正在以「${modeLabel}」模式触发第 ${chapterId} 章单章生成...`, 4000);
     try {
       const res = await apiFetch(projApi('ai/write-chapter'), {
         method: 'POST',
         body: { chapter_id: chapterId, mode },
       });
-      await Promise.all([refreshChaptersSummary(), fetchWaveStatus(false)]);
+      await Promise.all([
+        refreshChaptersSummary(),
+        fetchWaveStatus(false),
+        runLintScan({ silent: true }),
+        fetchProvenance(),
+        fetchQualityMetrics(false),
+      ]);
       if (chapterId === STATE.activeChapterId) {
         await loadChapter(chapterId, { skipViewSwitch: true });
       }
-      toast(`章节 ${chapterId} 生成完成（${modeLabel} · 模型：${res.model || getFastModelName()}）`);
+      const preservedCnt = res.locked_preserved_count
+        ?? (Array.isArray(res.preserved_locked_blocks) ? res.preserved_locked_blocks.length : 0);
+      if (preservedCnt > 0) {
+        toast(`章节 ${chapterId} 完成 · 已保护 ${preservedCnt} 个人工锁定段（仅重写未锁定段）`, 4600);
+      } else {
+        toast(`章节 ${chapterId} 生成完成（${modeLabel} · 模型：${res.model || getFastModelName()}）`);
+      }
     } catch (err) {
       toast(`单章生成失败：${err.message}`, 3500);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '⚡ 单章生成/重跑'; }
     }
   }
 
@@ -4512,6 +4789,8 @@
             refreshChaptersSummary(),
             loadChapter(STATE.activeChapterId, { skipViewSwitch: true }),
             runLintScan({ silent: true }),
+            fetchProvenance(),
+            fetchQualityMetrics(false),
           ]);
           toast('三波次全篇生成已完成！');
         }
@@ -4638,12 +4917,15 @@
           <div class="ai-thinking-content">${escHtml(meta.thinking)}</div>
         </details>` : '';
       const citesHtml = renderCitationsRow(meta.citations);
-      const actions = Array.isArray(meta.actions) ? meta.actions : [];
+      const actions = (Array.isArray(meta.actions) ? meta.actions : []).filter((act) => {
+        if (typeof act === 'string') return Boolean(act.trim());
+        return Boolean(act && typeof act === 'object' && String(act.label || '').trim());
+      });
       const actionsHtml = actions.length ? `
         <div class="quick-chips" style="margin-top:4px;">
           ${actions.map((act) => {
-            const lbl = typeof act === 'string' ? act : (act.label || act.cmd || act.action || '执行');
-            const cmd = typeof act === 'string' ? act : (act.cmd || act.action || '');
+            const lbl = typeof act === 'string' ? act : String(act.label || '').trim();
+            const cmd = typeof act === 'string' ? act : String(act.cmd || '').trim();
             return cmd.startsWith('/')
               ? `<button class="qchip" onclick="runSlashFromUi('${escJsArg(cmd)}')">${escHtml(lbl)}</button>`
               : `<button class="qchip" onclick="sendQuick('${escJsArg(lbl)}')">${escHtml(lbl)}</button>`;
@@ -4669,6 +4951,32 @@
   }
 
   function handleChatKeydown(ev) {
+    const sm = $('slash-menu');
+    if (sm && sm.classList.contains('open') && STATE.slashFilteredCmds.length) {
+      if (ev.key === 'ArrowDown') {
+        ev.preventDefault();
+        STATE.slashActiveIdx = (STATE.slashActiveIdx + 1) % STATE.slashFilteredCmds.length;
+        updateSlashMenuSelection();
+        return;
+      }
+      if (ev.key === 'ArrowUp') {
+        ev.preventDefault();
+        STATE.slashActiveIdx = (STATE.slashActiveIdx - 1 + STATE.slashFilteredCmds.length) % STATE.slashFilteredCmds.length;
+        updateSlashMenuSelection();
+        return;
+      }
+      if (ev.key === 'Enter' && !ev.shiftKey) {
+        ev.preventDefault();
+        const picked = STATE.slashFilteredCmds[STATE.slashActiveIdx];
+        if (picked) runSlashFromUi(picked.cmd);
+        return;
+      }
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        closeSlashMenu();
+        return;
+      }
+    }
     if (ev.key === 'Enter' && !ev.shiftKey) {
       ev.preventDefault();
       closeSlashMenu();
@@ -4751,6 +5059,7 @@
     let thinkingText = '';
     let replyText = '';
     let citations = [];
+    let streamActions = [];
     let elapsedMs = null;
     let hasDelta = false;
     let receivedDone = false;
@@ -4808,6 +5117,7 @@
         if (evt.model) streamModel = evt.model;
         if (evt.elapsed_ms !== undefined && evt.elapsed_ms !== null) elapsedMs = evt.elapsed_ms;
         if (Array.isArray(evt.citations)) citations = evt.citations;
+        if (Array.isArray(evt.actions)) streamActions = evt.actions;
       } else if (etype === 'error') {
         streamError = evt.message || '流式对话发生异常';
       }
@@ -4877,6 +5187,7 @@
           model: streamModel,
           thinking: thinkingText,
           citations,
+          actions: streamActions,
           elapsed_ms: elapsedMs ?? Math.round(performance.now() - t0),
         },
       });
@@ -4923,12 +5234,7 @@
     const txt = sel ? sel.toString().trim() : '';
     closeSelBubble();
     if (!txt) return;
-    switchRightTab('assistant');
-    const inp = $('chat-input');
-    if (inp) {
-      inp.value = `请结合现行规范与项目参数核对这段表述是否准确：「${txt.slice(0, 120)}」`;
-      inp.focus();
-    }
+    sendQuick(`请结合现行规范与项目参数核对这段表述是否准确：「${txt.slice(0, 120)}」`);
   }
 
   /* ----- RIGHT TAB 2: 4-TYPE FULL-CHAIN PROVENANCE INSPECTOR ----- */
@@ -5232,8 +5538,8 @@
 
     $('insp-meta').textContent = `单源事实库 project_slots · 修改后 0.1s 触发 calc.py 全篇联动`;
     $('insp-actions').innerHTML = `
-      <input type="text" id="insp-edit-val" class="blank-input" style="width:118px;" value="${escAttr(val ?? '')}" placeholder="输入新值" onkeydown="if(event.key==='Enter'){applyInspectorSlotEdit('${escAttr(slotKey)}');}" />
-      <button class="btn btn-sm btn-dark" onclick="applyInspectorSlotEdit('${escAttr(slotKey)}')">更新联动</button>
+      <input type="text" id="insp-edit-val" class="blank-input" style="width:118px;" value="${escAttr(val ?? '')}" ${locked ? 'disabled title="🔒 该参数已冻结锁定，请先点击解锁"' : ''} placeholder="输入新值" onkeydown="if(event.key==='Enter'){applyInspectorSlotEdit('${escAttr(slotKey)}');}" />
+      <button class="btn btn-sm btn-dark" ${locked ? 'disabled title="请先点击右侧解锁后再修改"' : ''} onclick="applyInspectorSlotEdit('${escAttr(slotKey)}')">更新联动</button>
       <button class="btn btn-sm" onclick="toggleSlotLock('${escAttr(slotKey)}')">${locked ? '🔓 解锁' : '🔒 上锁'}</button>`;
   }
 
@@ -6179,6 +6485,8 @@
           const stCls = item.status === 'ok' ? 'ok' : (item.status === 'warn' ? 'warn' : 'neutral');
           const stTxt = item.status === 'ok' ? '已达标' : (item.status === 'warn' ? '待补强' : '待核查');
           const canPatch = Boolean(item.suggested_patch_html);
+          const delKey = `rub:${item.id}`;
+          const isArmed = STATE.confirmDeleteKey === delKey;
           return `
             <div class="rubric-item ${item.status === 'ok' ? 'ok' : 'warn'}">
               <div class="rubric-item-head">
@@ -6187,10 +6495,12 @@
               </div>
               ${item.finding_detail ? `<div class="rubric-finding">${escHtml(item.finding_detail)}</div>` : ''}
               <div class="rubric-actions">
+                <button class="btn btn-xs" id="btn-run-rubric-${escAttr(item.id)}" onclick="runExistingRubric('${escAttr(item.id)}')" title="调用 AI 对本条审校问题执行全篇核查">${item.status === 'pending' ? '▶ 运行 AI 审校' : '↻ 重跑 AI 审校'}</button>
                 ${canPatch ? `<button class="btn btn-xs btn-slate" onclick="applyRubricPatch('${escAttr(item.id)}')">＋ 作为建议卡插入正文</button>` : ''}
                 <button class="btn btn-xs ${item.is_team_pinned ? 'active-toggle' : ''}" onclick="togglePinRubric('${escAttr(item.id)}', ${!item.is_team_pinned})">
                   ${item.is_team_pinned ? '★ 已存为团队常驻项' : '☆ 存为团队常驻项'}
                 </button>
+                <button class="btn btn-xs ${isArmed ? 'btn-del-confirm' : ''}" style="margin-left:auto;" onclick="deleteRubricItem('${escAttr(item.id)}','${escJsArg(item.question.slice(0, 18))}')" title="删除该审校项">${isArmed ? '确认删?' : '🗑'}</button>
               </div>
             </div>`;
         }).join('');
@@ -6263,10 +6573,19 @@
       await Promise.all([
         refreshChaptersSummary(),
         loadChapter(STATE.activeChapterId, { skipViewSwitch: true }),
+        fetchProvenance(),
+        fetchQualityMetrics(false),
       ]);
       renderAuditPanel();
       renderVitals();
-      toast(`已一键修复 ${res.fixed_count || 0} 处确定性硬伤（0 模型成本）`);
+      const lockedSug = Array.isArray(res.locked_suggested_blocks) ? res.locked_suggested_blocks.length : 0;
+      if (lockedSug > 0) {
+        STATE.revisionMode = true;
+        $('btn-rev-mode')?.classList.add('active');
+        toast(`✓ 已修复 ${res.fixed_count || 0} 处硬伤，并为 ${lockedSug} 个 🔒 锁定段生成红绿修订建议卡`, 4500);
+      } else {
+        toast(`已一键修复 ${res.fixed_count || 0} 处确定性硬伤（0 模型成本）`);
+      }
     } catch (err) {
       toast(`一键修复失败：${err.message}`, 3500);
     } finally {
@@ -6317,6 +6636,41 @@
     }
   }
 
+  async function runExistingRubric(rubricId) {
+    const btn = $(`btn-run-rubric-${rubricId}`);
+    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> 核查中…'; }
+    toast('正在调用 AI 对该审校问题执行定向核查…', 4500);
+    try {
+      const res = await apiFetch(projApi(`audit/rubrics/${encodeURIComponent(rubricId)}/run`), {
+        method: 'POST',
+        body: {},
+      });
+      if (res && res.rubric) {
+        const idx = STATE.rubrics.findIndex((r) => r.id === rubricId);
+        if (idx >= 0) STATE.rubrics[idx] = res.rubric;
+      }
+      renderAuditPanel();
+      toast('✓ AI 审校核查完成');
+    } catch (err) {
+      toast(`运行 AI 审校失败：${err.message}`, 3500);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function deleteRubricItem(rubricId, label) {
+    armOrExecuteDelete(`rub:${rubricId}`, label || rubricId, async () => {
+      try {
+        await apiFetch(projApi(`audit/rubrics/${encodeURIComponent(rubricId)}`), { method: 'DELETE' });
+        STATE.rubrics = STATE.rubrics.filter((r) => r.id !== rubricId);
+        renderAuditPanel();
+        toast('✓ 已删除该审校条目');
+      } catch (err) {
+        toast(`删除审校项失败：${err.message}`, 3500);
+      }
+    }, renderAuditPanel);
+  }
+
   async function applyRubricPatch(rubricId) {
     try {
       const res = await apiFetch(projApi(`audit/rubrics/${encodeURIComponent(rubricId)}/apply-patch`), {
@@ -6328,12 +6682,112 @@
         if (idx >= 0) STATE.rubrics[idx] = res.rubric;
       }
       renderAuditPanel();
-      if (res && res.block) {
-        await jumpToBlock(res.block.chapter_id, res.block.id);
+      const targetCh = (res && (res.chapter_id || (res.block && res.block.chapter_id))) || STATE.activeChapterId;
+      const targetBid = (res && (res.block_id || (res.block && res.block.id))) || '';
+      STATE.revisionMode = true;
+      $('btn-rev-mode')?.classList.add('active');
+      await Promise.all([
+        refreshChaptersSummary(),
+        fetchProvenance(),
+      ]);
+      if (targetCh) {
+        await loadChapter(targetCh);
+        if (targetBid && res && res.suggestion) {
+          const blk = STATE.blocks.find((b) => b.id === targetBid);
+          if (blk && !blk.suggestion) {
+            blk.suggestion = res.suggestion;
+            renderEditor();
+          }
+        }
+        await jumpToPatchCard(targetCh, targetBid);
       }
-      toast('已将审校补强作为建议卡插入正文');
+      toast('✓ 已将审校补强作为红绿建议卡插入正文');
     } catch (err) {
       toast(`插入补强建议卡失败：${err.message}`, 3500);
+    }
+  }
+
+  function openNewInterfaceModal() {
+    if (!STATE.projectId) return;
+    const chOpts = (STATE.chapters.length ? STATE.chapters : [
+      { id: 'ch04', num: 4, title: '项目选址与要素保障' },
+      { id: 'ch05', num: 5, title: '项目建设方案' },
+      { id: 'ch07', num: 7, title: '投融资与财务方案' },
+    ]).map((c) => `<option value="${escAttr(c.id)}">第${escHtml(c.num)}章 ${escHtml(c.title)}</option>`).join('');
+    $('modal-title').textContent = '＋ 新建跨专业接口条件单';
+    $('modal-body').innerHTML = `
+      <div class="cover-form-grid">
+        <div class="form-field">
+          <label for="ifc-from-disc">提资专业 *</label>
+          <input id="ifc-from-disc" type="text" placeholder="如：暖通 / 建筑 / 结构" />
+        </div>
+        <div class="form-field">
+          <label for="ifc-from-ch">提资章节</label>
+          <select id="ifc-from-ch">${chOpts}</select>
+        </div>
+        <div class="form-field">
+          <label for="ifc-to-disc">接收复核专业 *</label>
+          <input id="ifc-to-disc" type="text" placeholder="如：电气 / 造价 / 给排水" />
+        </div>
+        <div class="form-field">
+          <label for="ifc-to-ch">接收章节</label>
+          <select id="ifc-to-ch">${chOpts}</select>
+        </div>
+        <div class="form-field">
+          <label for="ifc-param-key">关联参数/条件名</label>
+          <input id="ifc-param-key" type="text" placeholder="如：热泵总装机负荷" />
+        </div>
+        <div class="form-field">
+          <label for="ifc-val-change">数值变更（旧 → 新）</label>
+          <div style="display:flex;gap:6px;">
+            <input id="ifc-old-val" type="text" placeholder="旧值(可选)" />
+            <input id="ifc-new-val" type="text" placeholder="新值(如 520 kW)" />
+          </div>
+        </div>
+      </div>
+      <div class="form-field">
+        <label for="ifc-impact-note">接口校核要求 / 影响说明 *</label>
+        <input id="ifc-impact-note" type="text" placeholder="如：请电气专业复核变配电室变压器容量及预留电缆沟截面" />
+      </div>`;
+    $('modal-foot').innerHTML = `
+      <button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn btn-terra" id="btn-submit-new-ifc" onclick="submitNewInterface()">✓ 创建跨专业接口单</button>`;
+    openModal();
+    if ($('ifc-from-ch')) $('ifc-from-ch').value = STATE.activeChapterId || 'ch05';
+    if ($('ifc-to-ch')) $('ifc-to-ch').value = STATE.activeChapterId || 'ch05';
+  }
+
+  async function submitNewInterface() {
+    const from_discipline = ($('ifc-from-disc')?.value || '').trim();
+    const to_discipline = ($('ifc-to-disc')?.value || '').trim();
+    const impact_note = ($('ifc-impact-note')?.value || '').trim();
+    if (!from_discipline || !to_discipline || !impact_note) {
+      toast('请填写提资专业、接收专业与影响说明');
+      return;
+    }
+    const btn = $('btn-submit-new-ifc');
+    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> 提交中…'; }
+    try {
+      await apiFetch(projApi('interfaces'), {
+        method: 'POST',
+        body: {
+          from_discipline,
+          from_chapter: $('ifc-from-ch')?.value || STATE.activeChapterId || 'ch05',
+          to_discipline,
+          to_chapter: $('ifc-to-ch')?.value || STATE.activeChapterId || 'ch05',
+          param_key: ($('ifc-param-key')?.value || '').trim() || '专业接口条件',
+          old_val: ($('ifc-old-val')?.value || '').trim(),
+          new_val: ($('ifc-new-val')?.value || '').trim(),
+          impact_note,
+        },
+      });
+      closeModal();
+      await Promise.all([refreshInterfaces(), fetchProvenance()]);
+      renderVitals();
+      toast(`✓ 已登记跨专业接口单：${from_discipline} → ${to_discipline}`);
+    } catch (err) {
+      toast(`创建接口单失败：${err.message}`, 3500);
+      if (btn) { btn.disabled = false; btn.textContent = '✓ 创建跨专业接口单'; }
     }
   }
 
@@ -6389,6 +6843,9 @@
           : (it.clause_code || '');
         const headLabel = it.title || refLabel || it.chapter_id || '合规项';
         const canInsert = Boolean(!isPass || it.suggested_patch_html || it.suggested_fix);
+        const jumpCh = (it.chapter_id && /^ch\d{2}$/i.test(String(it.chapter_id).trim()))
+          ? String(it.chapter_id).trim()
+          : ((rev.chapter_id && /^ch\d{2}$/i.test(String(rev.chapter_id).trim())) ? String(rev.chapter_id).trim() : '');
         return `
           <div class="info-card">
             <h4>
@@ -6396,10 +6853,10 @@
               <span class="pill ${pCls}">${escHtml(it.verdict || it.severity || '复核意见')}</span>
             </h4>
             ${refLabel ? `<div style="margin-bottom:6px;"><span class="cite-pill" onclick="inspectRef('${escJsArg(refLabel)}')">§ ${escHtml(refLabel)}</span></div>` : ''}
-            <div style="font-size:12px;color:var(--ink-2);line-height:1.62;margin-bottom:8px;">${escHtml(it.detail || it.finding_detail || '')}</div>
+            <div style="font-size:12px;color:var(--ink-2);line-height:1.62;margin-bottom:8px;">${escHtml(it.detail || it.finding || it.finding_detail || '')}</div>
             ${(it.suggested_patch_html || it.suggested_fix) ? `<div class="diff-add" style="font-size:12px;margin-bottom:8px;">${it.suggested_patch_html || escHtml(it.suggested_fix)}</div>` : ''}
             <div class="rubric-actions">
-              ${it.chapter_id ? `<button class="btn btn-xs" onclick="jumpToBlock('${escAttr(it.chapter_id)}','${escAttr(it.block_id || '')}')">定位正文</button>` : ''}
+              ${jumpCh ? `<button class="btn btn-xs" onclick="jumpToBlock('${escAttr(jumpCh)}','${escAttr(it.block_id || '')}')">定位正文</button>` : ''}
               ${canInsert ? `<button class="btn btn-xs btn-slate" id="btn-blind-patch-${idx}" onclick="insertBlindVerdictSuggestion(${idx})">${it._patched_block_id ? '✓ 已生成建议卡（点击定位）' : '＋ 作为建议卡插入正文'}</button>` : ''}
             </div>
           </div>`;
@@ -6540,13 +6997,15 @@
     if (!menu) return;
     const q = filter.trim().toLowerCase();
     const list = SLASH_COMMANDS.filter((c) => !q || (c.cmd + c.desc).toLowerCase().includes(q));
+    STATE.slashFilteredCmds = list;
+    STATE.slashActiveIdx = 0;
     if (!list.length) { closeSlashMenu(); return; }
     let html = '';
     let lastGrp = '';
-    list.forEach((c) => {
+    list.forEach((c, idx) => {
       if (c.grp !== lastGrp) { html += `<div class="slash-grp">${escHtml(c.grp)}</div>`; lastGrp = c.grp; }
       html += `
-        <div class="slash-item" onclick="runSlashFromUi('${escAttr(c.cmd)}')">
+        <div class="slash-item ${idx === 0 ? 'active' : ''}" data-slash-idx="${idx}" onmousedown="event.preventDefault()" onclick="runSlashFromUi('${escAttr(c.cmd)}')">
           <span class="slash-cmd">${escHtml(c.cmd)}</span>
           <span class="slash-desc">${escHtml(c.desc)}</span>
         </div>`;
@@ -6557,8 +7016,21 @@
     menu.classList.add('open');
   }
 
+  function updateSlashMenuSelection() {
+    const menu = $('slash-menu');
+    if (!menu) return;
+    menu.querySelectorAll('.slash-item').forEach((el) => {
+      const idx = Number(el.getAttribute('data-slash-idx'));
+      const active = idx === STATE.slashActiveIdx;
+      el.classList.toggle('active', active);
+      if (active) el.scrollIntoView({ block: 'nearest' });
+    });
+  }
+
   function closeSlashMenu() {
     $('slash-menu')?.classList.remove('open');
+    STATE.slashFilteredCmds = [];
+    STATE.slashActiveIdx = 0;
   }
 
   function openSlashMenuAtBtn(ev) {
@@ -6586,7 +7058,7 @@
 
   async function runSlashCommand(cmd, arg = '') {
     closeSlashMenu();
-    // 1. Call real backend `/api/projects/:id/ai/slash` for full auditability & backend effects
+    // 1. Call real backend `/ai/slash` for full auditability & backend effects
     let backendRes = null;
     try {
       backendRes = await apiFetch(projApi('ai/slash'), {
@@ -6602,7 +7074,9 @@
       toast(`命令 ${cmd} 后端执行提示：${err.message}`, 3000);
     }
 
-    // 2. Execute concrete live UI action paired with backend result
+    const actObj = (backendRes && backendRes.action && typeof backendRes.action === 'object') ? backendRes.action : null;
+
+    // 2. Execute concrete live UI action paired with backend result (ZERO duplicate API calls!)
     switch (cmd) {
       case '/查依据':
         if (arg) {
@@ -6615,33 +7089,95 @@
         break;
       case '/核现行':
         switchRightTab('audit');
-        await runLintScan();
+        if (backendRes && backendRes.ok && backendRes.data && Array.isArray(backendRes.data.findings)) {
+          STATE.lint = backendRes.data;
+          renderAuditPanel();
+          renderVitals();
+          renderEditor();
+        } else {
+          await runLintScan({ silent: true });
+        }
         break;
       case '/查出处': {
         const blk = STATE.blocks.find((b) => b.id === STATE.activeBlockId);
-        const key = (arg && STATE.slotMap[arg]) ? arg
-          : (blk && Array.isArray(blk.slot_keys) && blk.slot_keys[0])
+        const key = (actObj && actObj.slot_key)
+          || ((arg && STATE.slotMap[arg]) ? arg : null)
+          || (blk && Array.isArray(blk.slot_keys) && blk.slot_keys[0])
           || Object.keys(STATE.slotMap)[0];
         if (key) inspectSlot(key);
         else toast('当前暂无可查出处的参数槽位');
         break;
       }
-      case '/插参数':
+      case '/插参数': {
+        const chipHtml = actObj && actObj.html;
+        const slotKey = (actObj && actObj.slot_key) || (arg && STATE.slotMap[arg] ? arg : null);
+        const targetBid = (actObj && actObj.block_id) || STATE.activeBlockId || (STATE.blocks[0] && STATE.blocks[0].id);
+        if ((chipHtml || slotKey) && targetBid) {
+          const targetBlk = STATE.blocks.find((b) => b.id === targetBid);
+          const s = slotKey ? STATE.slotMap[slotKey] : null;
+          const finalChip = chipHtml || `<span class="slot-chip" data-slot-key="${escAttr(slotKey)}" contenteditable="false">${escHtml(s ? formatValWithUnit(s.value, s.unit) : slotKey)}</span>`;
+          if (targetBlk) {
+            try {
+              const nextHtml = `${targetBlk.html_content || ''}<p>【关联参数】${escHtml((s && s.label) || slotKey || '核心指标')}：${finalChip}</p>`;
+              const nextSlots = slotKey ? Array.from(new Set([...(targetBlk.slot_keys || []), slotKey])) : (targetBlk.slot_keys || []);
+              const patchRes = await apiFetch(projApi(`blocks/${encodeURIComponent(targetBlk.id)}`), {
+                method: 'PATCH',
+                body: { html_content: nextHtml, slot_keys: nextSlots },
+              });
+              if (patchRes && patchRes.block) {
+                replaceLocalBlock(patchRes.block);
+                STATE.dirtySnapshots[patchRes.block.id] = patchRes.block.html_content || '';
+              }
+              switchView('editor', { skipReload: true });
+              renderEditor();
+              fetchProvenance();
+              toast(`✓ 已向「${targetBlk.title || targetBlk.id}」插入联动参数芯片`);
+              break;
+            } catch (err) {
+              toast(`插入参数芯片失败：${err.message}`, 3500);
+            }
+          }
+        }
         toggleFactStrip(true);
         break;
+      }
       case '/比差异':
         openNextPendingDiff();
         break;
       case '/重算':
-        await triggerRecalc();
+        if (backendRes && backendRes.ok && backendRes.data) {
+          const d = backendRes.data;
+          const changed = (d.changed_slots || []).map((x) => x.slot_key || x);
+          STATE.changedSlotKeys = new Set(changed);
+          applySlotsPayload(d);
+          await Promise.all([
+            loadChapter(STATE.activeChapterId, { skipViewSwitch: true }),
+            refreshInterfaces(),
+            fetchStandardTables(),
+            fetchProvenance(),
+            fetchSchemes(),
+          ]);
+          renderParamsTable();
+          renderFactStrip();
+          renderVitals();
+          toast(backendRes.message || '✓ calc.py 确定性重算完成');
+        } else {
+          await triggerRecalc();
+        }
         break;
       case '/留白':
+        await Promise.all([
+          refreshChaptersSummary(),
+          loadChapter(STATE.activeChapterId, { skipViewSwitch: true }),
+        ]);
         await jumpToNextPending();
         break;
       case '/精简':
-        if (backendRes && backendRes.ok) {
+        if (backendRes && backendRes.ok === false) {
+          toast(backendRes.llm_error || backendRes.message || 'AI 精简失败', 4000);
+        } else if (backendRes && backendRes.ok) {
           await loadChapter(STATE.activeChapterId, { skipViewSwitch: true });
-          toast(backendRes.message || '已执行 /精简');
+          toast(backendRes.message || '✓ 已执行 /精简');
         } else if (STATE.activeBlockId) {
           await toggleBlockCollapse(STATE.activeBlockId, true);
         } else if (STATE.blocks.length) {
@@ -6649,9 +7185,11 @@
         }
         break;
       case '/展开':
-        if (backendRes && backendRes.ok) {
+        if (backendRes && backendRes.ok === false) {
+          toast(backendRes.llm_error || backendRes.message || 'AI 展开失败', 4000);
+        } else if (backendRes && backendRes.ok) {
           await loadChapter(STATE.activeChapterId, { skipViewSwitch: true });
-          toast(backendRes.message || '已执行 /展开');
+          toast(backendRes.message || '✓ 已执行 /展开');
         } else if (STATE.activeBlockId) {
           await toggleBlockCollapse(STATE.activeBlockId, false);
         } else if (STATE.blocks.length) {
@@ -6660,15 +7198,29 @@
         break;
       case '/锁定':
         if (backendRes && backendRes.ok) {
-          await loadChapter(STATE.activeChapterId, { skipViewSwitch: true });
-          toast(backendRes.message || '已切换段落锁定状态');
+          await Promise.all([
+            loadChapter(STATE.activeChapterId, { skipViewSwitch: true }),
+            fetchProvenance(),
+          ]);
+          if (STATE.rightTab === 'inspector' && STATE.provActiveCat === 'other') {
+            renderOtherProvenance();
+          }
+          toast(backendRes.message || '✓ 已切换段落锁定状态');
         } else {
           toggleActiveBlockLock();
         }
         break;
       case '/审校':
         switchRightTab('audit');
-        await runLintScan();
+        if (backendRes && backendRes.ok && backendRes.data && backendRes.data.summary) {
+          STATE.lint = backendRes.data;
+          renderAuditPanel();
+          renderVitals();
+          renderEditor();
+          toast(backendRes.message || '✓ V1–V10 机检完成');
+        } else {
+          await runLintScan();
+        }
         break;
       case '/提资单':
         openDataRequestModal();
@@ -6685,7 +7237,11 @@
 
     if (backendRes && backendRes.message) {
       STATE.chatMessages.push({ role: 'user', content: `${cmd}${arg ? ' ' + arg : ''}` });
-      STATE.chatMessages.push({ role: 'assistant', content: backendRes.message, meta: { model: 'slash' } });
+      STATE.chatMessages.push({
+        role: 'assistant',
+        content: backendRes.message,
+        meta: { model: 'slash', actions: actObj && actObj.label ? [actObj] : [] },
+      });
       renderChatStream();
     }
   }
@@ -6826,6 +7382,14 @@
     const v = STATE.vitals || {};
     const pm = getPackMeta(STATE.project && STATE.project.pack_id);
     const primaryScale = v.primary_scale_label || formatValWithUnit(v[pm.primarySlot], pm.primaryUnit);
+    const schemesCnt = (STATE.schemesData && Array.isArray(STATE.schemesData.schemes)) ? STATE.schemesData.schemes.length : 0;
+    const sheetLabel = schemesCnt > 0
+      ? `8-Sheet 真公式（T1–T5 + 敏感性 + 08_多方案比选分析）`
+      : `7-Sheet 真公式（T1–T5 + 敏感性矩阵）`;
+    const isReview = STATE.exportMode === 'review';
+    const modeBadge = isReview
+      ? '<span class="pill warn">🔍 内部校审版（含三级校审追溯表）</span>'
+      : '<span class="pill green">📄 送审清洁版（含图表目录·隐去内部留白）</span>';
     $('modal-title').textContent = `导出报批交付件 · ${pname}`;
     $('modal-body').innerHTML = `
       ${(openLints > 0 || pendingDiffs > 0) ? `
@@ -6836,8 +7400,8 @@
           </div>
         </div>` : ''}
       <div class="skel-box">
-        <div class="skel-row"><span><strong>1. 政府报批 Word 详稿（.docx）</strong>：${escHtml(pname)}可行性研究报告.docx</span><span class="pill ok">含 3 幅高清图表</span></div>
-        <div class="skel-row"><span><strong>2. 公式版财务评价底稿（.xlsx）</strong>：7-Sheet 真公式（T1–T5 + 敏感性矩阵）</span><span class="pill ok">Live Formulas</span></div>
+        <div class="skel-row"><span><strong>1. 政府报批 Word 详稿（.docx）</strong>：${escHtml(pname)}可行性研究报告.docx</span>${modeBadge}</div>
+        <div class="skel-row"><span><strong>2. 公式版财务评价底稿（.xlsx）</strong>：${escHtml(sheetLabel)}</span><span class="pill ok">${schemesCnt > 0 ? '8-Sheet Live' : '7-Sheet Live'}</span></div>
         <div class="skel-row"><span><strong>3. 一键报批归档包（.zip）</strong>：Word + Excel + 提资单 + 审校简报 + 图表原图</span><span class="pill green">完整归档</span></div>
         <div class="skel-row"><span><strong>核心口径</strong>：${escHtml(primaryScale)} · ${formatNum(v.total_area)}m² · 总投资 ${formatNum(v.total_investment)}万元</span><span class="pill ok">单一真相源同步</span></div>
         <div class="skel-row"><span><strong>质量状态</strong>：硬伤 ${openLints} 处 · 留白 ${pendingBlocks} 处 · 接口单待签 ${pendingInterfaces} 项</span><span class="pill ${(openLints + pendingBlocks + pendingInterfaces) === 0 ? 'green' : 'warn'}">${(openLints + pendingBlocks + pendingInterfaces) === 0 ? '全绿就绪' : '可先导预览'}</span></div>
@@ -7291,14 +7855,147 @@
   function toggleLeftRail() { $('body-grid')?.classList.toggle('left-collapsed'); }
   function toggleRightRail() { $('body-grid')?.classList.toggle('right-collapsed'); }
 
-  function execFormat(cmd, val = null) {
-    document.execCommand(cmd, false, val);
-    if (STATE.activeBlockId) STATE.userEditedBlocks.add(STATE.activeBlockId);
-    toast('已应用排版格式（失焦后自动保存）');
+  function focusCopilotTab() {
+    const grid = $('body-grid');
+    const isCollapsed = grid && grid.classList.contains('right-collapsed');
+    if (isCollapsed || STATE.rightTab !== 'assistant') {
+      switchRightTab('assistant');
+    } else {
+      toggleRightRail();
+    }
   }
 
-  async function jumpToBlock(chapterId, blockId) {
-    if (chapterId && chapterId !== STATE.activeChapterId) {
+  function resolveSelectionBlockId() {
+    const sel = window.getSelection();
+    if (sel && sel.anchorNode) {
+      const el = sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement;
+      const body = el && el.closest ? el.closest('.block-body') : null;
+      if (body && body.getAttribute('data-block-id')) {
+        return body.getAttribute('data-block-id');
+      }
+      const blk = el && el.closest ? el.closest('.block') : null;
+      if (blk && blk.getAttribute('data-block-id')) {
+        return blk.getAttribute('data-block-id');
+      }
+    }
+    return STATE.activeBlockId;
+  }
+
+  function lockSelectedBlock() {
+    const bid = resolveSelectionBlockId();
+    if (!bid) {
+      toast('请先点击或选中一个正文段落');
+      return;
+    }
+    STATE.activeBlockId = bid;
+    toggleBlockLock(bid);
+  }
+
+  function saveEditorSelection() {
+    const sel = window.getSelection();
+    const ed = $('editor-root');
+    if (sel && sel.rangeCount > 0 && ed && sel.anchorNode && ed.contains(sel.anchorNode)) {
+      STATE.savedRange = sel.getRangeAt(0).cloneRange();
+      const bid = resolveSelectionBlockId();
+      if (bid) STATE.activeBlockId = bid;
+    }
+  }
+
+  function restoreEditorSelection() {
+    if (!STATE.savedRange) return false;
+    try {
+      const sel = window.getSelection();
+      if (!sel) return false;
+      sel.removeAllRanges();
+      sel.addRange(STATE.savedRange);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function applyHeadingFormat(tag) {
+    if (!tag) return;
+    const restored = restoreEditorSelection();
+    const bid = resolveSelectionBlockId();
+    if (!restored && bid) {
+      const bodyEl = $(`block-body-${bid}`);
+      if (bodyEl) bodyEl.focus();
+    }
+    await execFormat('formatBlock', `<${String(tag).replace(/[<>]/g, '')}>`);
+  }
+
+  async function execFormat(cmd, val = null) {
+    let bid = resolveSelectionBlockId();
+    const ed = $('editor-root');
+    const sel = window.getSelection();
+    const selInEditor = Boolean(sel && sel.rangeCount > 0 && ed && sel.anchorNode && ed.contains(sel.anchorNode));
+    if (!selInEditor) {
+      const restored = restoreEditorSelection();
+      if (restored) {
+        bid = resolveSelectionBlockId();
+      } else if (bid) {
+        const bodyEl = $(`block-body-${bid}`);
+        if (bodyEl) {
+          bodyEl.focus();
+          const range = document.createRange();
+          range.selectNodeContents(bodyEl);
+          const s = window.getSelection();
+          if (s) { s.removeAllRanges(); s.addRange(range); }
+        }
+      }
+    }
+
+    if (!bid) {
+      toast('请先点击或选中一个正文段落后再应用格式');
+      return;
+    }
+    const bodyEl = $(`block-body-${bid}`);
+    if (!bodyEl) return;
+
+    const beforeHtml = sanitizeBlockHtmlForSave(bodyEl.innerHTML);
+    let ok = false;
+    try {
+      ok = document.execCommand(cmd, false, val);
+    } catch (_) {
+      ok = false;
+    }
+    const afterHtml = sanitizeBlockHtmlForSave(bodyEl.innerHTML);
+
+    if (!ok && afterHtml === beforeHtml) {
+      toast('未检测到可应用的选区格式，请先选中正文文字');
+      return;
+    }
+
+    if (afterHtml !== beforeHtml) {
+      STATE.dirtySnapshots[bid] = afterHtml;
+      STATE.userEditedBlocks.delete(bid);
+      try {
+        const res = await apiFetch(projApi(`blocks/${encodeURIComponent(bid)}`), {
+          method: 'PATCH',
+          body: { html_content: afterHtml },
+        });
+        if (res && res.block) replaceLocalBlock(res.block);
+        const blkEl = $(`block-${bid}`);
+        if (blkEl && res && res.block && res.block.locked) {
+          blkEl.classList.add('human-locked');
+          const badge = blkEl.querySelector('.lock-badge');
+          if (badge) { badge.classList.add('locked', 'is-locked'); badge.textContent = '🔒 人工已锁定'; }
+        }
+        fetchQualityMetrics(false);
+        fetchProvenance();
+        toast('✓ 已应用排版格式并实时保存');
+      } catch (err) {
+        toast(`保存排版格式失败：${err.message}`, 3500);
+      }
+    } else {
+      STATE.userEditedBlocks.add(bid);
+      toast('✓ 已应用排版格式');
+    }
+  }
+
+  async function jumpToBlock(chapterId, blockId, opts = {}) {
+    if (chapterId && (opts.forceReload || chapterId !== STATE.activeChapterId)) {
       await loadChapter(chapterId);
     } else if (STATE.view !== 'editor') {
       switchView('editor', { skipReload: true });
@@ -7347,12 +8044,42 @@
       }
     });
 
-    // Delegated click handler for SlotChip (opens 4-type Provenance Drawer) & CitationPill (opens 📏 约束)
+    // Listen for WorkDSH host acknowledgement for native experts navigation
+    window.addEventListener('message', (ev) => {
+      const data = ev && ev.data;
+      if (data && data.type === '1212zz:navigate-experts-ack' && data.handled) {
+        STATE.nativeExpertsAcked = true;
+        toast('✓ 已切换至 WorkDSH 原生 1212zz 专家面板');
+      }
+    });
+
+    // Auto-save inline HTML table cell edits via bubbling focusout (DOM blur doesn't bubble from nested td!)
+    document.addEventListener('focusout', (e) => {
+      const cell = e.target && e.target.closest ? e.target.closest('td.editable-cell, th.editable-cell') : null;
+      if (!cell) return;
+      const bodyEl = cell.closest('.block-body');
+      if (!bodyEl || !$('editor-root')?.contains(bodyEl)) return;
+      const bid = bodyEl.getAttribute('data-block-id');
+      if (!bid) return;
+      const nextEl = e.relatedTarget;
+      if (nextEl && bodyEl.contains(nextEl)) return;
+      if (STATE.userEditedBlocks.has(bid)) {
+        handleBlockBlur(bid, bodyEl);
+      }
+    });
+
+    // Delegated click handler for SlotChip (debounced 220ms vs dblclick!) & CitationPill (opens 📏 约束)
     document.addEventListener('click', (e) => {
       const chip = e.target.closest ? e.target.closest('.slot-chip') : null;
       if (chip && $('editor-root')?.contains(chip)) {
         const key = chip.getAttribute('data-slot-key');
-        if (key) inspectSlot(key);
+        if (key) {
+          clearTimeout(STATE.slotClickTimer);
+          STATE.slotClickTimer = setTimeout(() => {
+            STATE.slotClickTimer = null;
+            inspectSlot(key);
+          }, 220);
+        }
         return;
       }
       const cite = e.target.closest ? e.target.closest('.cite-pill') : null;
@@ -7376,21 +8103,26 @@
       if (em && em.classList.contains('open') && !em.contains(e.target) && !$('export-switcher')?.contains(e.target)) closeExportMenu();
     });
 
-    // Double-click on SlotChip opens quick inline micro-edit popover
+    // Double-click on SlotChip cancels single-click drawer open & opens inline micro-edit popover cleanly
     document.addEventListener('dblclick', (e) => {
       const chip = e.target.closest ? e.target.closest('.slot-chip') : null;
       if (chip && $('editor-root')?.contains(chip)) {
+        clearTimeout(STATE.slotClickTimer);
+        STATE.slotClickTimer = null;
         const key = chip.getAttribute('data-slot-key');
         if (key) openSlotPopover({ target: chip, stopPropagation: () => e.stopPropagation() }, key);
       }
     });
 
-    // Floating text-selection formatting bubble in editor
+    // Floating text-selection formatting bubble in editor + save selection Range
     document.addEventListener('mouseup', () => {
       setTimeout(() => {
         const sel = window.getSelection();
         const txt = sel ? sel.toString().trim() : '';
         const ed = $('editor-root');
+        if (sel && sel.rangeCount > 0 && ed && sel.anchorNode && ed.contains(sel.anchorNode)) {
+          saveEditorSelection();
+        }
         if (txt.length > 1 && ed && sel.anchorNode && ed.contains(sel.anchorNode)) {
           const r = sel.getRangeAt(0).getBoundingClientRect();
           const b = $('sel-bubble');
@@ -7405,17 +8137,58 @@
       }, 15);
     });
 
-    // `/` trigger inside contenteditable blocks
+    // `/` trigger inside contenteditable blocks: strip stray `/` cleanly so paragraph is NOT corrupted or false-locked!
     document.addEventListener('keyup', (e) => {
       if (e.key === '/' && e.target && e.target.isContentEditable) {
         const sel = window.getSelection();
         const rect = sel && sel.rangeCount ? sel.getRangeAt(0).getBoundingClientRect() : e.target.getBoundingClientRect();
+        // Remove the literal `/` just typed at caret
+        if (sel && sel.rangeCount > 0 && sel.isCollapsed && sel.anchorNode && sel.anchorNode.nodeType === 3) {
+          const txtNode = sel.anchorNode;
+          const off = sel.anchorOffset;
+          if (off > 0 && txtNode.textContent[off - 1] === '/') {
+            txtNode.deleteData(off - 1, 1);
+            const r = document.createRange();
+            r.setStart(txtNode, off - 1);
+            r.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(r);
+          }
+        }
+        const bodyEl = e.target.closest ? e.target.closest('.block-body') : null;
+        if (bodyEl) {
+          const bid = bodyEl.getAttribute('data-block-id');
+          if (bid && sanitizeBlockHtmlForSave(bodyEl.innerHTML) === (STATE.dirtySnapshots[bid] ?? '')) {
+            STATE.userEditedBlocks.delete(bid);
+          }
+        }
         renderSlashMenu('', rect.left || 360, (rect.bottom || 220) + 8);
       }
     });
 
-    // Global keyboard shortcuts: Cmd/Ctrl+K -> Quick Ref, Escape -> Close Overlays
+    // Global keyboard shortcuts: Cmd/Ctrl+K -> Quick Ref, Slash menu arrows, Escape -> Close Overlays
     document.addEventListener('keydown', (e) => {
+      const sm = $('slash-menu');
+      if (sm && sm.classList.contains('open') && STATE.slashFilteredCmds.length && document.activeElement !== $('chat-input')) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          STATE.slashActiveIdx = (STATE.slashActiveIdx + 1) % STATE.slashFilteredCmds.length;
+          updateSlashMenuSelection();
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          STATE.slashActiveIdx = (STATE.slashActiveIdx - 1 + STATE.slashFilteredCmds.length) % STATE.slashFilteredCmds.length;
+          updateSlashMenuSelection();
+          return;
+        }
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          const picked = STATE.slashFilteredCmds[STATE.slashActiveIdx];
+          if (picked) runSlashFromUi(picked.cmd);
+          return;
+        }
+      }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         openQuickRefModal();
@@ -7436,6 +8209,7 @@
     projApi,
     downloadBinary,
     selectProject,
+    deleteProjectItem,
     toggleProjectMenu,
     closeProjectMenu,
     toggleExportMenu,
@@ -7453,7 +8227,9 @@
     switchRightTab,
     toggleLeftRail,
     toggleRightRail,
+    focusCopilotTab,
     toggleFolder,
+    deleteFileItem,
     loadChapter,
     setStageFilter,
     setStdLens,
@@ -7461,7 +8237,10 @@
     toggleLensBar,
     toggleFactStrip,
     toggleRevisionMode,
+    saveEditorSelection,
+    applyHeadingFormat,
     execFormat,
+    lockSelectedBlock,
     triggerProjectFileUpload,
     openUploadScopeModal,
     triggerUploadModalFilePicker,
@@ -7489,6 +8268,8 @@
     toggleActiveBlockLock,
     batchLockChapter,
     toggleBlockCollapse,
+    deleteBlockItem,
+    aiRewriteBlankBlock,
     acceptSuggestion,
     dismissSuggestion,
     fillBlankSlot,
@@ -7503,6 +8284,7 @@
     toggleSlotLock,
     triggerRecalc,
     freezeAllSlots,
+    unfreezeAllSlots,
     switchParamsSubTab,
     fetchStandardTables,
     fetchStandardCharts,
@@ -7564,8 +8346,12 @@
     runLintScan,
     fixAllLintIssues,
     addCustomReviewItem,
+    runExistingRubric,
+    deleteRubricItem,
     togglePinRubric,
     applyRubricPatch,
+    openNewInterfaceModal,
+    submitNewInterface,
     signInterfaceContract,
     runBlindReview,
     insertBlindVerdictSuggestion,

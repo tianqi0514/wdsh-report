@@ -329,6 +329,7 @@ class WorkbenchApp:
         all_files = self.db.list_files(project_id)
         applied_count = 0
         ask_client_count = 0
+        skipped_locked_slots: List[str] = []
         explicit_changed: Dict[str, Tuple[Any, Any]] = {}
         superseded_names = set()
 
@@ -344,10 +345,15 @@ class WorkbenchApp:
                     continue
             if dec not in {"adopt", "keep", "ask_client"}:
                 dec = "keep"
-            self.db.update_file_diff_decision(project_id, d["id"], dec)
 
             if dec == "adopt":
                 cur_slot = self.db.get_slot(project_id, d["slot_key"])
+                if cur_slot and cur_slot.get("locked"):
+                    # Enforce slot freeze lock: never overwrite a frozen parameter silently
+                    self.db.update_file_diff_decision(project_id, d["id"], "keep")
+                    skipped_locked_slots.append(d["slot_key"])
+                    continue
+                self.db.update_file_diff_decision(project_id, d["id"], "adopt")
                 old_val = cur_slot["value"] if cur_slot else d.get("old_val")
                 old_src = (cur_slot or {}).get("source_file", "")
                 if old_src and old_src != file_rec["filename"]:
@@ -367,29 +373,42 @@ class WorkbenchApp:
                 explicit_changed[d["slot_key"]] = (old_val, d["new_val"])
                 applied_count += 1
             elif dec == "ask_client":
+                self.db.update_file_diff_decision(project_id, d["id"], "ask_client")
                 ask_client_count += 1
+            else:
+                self.db.update_file_diff_decision(project_id, d["id"], "keep")
 
         # Mark superseded older files that were replaced by this newer document
         for fl in all_files:
             if fl["id"] != file_id and fl["status"] == "active" and fl["filename"] in superseded_names:
                 self.db.update_file_status(project_id, fl["id"], status="superseded", note=f"已被《{file_rec['filename']}》更新替代")
 
-        self.db.update_file_status(project_id, file_id, status="active", note=f"已确认应用 {applied_count} 项")
+        note_parts = [f"已确认应用 {applied_count} 项"]
+        if skipped_locked_slots:
+            note_parts.append(f"跳过已锁定参数 {len(skipped_locked_slots)} 项")
+        self.db.update_file_status(project_id, file_id, status="active", note="，".join(note_parts))
         recalc = calc_mod.recalc_project(self.db, project_id, explicit_changed=explicit_changed, create_suggestions_for_locked=True)
         self.db.log_decision(
             project_id,
             "apply_file_diffs",
             "file",
             file_id,
-            {"applied_count": applied_count, "ask_client_count": ask_client_count, "changed_keys": list(explicit_changed.keys())},
+            {
+                "applied_count": applied_count,
+                "ask_client_count": ask_client_count,
+                "skipped_locked_slots": skipped_locked_slots,
+                "changed_keys": list(explicit_changed.keys()),
+            },
             actor="human",
         )
         return {
             "applied_count": applied_count,
             "ask_client_count": ask_client_count,
+            "skipped_locked_slots": skipped_locked_slots,
             "recalc": recalc,
             "slots": recalc["slots"],
             "vitals": recalc["vitals"],
+            "sensitivity": recalc["sensitivity"],
         }
 
     def _match_comment_to_block(
@@ -675,40 +694,60 @@ class WorkbenchApp:
 
         if sub == "/clone-demo" and method == "POST":
             data = _json_body()
-            if pid == "liangma-demo" and not data.get("as_new"):
+            if pid == "liangma-demo" and bool(data.get("reset_in_place")):
                 proj = self.db.seed_demo_project(project_id="liangma-demo", is_demo=True)
             else:
-                clone_name = str(data.get("name") or "朝阳区将台乡亮马J新建学校（副本）").strip()
+                clone_name = str(
+                    data.get("name") or f"朝阳区将台乡亮马J新建学校（副本 {time.strftime('%m%d-%H%M')}）"
+                ).strip()
                 proj = self.db.seed_demo_project(project_id=make_id("proj"), name=clone_name, is_demo=False)
             return _ok({"project": proj}, status=201)
 
         if sub == "/import-mock-materials" and method == "POST":
-            self._require_project(pid)
+            proj = self._require_project(pid)
+            pack_id = str(proj.get("pack_id") or "edu-school").strip()
+            if pack_id != "edu-school":
+                raise APIError(
+                    f"当前业务包（{pack_id}）暂无预置样板提资包，请上传您自己的真实 PDF/DOCX/XLSX 提资文件。",
+                    status=400,
+                    code="NO_PACK_SAMPLE",
+                )
             data = _json_body()
             requested = set(data.get("files") or [])
-            mock_dir = self.config.mock_dir
+            candidate_dirs = [
+                self.config.mock_dir,
+                Path(__file__).resolve().parent.parent / "mock-intake-kit" / "丰台丽泽九年一贯制学校-全套模拟提资包",
+            ]
+            sample_dir: Optional[Path] = None
+            for d in candidate_dirs:
+                if d and d.exists() and d.is_dir():
+                    sample_dir = d
+                    break
             imported: List[Dict[str, Any]] = []
-            if mock_dir.exists() and mock_dir.is_dir():
-                for fp in sorted(mock_dir.rglob("*")):
+            if sample_dir is not None:
+                for fp in sorted(sample_dir.rglob("*")):
                     if not fp.is_file():
                         continue
                     if fp.suffix.lower() not in {".pdf", ".docx", ".xlsx", ".md", ".txt"}:
                         continue
                     if requested and fp.name not in requested:
                         continue
-                    imported.append(self._intake_single_file(pid, fp.name, fp.read_bytes(), folder_cat="方案设计提资"))
+                    imported.append(
+                        self._intake_single_file(
+                            pid,
+                            fp.name,
+                            fp.read_bytes(),
+                            folder_cat=_classify_folder_cat(fp.name),
+                        )
+                    )
                     if len(imported) >= 8:
                         break
             if not imported:
-                # Built-in fallback sample material if mock_dir is empty locally
-                sample_md = (
-                    "# 亮马J新建学校模拟提资文件\n"
-                    "建设规模：新建24班完全中学，每班45人。\n"
-                    "总用地面积24000m²，地上建筑面积19200m²，地下建筑面积8228m²，建筑控制高度18m。\n"
-                    "工程费用20491.64万元，工程建设其他费1904.13万元，建设工期28个月，人防停车位45个。\n"
-                    "地基承载力特征值 fak=185 kPa，地源热泵负荷502kW。\n"
-                ).encode("utf-8")
-                imported.append(self._intake_single_file(pid, "模拟提资包_方案设计说明.md", sample_md, folder_cat="方案设计提资"))
+                raise APIError(
+                    "未找到教育学校预置模拟提资包目录（请直接上传您的 PDF/DOCX/XLSX 提资文件或检查 W1212_MOCK_DIR）。",
+                    status=400,
+                    code="NO_PACK_SAMPLE",
+                )
             return _ok({"imported": imported, "count": len(imported)})
 
         # ---- v0.7.0 PROVENANCE & SCOPED UPLOAD OPTIONS ----
@@ -972,6 +1011,16 @@ class WorkbenchApp:
             fid = urllib.parse.unquote(m_fapply.group(1))
             return _ok(self._apply_file_diffs(pid, fid, _json_body()))
 
+        m_fdel = re.match(r"^/files/([^/]+)$", sub)
+        if m_fdel and method == "DELETE":
+            self._require_project(pid)
+            fid = urllib.parse.unquote(m_fdel.group(1))
+            removed = self.db.delete_file(pid, fid)
+            if not removed:
+                raise APIError(f"文件不存在: {fid}", status=404, code="FILE_NOT_FOUND")
+            self.db.log_decision(pid, "delete_file", "file", fid, {"filename": removed.get("filename", "")}, actor="human")
+            return _ok({"ok": True, "deleted": fid, "file": removed, "files": self.db.list_files(pid)})
+
         # ---- SLOTS & RECALC ----
         if sub == "/slots" and method == "GET":
             proj = self._require_project(pid)
@@ -986,10 +1035,34 @@ class WorkbenchApp:
             )
 
         if sub == "/slots/freeze-all" and method == "POST":
-            self._require_project(pid)
+            proj = self._require_project(pid)
             cnt = self.db.freeze_all_slots(pid)
             self.db.log_decision(pid, "freeze_all_slots", "slots", pid, {"frozen_count": cnt}, actor="human")
-            return _ok({"frozen_count": cnt, "slots": self.db.list_slots(pid)})
+            slots = self.db.list_slots(pid)
+            smap = {s["slot_key"]: s for s in slots}
+            return _ok(
+                {
+                    "frozen_count": cnt,
+                    "slots": slots,
+                    "vitals": calc_mod.compute_vitals(self.db, pid),
+                    "sensitivity": calc_mod.compute_sensitivity(smap, pack_id=proj.get("pack_id") or "edu-school"),
+                }
+            )
+
+        if sub == "/slots/unfreeze-all" and method == "POST":
+            proj = self._require_project(pid)
+            cnt = self.db.unfreeze_all_slots(pid)
+            self.db.log_decision(pid, "unfreeze_all_slots", "slots", pid, {"unfrozen_count": cnt}, actor="human")
+            slots = self.db.list_slots(pid)
+            smap = {s["slot_key"]: s for s in slots}
+            return _ok(
+                {
+                    "unfrozen_count": cnt,
+                    "slots": slots,
+                    "vitals": calc_mod.compute_vitals(self.db, pid),
+                    "sensitivity": calc_mod.compute_sensitivity(smap, pack_id=proj.get("pack_id") or "edu-school"),
+                }
+            )
 
         m_slot = re.match(r"^/slots/([^/]+)$", sub)
         if m_slot and method in {"PATCH", "PUT"}:
@@ -998,6 +1071,16 @@ class WorkbenchApp:
             data = _json_body()
             cur = self.db.get_slot(pid, sk)
             old_val = cur["value"] if cur else None
+            # Enforce locked parameter freeze guard
+            if cur and cur.get("locked") and "value" in data and data.get("locked") is not False:
+                new_cmp = "" if data.get("value") is None else str(data.get("value")).strip()
+                old_cmp = "" if old_val is None else str(old_val).strip()
+                if new_cmp != old_cmp:
+                    raise APIError(
+                        f"参数「{cur.get('label') or sk}」已冻结锁定，请先解锁后再修改数值。",
+                        status=409,
+                        code="SLOT_LOCKED",
+                    )
             update_fields: Dict[str, Any] = {}
             for k in ("label", "unit", "group_name", "locked", "source_file", "source_page", "source_quote", "status"):
                 if k in data:
@@ -1014,6 +1097,36 @@ class WorkbenchApp:
                 explicit_changed[sk] = (old_val, new_val)
 
             slot = self.db.upsert_slot(pid, sk, **update_fields)
+            # Keep 9-year school class_count <-> primary_classes + middle_classes synced cleanly
+            if sk == "class_count" and "value" in data:
+                new_cc = calc_mod.parse_numeric(data["value"])
+                p_cur = self.db.get_slot(pid, "primary_classes")
+                m_cur = self.db.get_slot(pid, "middle_classes")
+                p_val = calc_mod.parse_numeric(p_cur["value"]) if p_cur else None
+                m_val = calc_mod.parse_numeric(m_cur["value"]) if m_cur else None
+                if new_cc is not None and (p_val is not None or m_val is not None):
+                    pm_sum = (p_val or 0.0) + (m_val or 0.0)
+                    if pm_sum > 0 and abs(new_cc - pm_sum) > 1e-6:
+                        scale = new_cc / pm_sum
+                        new_p = int(round((p_val or 0.0) * scale)) if p_val is not None else 0
+                        new_m = max(0, int(round(new_cc)) - new_p) if m_val is not None else 0
+                        if p_cur is not None and not p_cur.get("locked"):
+                            self.db.upsert_slot(pid, "primary_classes", value=str(new_p), status="confirmed", owner="human", source_file=update_fields.get("source_file", "人工就地调整"))
+                            explicit_changed["primary_classes"] = (p_cur["value"], str(new_p))
+                        if m_cur is not None and not m_cur.get("locked"):
+                            self.db.upsert_slot(pid, "middle_classes", value=str(new_m), status="confirmed", owner="human", source_file=update_fields.get("source_file", "人工就地调整"))
+                            explicit_changed["middle_classes"] = (m_cur["value"], str(new_m))
+            elif sk in {"primary_classes", "middle_classes"} and "value" in data:
+                p_cur = self.db.get_slot(pid, "primary_classes")
+                m_cur = self.db.get_slot(pid, "middle_classes")
+                p_val = calc_mod.parse_numeric(p_cur["value"]) if p_cur else 0.0
+                m_val = calc_mod.parse_numeric(m_cur["value"]) if m_cur else 0.0
+                if p_val is not None or m_val is not None:
+                    new_total_cc = int(round((p_val or 0.0) + (m_val or 0.0)))
+                    cc_cur = self.db.get_slot(pid, "class_count")
+                    if cc_cur is None or not cc_cur.get("locked"):
+                        self.db.upsert_slot(pid, "class_count", value=str(new_total_cc), unit="班", status="confirmed", owner="human", source_file=update_fields.get("source_file", "人工就地调整"))
+                        explicit_changed["class_count"] = (cc_cur["value"] if cc_cur else None, str(new_total_cc))
             # Keep duration_months synced when caller updates construction_period_months / construction_period
             if sk in {"construction_period_months", "construction_period"} and "value" in data:
                 dur_cur = self.db.get_slot(pid, "duration_months")
@@ -1036,6 +1149,7 @@ class WorkbenchApp:
                     "recalc": recalc,
                     "vitals": recalc["vitals"],
                     "slots": recalc["slots"],
+                    "sensitivity": recalc["sensitivity"],
                     "impacted_blocks": recalc["impacted_blocks"],
                     "triggered_interfaces": recalc["triggered_interfaces"],
                 }
@@ -1257,6 +1371,9 @@ class WorkbenchApp:
                     upd["owner"] = "human"
                 if "locked" not in data:
                     upd["locked"] = True
+            # Auto-clear stale blank_meta when a block transitions to ready
+            if data.get("stage") == "ready" and "blank_meta" not in data:
+                upd["blank_meta"] = None
             prev_locked = bool(existing.get("locked"))
             target_locked = bool(upd["locked"]) if "locked" in upd else prev_locked
             if target_locked != prev_locked:
@@ -1282,6 +1399,73 @@ class WorkbenchApp:
                 blk = self.db.upsert_block(pid, upd)
             self.db.log_decision(pid, "edit_block", "block", bid, {"keys": list(data.keys())}, actor="human")
             return _ok({"block": blk, "vitals": calc_mod.compute_vitals(self.db, pid)})
+
+        if m_blk and method == "DELETE":
+            self._require_project(pid)
+            bid = urllib.parse.unquote(m_blk.group(1))
+            existing = self.db.get_block(pid, bid)
+            if not existing:
+                raise APIError(f"正文块不存在: {bid}", status=404, code="BLOCK_NOT_FOUND")
+            force_raw = (query.get("force", [""])[0] or "").strip().lower()
+            force = force_raw in {"1", "true", "yes"}
+            if existing.get("locked") and not force:
+                raise APIError(
+                    f"段落「{existing.get('title') or bid}」已人工定稿锁定，请先解锁后再删除。",
+                    status=409,
+                    code="BLOCK_LOCKED",
+                )
+            self.db.delete_block(pid, bid)
+            self.db.log_decision(
+                pid,
+                "delete_block",
+                "block",
+                bid,
+                {"chapter_id": existing["chapter_id"], "title": existing.get("title", ""), "force": force},
+                actor="human",
+            )
+            return _ok(
+                {
+                    "ok": True,
+                    "deleted": bid,
+                    "chapter_id": existing["chapter_id"],
+                    "vitals": calc_mod.compute_vitals(self.db, pid),
+                }
+            )
+
+        m_blk_rw = re.match(r"^/blocks/([^/]+)/rewrite$", sub)
+        if m_blk_rw and method == "POST":
+            self._require_project(pid)
+            bid = urllib.parse.unquote(m_blk_rw.group(1))
+            existing = self.db.get_block(pid, bid)
+            if not existing:
+                raise APIError(f"正文块不存在: {bid}", status=404, code="BLOCK_NOT_FOUND")
+            data = _json_body()
+            action = str(data.get("action") or "simplify").strip().lower()
+            if action not in {"simplify", "expand", "fill_blank", "custom"}:
+                action = "custom"
+            instruction = str(data.get("instruction") or "").strip()
+            if not hasattr(self.ai, "rewrite_block"):
+                raise APIError("当前 AI 引擎尚未启用段落改写能力。", status=501, code="REWRITE_UNAVAILABLE")
+            res = self.ai.rewrite_block(pid, bid, action=action, instruction=instruction) or {}
+            refreshed = self.db.get_block(pid, bid) or existing
+            self.db.log_decision(
+                pid,
+                "rewrite_block",
+                "block",
+                bid,
+                {"action": action, "locked": bool(existing.get("locked")), "instruction": instruction[:120]},
+                actor="human",
+            )
+            return _ok(
+                {
+                    **res,
+                    "ok": bool(res.get("ok", True)),
+                    "action": action,
+                    "block": res.get("block") or refreshed,
+                    "suggestion": res.get("suggestion") or refreshed.get("suggestion"),
+                    "vitals": calc_mod.compute_vitals(self.db, pid),
+                }
+            )
 
         m_blk_lock = re.match(r"^/blocks/([^/]+)/lock$", sub)
         if m_blk_lock and method == "POST":
@@ -1536,7 +1720,7 @@ class WorkbenchApp:
 
         if sub == "/audit/lint/fix-all" and method == "POST":
             self._require_project(pid)
-            return _ok(verify_mod.fix_lint_issues(self.db, pid, respect_lock=False))
+            return _ok(verify_mod.fix_lint_issues(self.db, pid, respect_lock=True))
 
         if sub == "/audit/rubrics" and method == "GET":
             self._require_project(pid)
@@ -1595,6 +1779,47 @@ class WorkbenchApp:
             self.db.log_decision(pid, "pin_rubric", "rubric", rid, {"pinned": new_pinned, "yaml_synced": synced}, actor="human")
             return _ok({"rubric": rubric, "yaml_synced": synced})
 
+        m_rub_del = re.match(r"^/audit/rubrics/([^/]+)$", sub)
+        if m_rub_del and method == "DELETE":
+            self._require_project(pid)
+            rid = urllib.parse.unquote(m_rub_del.group(1))
+            deleted = self.db.delete_rubric(pid, rid)
+            if not deleted:
+                raise APIError(f"审校条目不存在: {rid}", status=404, code="RUBRIC_NOT_FOUND")
+            self.db.log_decision(pid, "delete_rubric", "rubric", rid, {}, actor="human")
+            return _ok({"ok": True, "deleted": rid, "rubrics": self.db.list_rubrics(pid)})
+
+        m_rub_run = re.match(r"^/audit/rubrics/([^/]+)/run$", sub)
+        if m_rub_run and method == "POST":
+            self._require_project(pid)
+            rid = urllib.parse.unquote(m_rub_run.group(1))
+            rubric = self.db.get_rubric(pid, rid)
+            if not rubric:
+                raise APIError(f"审校条目不存在: {rid}", status=404, code="RUBRIC_NOT_FOUND")
+            if hasattr(self.ai, "run_custom_rubric"):
+                try:
+                    try:
+                        ai_res = self.ai.run_custom_rubric(pid, rubric, existing_rubric_id=rid) or {}
+                    except TypeError:
+                        ai_res = self.ai.run_custom_rubric(pid, rubric) or {}
+                    rubric = self.db.update_rubric(
+                        pid,
+                        rid,
+                        status=str(ai_res.get("status") or "warn"),
+                        finding_detail=str(ai_res.get("finding_detail") or ""),
+                        suggested_patch_block_id=str(ai_res.get("suggested_patch_block_id") or ""),
+                        suggested_patch_html=str(ai_res.get("suggested_patch_html") or ""),
+                    ) or rubric
+                except Exception as exc:
+                    rubric = self.db.update_rubric(
+                        pid,
+                        rid,
+                        status="warn",
+                        finding_detail=f"AI 审校执行失败: {exc}",
+                    ) or rubric
+            self.db.log_decision(pid, "run_rubric", "rubric", rid, {"status": rubric.get("status")}, actor="human")
+            return _ok({"rubric": rubric})
+
         m_rub_patch = re.match(r"^/audit/rubrics/([^/]+)/apply-patch$", sub)
         if m_rub_patch and method == "POST":
             self._require_project(pid)
@@ -1602,32 +1827,93 @@ class WorkbenchApp:
             rubric = self.db.get_rubric(pid, rid)
             if not rubric:
                 raise APIError(f"审校条目不存在: {rid}", status=404, code="RUBRIC_NOT_FOUND")
-            patch_html = rubric.get("suggested_patch_html") or ""
+            patch_html = (rubric.get("suggested_patch_html") or "").strip()
             if not patch_html:
-                raise APIError("该审校条目暂无可插入的补强段落", status=400, code="NO_PATCH")
-            target_bid = rubric.get("suggested_patch_block_id") or ""
+                raise APIError("该审校条目暂无可挂载的补强段落", status=400, code="NO_PATCH")
+
+            # Resolve target block deterministically (explicit block_id -> best block in scope_chapters -> first project block)
+            target_bid = str(rubric.get("suggested_patch_block_id") or "").strip()
             target_blk = self.db.get_block(pid, target_bid) if target_bid else None
-            target_ch = target_blk["chapter_id"] if target_blk else (rubric.get("scope_chapters", "ch05").split(",")[0].strip() or "ch05")
-            if not re.match(r"^ch\d{2}$", target_ch):
-                target_ch = "ch05"
-            # Preserve V7 human lock: create a new supplementary block in target chapter (or attach suggestion if requested)
-            m_title = re.search(r"<strong>([^<]+)</strong>", patch_html)
-            title = m_title.group(1).rstrip("：:") if m_title else f"专家审校补强：{rubric['category']}"
-            new_blk = self.db.upsert_block(
+            scope_list = [c.strip() for c in str(rubric.get("scope_chapters") or "ch05").split(",") if re.match(r"^ch\d{2}$", c.strip())]
+            if target_blk is None:
+                cand_blocks: List[Dict[str, Any]] = []
+                for sc_ch in (scope_list or ["ch05"]):
+                    cand_blocks.extend(self.db.get_chapter_blocks(pid, sc_ch))
+                if not cand_blocks:
+                    cand_blocks = self.db.get_all_blocks(pid)
+                if cand_blocks:
+                    hay_q = f"{rubric.get('category', '')} {rubric.get('question', '')} {rubric.get('finding_detail', '')}"
+                    q_toks = set(re.findall(r"[\u4e00-\u9fff]{2}|[A-Za-z0-9]{2,}", hay_q.lower()))
+                    best_b = cand_blocks[0]
+                    best_sc = -1
+                    for b in cand_blocks:
+                        b_plain = re.sub(r"<[^>]+>", " ", f"{b.get('title', '')} {b.get('html_content', '')}").lower()
+                        b_toks = set(re.findall(r"[\u4e00-\u9fff]{2}|[A-Za-z0-9]{2,}", b_plain))
+                        sc = len(q_toks & b_toks) + (2 if (b.get("html_content") or "").strip() else 0)
+                        if sc > best_sc:
+                            best_sc = sc
+                            best_b = b
+                    target_blk = best_b
+            if target_blk is None:
+                target_ch = scope_list[0] if scope_list else "ch05"
+                target_blk = self.db.upsert_block(
+                    pid,
+                    {
+                        "id": make_id(f"blk_{target_ch}_rub"),
+                        "chapter_id": target_ch,
+                        "title": f"专家审校补强：{rubric['category']}",
+                        "stage": "ready",
+                        "owner": "ai",
+                        "locked": False,
+                        "html_content": "",
+                        "raw_summary_html": f"<p><strong>专家审校补强：{rubric['category']}</strong></p>",
+                    },
+                )
+
+            # STRICT V7 PROTECTION: attach non-destructive red/green PatchSuggestion, NEVER overwrite html_content directly!
+            old_html = target_blk.get("html_content") or ""
+            plain_old = re.sub(r"<[^>]+>", " ", old_html).strip()
+            plain_patch = re.sub(r"<[^>]+>", " ", patch_html).strip()
+            proposed_html = (old_html + "\n" + patch_html) if old_html.strip() else patch_html
+            suggestion_obj = {
+                "id": make_id("sug_rub"),
+                "title": f"专家审校补强：{rubric.get('category') or '专项审校'}",
+                "reason": f"专家审校补强建议（{rubric.get('category') or '专项审校'}）：{str(rubric.get('question') or '')[:80]}",
+                "diff_summary": f"针对审校条款「{rubric.get('category') or '专项审校'}」建议在段落末尾补充合规补强论述，请核对红绿对照后采纳。",
+                "old_excerpt": plain_old[:220],
+                "new_excerpt": f"补充补强：{plain_patch[:200]}",
+                "proposed_html": proposed_html,
+                "source": "rubric",
+                "rubric_id": rid,
+                "changed_slots": [],
+                "verdict": "待人工确认",
+                "created_at": utc_now(),
+            }
+            self.db.set_block_suggestion(pid, target_blk["id"], suggestion_obj)
+            refreshed = self.db.get_block(pid, target_blk["id"]) or target_blk
+            note_tag = f"【已挂载修订建议卡至 {refreshed['chapter_id']} · {refreshed['title']}】"
+            cur_detail = str(rubric.get("finding_detail") or "")
+            new_detail = cur_detail if note_tag in cur_detail else f"{cur_detail} {note_tag}".strip()
+            rubric = self.db.update_rubric(pid, rid, status="ok", finding_detail=new_detail) or rubric
+            self.db.log_decision(
                 pid,
-                {
-                    "id": make_id(f"blk_{target_ch}_rub"),
-                    "chapter_id": target_ch,
-                    "title": title,
-                    "stage": "ready",
-                    "owner": "ai",
-                    "locked": False,
-                    "html_content": patch_html,
-                    "raw_summary_html": f"<p><strong>{title}</strong>（审校补强段）</p>",
-                },
+                "rubric_apply_patch",
+                "block",
+                refreshed["id"],
+                {"rubric_id": rid, "chapter_id": refreshed["chapter_id"], "locked": bool(refreshed["locked"])},
+                actor="human",
             )
-            rubric = self.db.update_rubric(pid, rid, status="ok", finding_detail=f"{rubric.get('finding_detail', '')} 【已补充至 {target_ch}】".strip()) or rubric
-            return _ok({"rubric": rubric, "block": new_blk})
+            return _ok(
+                {
+                    "rubric": rubric,
+                    "block": refreshed,
+                    "block_id": refreshed["id"],
+                    "chapter_id": refreshed["chapter_id"],
+                    "block_title": refreshed["title"],
+                    "locked": bool(refreshed["locked"]),
+                    "suggestion": refreshed.get("suggestion") or suggestion_obj,
+                }
+            )
 
         if sub == "/audit/blind-review" and method == "GET":
             self._require_project(pid)
@@ -1642,7 +1928,11 @@ class WorkbenchApp:
                 review_obj = res["review"]
             else:
                 review_obj = res if isinstance(res, dict) else {}
-            saved = self.db.save_blind_review(pid, review_obj)
+            latest = self.db.get_latest_blind_review(pid)
+            if latest and review_obj.get("id") and latest.get("id") == review_obj.get("id"):
+                saved = latest
+            else:
+                saved = self.db.save_blind_review(pid, review_obj)
             return _ok({"review": saved})
 
         if sub == "/audit/blind-review/apply-patch" and method == "POST":
@@ -1783,6 +2073,55 @@ class WorkbenchApp:
             self._require_project(pid)
             return _ok({"interfaces": self.db.list_interfaces(pid)})
 
+        if sub == "/interfaces" and method == "POST":
+            self._require_project(pid)
+            data = _json_body()
+            impact_note = str(
+                data.get("impact_note")
+                or data.get("payload_text")
+                or data.get("content")
+                or data.get("description")
+                or ""
+            ).strip()
+            param_key = str(data.get("param_key") or "").strip()
+            old_val = str(data.get("old_val") if data.get("old_val") is not None else "").strip()
+            new_val = str(data.get("new_val") if data.get("new_val") is not None else "").strip()
+            if not impact_note:
+                raise APIError("跨专业提资影响说明不能为空", status=400, code="MISSING_PAYLOAD")
+            from_disc = str(data.get("from_discipline") or data.get("from_role") or "建筑").strip() or "建筑"
+            to_disc = str(data.get("to_discipline") or data.get("to_role") or "投资造价").strip() or "投资造价"
+            from_ch = str(data.get("from_chapter") or "ch05").strip() or "ch05"
+            to_ch = str(data.get("to_chapter") or "ch07").strip() or "ch07"
+            status = str(data.get("status") or "pending").strip() or "pending"
+            if status not in {"pending", "warn", "signed"}:
+                status = "pending"
+            created = self.db.upsert_interface(
+                pid,
+                {
+                    "id": str(data.get("id") or make_id("ifc")),
+                    "from_discipline": from_disc,
+                    "to_discipline": to_disc,
+                    "from_chapter": from_ch,
+                    "to_chapter": to_ch,
+                    "param_key": param_key or "专业接口条件",
+                    "old_val": old_val,
+                    "new_val": new_val,
+                    "impact_note": impact_note,
+                    "status": status,
+                    "signed_by": str(data.get("signed_by") or ""),
+                    "signed_at": str(data.get("signed_at") or ""),
+                },
+            )
+            self.db.log_decision(
+                pid,
+                "create_interface",
+                "interface",
+                created["id"],
+                {"from": from_disc, "to": to_disc, "from_chapter": from_ch, "to_chapter": to_ch, "param_key": created.get("param_key", "")},
+                actor="human",
+            )
+            return _ok({"interface": created, "interfaces": self.db.list_interfaces(pid)}, status=201)
+
         m_ifc_sign = re.match(r"^/interfaces/([^/]+)/sign$", sub)
         if m_ifc_sign and method == "POST":
             self._require_project(pid)
@@ -1820,7 +2159,7 @@ class WorkbenchApp:
             return _ok(
                 {
                     "reply": reply,
-                    "model": res.get("model", "deepseek-chat"),
+                    "model": res.get("model") or (self.ai.is_configured().get("fast_model", "") if hasattr(self.ai, "is_configured") else ""),
                     "actions": res.get("actions") or [],
                     "slash_result": res.get("slash_result"),
                     "messages": self.db.list_chat_messages(pid),
@@ -1836,14 +2175,42 @@ class WorkbenchApp:
             arg = str(data.get("arg") or "").strip()
             chapter_id = data.get("chapter_id") or None
             block_id = data.get("block_id") or None
+            user_cmd_text = f"{cmd} {arg}".strip()
+            self.db.append_chat_message(pid, "user", user_cmd_text, chapter_id=chapter_id or "", block_id=block_id or "")
+
             # Handle fast deterministic commands cleanly or delegate to ai_engine.run_slash_command
             if cmd == "/重算":
                 recalc = calc_mod.recalc_project(self.db, pid, create_suggestions_for_locked=True)
-                return _ok({"cmd": cmd, "ok": True, "message": f"calc.py 确定性重算完成（{recalc['elapsed_ms']}ms）：总投资 {recalc['vitals'].get('total_investment')} 万元", "action": "refresh_all", "data": recalc})
+                msg = f"calc.py 确定性重算完成（{recalc['elapsed_ms']}ms）：总投资 {recalc['vitals'].get('total_investment')} 万元"
+                self.db.append_chat_message(
+                    pid, "assistant", msg, chapter_id=chapter_id or "", block_id=block_id or "", meta={"cmd": cmd, "action": "refresh_all"}
+                )
+                return _ok({"cmd": cmd, "ok": True, "message": msg, "action": "refresh_all", "data": recalc})
             if cmd == "/审校":
-                lint_res = verify_mod.run_lint(self.db, pid, persist=True)
-                return _ok({"cmd": cmd, "ok": True, "message": f"V1–V10 机检完成：发现 {lint_res['summary']['open']} 项待处理", "action": "open_audit", "data": lint_res})
+                target_ch = arg.lower() if re.match(r"^ch\d{2}$", arg.lower()) else None
+                if target_ch:
+                    lint_res = verify_mod.run_lint_for_chapter(self.db, pid, target_ch)
+                    open_cnt = lint_res["summary"]["open"]
+                    msg = f"{target_ch.upper()} 章节 V1–V10 机检完成：发现 {open_cnt} 项待处理"
+                else:
+                    lint_res = verify_mod.run_lint(self.db, pid, persist=True)
+                    open_cnt = lint_res["summary"]["open"]
+                    msg = f"全文 V1–V10 机检完成：发现 {open_cnt} 项待处理"
+                self.db.append_chat_message(
+                    pid, "assistant", msg, chapter_id=target_ch or (chapter_id or ""), block_id=block_id or "", meta={"cmd": cmd, "action": "open_audit"}
+                )
+                return _ok({"cmd": cmd, "ok": True, "message": msg, "action": "open_audit", "data": lint_res})
             res = self.ai.run_slash_command(pid, cmd, arg=arg, chapter_id=chapter_id, block_id=block_id) or {}
+            reply_msg = str(res.get("message") or res.get("reply") or "")
+            if reply_msg:
+                self.db.append_chat_message(
+                    pid,
+                    "assistant",
+                    reply_msg,
+                    chapter_id=chapter_id or "",
+                    block_id=block_id or "",
+                    meta={"cmd": cmd, "action": res.get("action") or "", "actions": res.get("actions") or []},
+                )
             return _ok(res)
 
         if sub == "/ai/write-chapter" and method == "POST":
@@ -1879,6 +2246,8 @@ class WorkbenchApp:
             job = self.db.get_latest_wave_job(pid)
             if not job:
                 chs = self.db.list_chapters(pid)
+                ai_cfg = self.ai.is_configured() if hasattr(self.ai, "is_configured") else {}
+                live_model = str(ai_cfg.get("fast_model") or "")
                 job = {
                     "id": "",
                     "status": "idle",
@@ -1888,7 +2257,7 @@ class WorkbenchApp:
                             "chapter_id": c["id"],
                             "wave": c["wave"],
                             "status": "done" if c["status"] == "ready" else "pending",
-                            "model": "deepseek-chat",
+                            "model": live_model,
                             "elapsed_s": 0,
                             "heal_rounds": 0,
                             "lint_pass": True,
@@ -2104,6 +2473,7 @@ class WorkbenchRequestHandler(BaseHTTPRequestHandler):
                         "model": str((res or {}).get("model") or "fallback"),
                         "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
                         "citations": list((res or {}).get("citations") or []),
+                        "actions": list((res or {}).get("actions") or []),
                     }
                 stream_iter = _fallback_gen()
 
@@ -2140,6 +2510,7 @@ class WorkbenchRequestHandler(BaseHTTPRequestHandler):
             final_meta = {
                 "model": done_payload.get("model") or "",
                 "citations": done_payload.get("citations") or [],
+                "actions": done_payload.get("actions") or [],
                 "elapsed_ms": done_payload.get("elapsed_ms"),
             }
         elif collected_chunks:
@@ -2183,7 +2554,7 @@ class WorkbenchRequestHandler(BaseHTTPRequestHandler):
             status, ctype, out_bytes, extra = app.handle_api(method, raw_path, query, headers_lower, body)
             self._send_response(status, ctype, out_bytes, extra_headers=extra, head_only=(method == "HEAD"))
         except APIError as err:
-            payload = json.dumps({"error": err.message, "code": err.code}, ensure_ascii=False).encode("utf-8")
+            payload = json.dumps({"error": err.message, "code": err.code, "message": err.message}, ensure_ascii=False).encode("utf-8")
             self._send_response(err.status, "application/json; charset=utf-8", payload)
         except Exception as exc:
             payload = json.dumps({"error": f"服务器内部错误: {type(exc).__name__}: {exc}", "code": "INTERNAL_ERROR"}, ensure_ascii=False).encode("utf-8")
