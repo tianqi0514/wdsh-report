@@ -21,6 +21,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -61,7 +62,7 @@ def copy_clean_tree(src: Path, dst: Path, ignore_names: Tuple[str, ...] = ()) ->
     skip = {"__pycache__", ".DS_Store", ".pytest_cache", "runtime_data", "tests"} | set(ignore_names)
     dst.mkdir(parents=True, exist_ok=True)
     for item in sorted(src.iterdir()):
-        if item.name in skip or item.name.endswith((".pyc", ".pyo")):
+        if item.name in skip or item.name.endswith((".pyc", ".pyo", ".map")):
             continue
         target = dst / item.name
         if item.is_dir():
@@ -110,8 +111,12 @@ def build_plugin_bundle(out_dir: Path, version_override: Optional[str] = None) -
     # 2. Backend Python modules -> dist/backend/
     copy_clean_tree(backend_src, pkg_dir / "dist" / "backend", ignore_names=("tests", "runtime_data"))
 
-    # 3. Frontend static assets -> dist/site/
-    copy_clean_tree(frontend_src, pkg_dir / "dist" / "site")
+    # 3. Frontend static assets -> dist/site/ (exclude Plate Vite source & node_modules; ship compiled assets/* only!)
+    copy_clean_tree(
+        frontend_src,
+        pkg_dir / "dist" / "site",
+        ignore_names=("editor-plate", "node_modules", ".vite", ".turbo", "src", "dist"),
+    )
 
     # 4. Industry packs -> dist/packs/ (fallback bundled copy inside plugin)
     if packs_src.is_dir():
@@ -139,15 +144,42 @@ def build_plugin_bundle(out_dir: Path, version_override: Optional[str] = None) -
         if not (pkg_dir / req_rel).is_file():
             raise RuntimeError(f"Staged bundle missing required file: {req_rel}")
 
-    # Syntax check JS files with node --check
-    for js_file in (
+    # Syntax check JS files with node --check (including compiled Plate IIFE bundle when present)
+    js_check_files = [
         pkg_dir / "dist" / "index.js",
         pkg_dir / "dist" / "client.browser.js",
         pkg_dir / "dist" / "site" / "assets" / "app.js",
-    ):
+    ]
+    plate_bundle_js = pkg_dir / "dist" / "site" / "assets" / "plate-editor.bundle.js"
+    if plate_bundle_js.is_file():
+        js_check_files.append(plate_bundle_js)
+    for js_file in js_check_files:
         res = subprocess.run(["node", "--check", str(js_file)], capture_output=True, text=True)
         if res.returncode != 0:
             raise RuntimeError(f"node --check failed for {js_file.name}: {res.stderr.strip()}")
+
+    # Offline bundle security gates:
+    # (a) ZERO node_modules or raw editor-plate source staged in plugin bundle
+    leaked_nm = [
+        p.relative_to(pkg_dir).as_posix()
+        for p in pkg_dir.rglob("*")
+        if "node_modules" in p.parts or "editor-plate" in p.parts
+    ]
+    if leaked_nm:
+        raise RuntimeError(f"Offline bundle gate failed: leaked node_modules/editor-plate paths ({leaked_nm[:5]})")
+
+    # (b) ZERO external CDN URLs in compiled plate-editor.bundle.* (air-gapped LAN compliance)
+    cdn_re = re.compile(
+        r"https?://(?:cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com|fonts\.googleapis\.com|fonts\.gstatic\.com|esm\.sh)\b",
+        re.IGNORECASE,
+    )
+    for plate_asset in sorted((pkg_dir / "dist" / "site" / "assets").glob("plate-editor.bundle.*")):
+        if not plate_asset.is_file() or plate_asset.suffix.lower() not in {".js", ".mjs", ".css"}:
+            continue
+        asset_text = plate_asset.read_text(encoding="utf-8", errors="ignore")
+        cdn_hits = sorted(set(cdn_re.findall(asset_text)))
+        if cdn_hits:
+            raise RuntimeError(f"Offline bundle gate failed: external CDN URLs in {plate_asset.name}: {cdn_hits[:5]}")
 
     # Syntax check all staged Python files (without leaving __pycache__ in pkg_dir)
     py_files = sorted((pkg_dir / "dist" / "backend").rglob("*.py"))
@@ -184,11 +216,18 @@ def build_plugin_bundle(out_dir: Path, version_override: Optional[str] = None) -
             rel = p.relative_to(pkg_dir)
             tf.add(p, arcname=f"package/{rel.as_posix()}", filter=_clean_tarinfo)
 
+    tgz_size_bytes = npm_tgz.stat().st_size
+    max_tgz_bytes = 20 * 1024 * 1024  # 20 MB ceiling for WorkDSH offline workbench archive
+    if tgz_size_bytes >= max_tgz_bytes:
+        raise RuntimeError(
+            f"Offline bundle gate failed: tarball size {tgz_size_bytes / (1024 * 1024):.2f} MB exceeds 20 MB ceiling"
+        )
     tgz_sha256 = sha256_file(npm_tgz)
     return {
         "pkg_dir": pkg_dir,
         "npm_tgz": npm_tgz,
         "tgz_sha256": tgz_sha256,
+        "tgz_size_bytes": tgz_size_bytes,
         "version": manifest.get("version", "0.1.0"),
         "workbench_id": workbench_id,
         "file_count": sum(1 for p in pkg_dir.rglob("*") if p.is_file()),
@@ -242,6 +281,7 @@ REMOTE_DEPLOY_HELPER = r'''
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess

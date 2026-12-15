@@ -24,6 +24,7 @@
 | 文档 | 说明 |
 | :--- | :--- |
 | [design/1212zz-workbench-design.md](./design/1212zz-workbench-design.md) | `workdsh-plugin-1212zz-writing` 完整工程架构设计（SQLite 单一真相源、确定性计算、V1–V10 门禁、三波次写作、API 契约与插件部署拓扑） |
+| [design/plate-editor-design.md](./design/plate-editor-design.md) | **v0.9.0 全量 34-Kit Plate AI 编辑器接入工程设计**（离线构建子包、HTML↔AST 无损契约、真实 DeepSeek SSE/GhostText 与合并表格 Word 导出） |
 
 ---
 

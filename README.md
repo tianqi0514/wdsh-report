@@ -1,12 +1,16 @@
 # 1212zz 可研智写工作台（`wdsh-report`）
 
-对标《国家发展改革委关于印发投资项目可行性研究报告编写大纲及说明的通知》（**发改投资规〔2023〕304号**）的工程可行性研究报告智能编审一体化工作台，面向 **WorkDSH** 插件生态（`workdsh-plugin-1212zz-writing`，当前版本 **v0.8.3**）。
+对标《国家发展改革委关于印发投资项目可行性研究报告编写大纲及说明的通知》（**发改投资规〔2023〕304号**）的工程可行性研究报告智能编审一体化工作台，面向 **WorkDSH** 插件生态（`workdsh-plugin-1212zz-writing`，当前版本 **v0.9.0**）。
 
 > **核心理念（「外重内轻 · 确定性内核 + 大模型编审」）**：所有工程指标计算、强制条文核查、专业附表闭合、财务模型（FIRR / FNPV / 专项债 DSCR）、高清统计图及版式排版均由确定性 Python 引擎 0 误差完成；大模型专注结构化提资抽取、深度工程论证、双核独立盲审与流式专业问答。
 
 ---
 
-## 核心能力（v0.8.3）
+## 核心能力（v0.9.0）
+
+- **全量 34-Kit Plate AI 工程富文本编辑器（`frontend/editor-plate/` → 离线自包含 `plate-editor.bundle.{js,css}`）**：
+  - 逐段微挂载（单 React 18 Root + `createPortal`）直连真实 DeepSeek 流式 `POST /ai/plate-command`（`⌘J` AI 指令菜单：续写/扩写/润色/精简/合规改写/批注/表格更新）与 `POST /ai/plate-copilot`（GhostText 灰字续写），零 CDN、零外部依赖，自带 `?editor=native` 一键降级开关。
+  - 原生支持真 Undo/Redo 历史栈、Word 洁净粘贴、合并/拆分单元格表格（`colspan`/`rowspan` 无损导出为 Word `w:gridSpan`/`w:vMerge`）、修订模式、行内批注、Callout/Toggle/KaTeX 公式，以及 `SlotChip` / `CitePill` / `BlankInline` 三大领域不可拆原子芯片（100% 对齐后端 V1–V10 与全链路溯源）。
 
 - **三行业知识包零泄漏驱动（`packs/`）**：
   - `edu-school`（中小学及高校教育建筑可研）：GB 50099-2011、建标 109-2008、京教建〔2018〕11号、京人防发〔2020〕106号（9% 人防底线）、京发改〔2023〕1309号新能源 30% 补助，内置 **103 条**规范知识库及 **5 套** `STANDARD_JSONL_RUNTIME_V1` 条款图谱包。
@@ -59,8 +63,8 @@ wdsh-report/
 │   ├── verify.py            # V1–V10 门禁、专家改动率与内存蜕变测试
 │   ├── ai_engine.py         # DeepSeek 多波次写稿、SSE 流式副驾驶、盲审与 Tavily 政策检索
 │   ├── server.py            # REST + Chunked SSE API 服务
-│   └── tests/test_core.py   # 27 项全覆盖确定性与 HTTP 单元测试
-├── frontend/                # 无框架单页工作台（Apple Liquid Frosted Glass）
+│   └── tests/test_core.py   # 28 项全覆盖确定性与 HTTP 单元测试
+├── frontend/                # 无框架单页工作台（Apple Liquid Frosted Glass）+ editor-plate 离线富文本子包
 ├── packs/                   # 三行业知识包（edu-school [含5套JSONL图谱] / hospital / industrial-park）
 ├── plugin/                  # WorkDSH 插件壳、反向代理（SSE 零缓冲）与前端入口
 ├── deploy/                  # WorkDSH 容器热部署与零回归验收脚本（纯环境变量配置）
@@ -114,5 +118,5 @@ python3 deploy/deploy_to_8888.py --host "$W1212_SSH_HOST"
 完整架构文档、工程设计方案与图文操作指南请参阅 [**docs/README.md**](./docs/README.md)：
 - [Writing Harness 三种模式与方案 C](./docs/writing-harness-three-modes-and-hybrid.md) · [可交互工作台原型](./docs/writing-harness-workspace.html)
 - [技术标准 JSONL 与 MCP 图谱设计](./docs/feasibility-standard-mcp-design.md)
-- [WorkDSH 工程架构设计](./docs/design/1212zz-workbench-design.md)
+- [WorkDSH 工程架构设计](./docs/design/1212zz-workbench-design.md) · [Plate AI 编辑器接入设计](./docs/design/plate-editor-design.md)
 - [从 0 新建项目 6 步实操图文手册](./docs/guides/new-project-walkthrough.md)

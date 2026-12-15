@@ -38,6 +38,8 @@ const MIME_TYPES = {
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
   '.ttf': 'font/ttf',
+  '.eot': 'application/vnd.ms-fontobject',
+  '.otf': 'font/otf',
   '.txt': 'text/plain; charset=utf-8',
   '.md': 'text/markdown; charset=utf-8',
 };
@@ -231,24 +233,29 @@ export async function apply(ctx) {
         );
       }
 
-      // Proxy /apps/1212zz-writing/api/* (GET/POST/PATCH/PUT/DELETE, SSE streams, multipart & binary docx/xlsx/zip/png)
+      // Proxy /apps/1212zz-writing/api/* (GET/POST/PATCH/PUT/DELETE, SSE streams, Plate AI command/copilot, multipart & binary docx/xlsx/zip/png)
       const upstreamPath = '/' + subPath + parsed.search;
-      const isStreamPath = parsed.pathname.toLowerCase().endsWith('/stream');
+      const lowerReqPath = parsed.pathname.toLowerCase().replace(/\/+$/, '');
+      const isStreamPath =
+        lowerReqPath.endsWith('/stream') ||
+        lowerReqPath.endsWith('/plate-command');
       const forwardHeaders = {};
       for (const [k, v] of Object.entries(req.headers)) {
         if (v === undefined) continue;
         const lk = k.toLowerCase();
         if (lk === 'host' || lk === 'connection') continue;
-        // Prevent upstream compression on SSE streams so chunks flush immediately
+        // Prevent upstream compression on SSE / Plate AI streams so chunks flush immediately
         if (isStreamPath && lk === 'accept-encoding') continue;
         forwardHeaders[k] = v;
       }
       forwardHeaders['host'] = `${INTERNAL_HOST}:${INTERNAL_PORT}`;
+      forwardHeaders['connection'] = 'close';
 
       const proxyReq = http.request(
         {
           host: INTERNAL_HOST,
           port: INTERNAL_PORT,
+          agent: false,
           method: req.method,
           path: upstreamPath,
           headers: forwardHeaders,
@@ -258,7 +265,9 @@ export async function apply(ctx) {
           delete outHeaders['transfer-encoding'];
           const rawCtype = String(outHeaders['content-type'] || '').toLowerCase();
           const lowerPath = parsed.pathname.toLowerCase();
-          const isSSE = rawCtype.includes('text/event-stream');
+          const isSSE =
+            rawCtype.includes('text/event-stream') ||
+            Boolean(outHeaders['x-vercel-ai-ui-message-stream']);
 
           if (isSSE) {
             delete outHeaders['content-length'];

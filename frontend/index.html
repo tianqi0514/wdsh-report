@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>1212zz-可研智写工作台</title>
   <link rel="stylesheet" href="assets/app.css" />
+  <link rel="stylesheet" href="assets/plate-editor.bundle.css" />
 </head>
 <body>
 
@@ -221,6 +222,10 @@
         <div class="wsep"></div>
         <button class="wbtn active" onmousedown="event.preventDefault()" onclick="openSlashMenuAtBtn(event)">/ 13 条命令</button>
       </div>
+
+      <!-- PLATE AI SHARED FIXED TOOLBAR & FIND-REPLACE PORTAL SLOTS -->
+      <div id="plate-fixed-toolbar-slot"></div>
+      <div id="plate-find-bar-slot"></div>
 
       <!-- COLLAPSIBLE STANDARD / POLICY LENS BAR -->
       <div class="lens-bar" id="lens-bar">
@@ -593,6 +598,7 @@
 <!-- TOAST -->
 <div class="toast" id="toast"></div>
 
+<script src="assets/plate-editor.bundle.js"></script>
 <script src="assets/app.js"></script>
 </body>
 </html>

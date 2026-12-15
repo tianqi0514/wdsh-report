@@ -260,8 +260,10 @@ class MockAIEngine:
         block_id: str,
         action: str = "simplify",
         instruction: str = "",
+        selected_text: str = "",
+        apply_mode: str = "commit",
     ) -> Dict[str, Any]:
-        self.calls.append(f"rewrite_block:{action}:{block_id}")
+        self.calls.append(f"rewrite_block:{action}:{block_id}:{apply_mode}")
         blk = self.db.get_block(project_id, block_id)
         if not blk:
             return {"ok": False, "llm_error": "block not found"}
@@ -269,7 +271,10 @@ class MockAIEngine:
             summary_html = f"<p><strong>【AI精简摘要】</strong>{blk['title']}核心要点已凝练。</p>"
             upd = self.db.upsert_block(project_id, {"id": block_id, "raw_summary_html": summary_html})
             return {"ok": True, "action": action, "block": upd, "message": "精简摘要生成完成"}
-        proposed_html = (blk.get("html_content") or "") + f"<p>【AI {action} 改写】{instruction or '已补全合规论证'}</p>"
+        sel_tag = f"（选区：{selected_text[:20]}）" if selected_text else ""
+        proposed_html = (blk.get("html_content") or "") + f"<p>【AI {action} 改写】{instruction or '已补全合规论证'}{sel_tag}</p>"
+        if apply_mode == "preview":
+            return {"ok": True, "action": action, "apply_mode": "preview", "proposed_html": proposed_html, "block": blk, "message": "预览生成完成"}
         if blk.get("locked"):
             sug = {
                 "id": f"sug_rw_{block_id}",
@@ -286,6 +291,49 @@ class MockAIEngine:
             {"id": block_id, "html_content": proposed_html, "stage": "ready", "blank_meta": None},
         )
         return {"ok": True, "action": action, "block": upd, "message": "改写完成"}
+
+    def stream_plate_command(self, project_id: str, payload: Dict[str, Any]):
+        self.calls.append("stream_plate_command")
+        ctx = payload.get("ctx") if isinstance(payload.get("ctx"), dict) else {}
+        tool_name = str(ctx.get("toolName") or "generate")
+        yield {"type": "start", "messageId": "msg_plate_01"}
+        yield {"type": "data-toolName", "data": tool_name}
+        yield {"type": "text-start", "id": "txt_1"}
+        for chunk in ("依据 GB 50099-2011 与项目台账，", "本工程总体布局与疏散指标均满足强条要求。"):
+            yield {"type": "text-delta", "id": "txt_1", "delta": chunk}
+        yield {"type": "text-end", "id": "txt_1"}
+        yield {"type": "finish", "finishReason": "stop"}
+
+    def complete_plate_copilot(
+        self,
+        project_id: str,
+        prompt: str,
+        system: str = "",
+        block_id: Optional[str] = None,
+        chapter_id: Optional[str] = None,
+    ) -> str:
+        self.calls.append("complete_plate_copilot")
+        if not prompt:
+            return "0"
+        return "并严格落实 GB 55037-2022 防火分隔及安全疏散要求。"
+
+    def stream_rewrite_block(
+        self,
+        project_id: str,
+        block_id: str,
+        action: str = "polish",
+        instruction: str = "",
+        selected_text: str = "",
+        apply_mode: str = "preview",
+    ):
+        self.calls.append(f"stream_rewrite_block:{action}:{block_id}")
+        blk = self.db.get_block(project_id, block_id)
+        yield {"type": "meta", "action": action, "block_id": block_id, "locked": bool(blk and blk.get("locked"))}
+        part1 = f"<p>【流式 {action}】"
+        part2 = f"{instruction or '专业润色完成'}。</p>"
+        yield {"type": "delta", "text": part1}
+        yield {"type": "delta", "text": part2}
+        yield {"type": "done", "ok": True, "action": action, "apply_mode": apply_mode, "proposed_html": part1 + part2}
 
 
 def _make_sample_docx_bytes(text: str) -> bytes:
@@ -1846,7 +1894,7 @@ class CoreBackendTests(unittest.TestCase):
                 manifest = json.loads(zf.read("00_交付清单与元数据_manifest.json").decode("utf-8"))
                 self.assertEqual(manifest["project_id"], pid)
                 self.assertEqual(manifest["pack_id"], "industrial-park")
-                self.assertEqual(manifest["version"], "0.8.3")
+                self.assertEqual(manifest["version"], "0.9.0")
                 self.assertEqual(manifest["tables_count"], 5)
                 self.assertEqual(manifest["charts_count"], 3)
 
@@ -3564,6 +3612,209 @@ chapter_pruning_map:
             self.assertIn("occupancy_rate_pct", up_keys)
             self.assertIn("配套服务 900", firr_item["substituted_expr"])
             self.assertIn("出租率 90%", firr_item["substituted_expr"])
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    # ---- 21. v0.9.0: Plate AI SSE/Copilot Routes, 8-Action Rewrite & Merged-Cell Rich Word Export ----
+    def test_v090_plate_ai_routes_and_rich_merged_docx_export(self) -> None:
+        import http.client
+        from backend.server import _FallbackAIEngine
+
+        self.db.ensure_demo_seeded()
+        proj = self.db.create_project("v090-Plate富文本与流式AI验真学校", pack_id="edu-school", location="北京市朝阳区")
+        pid = proj["id"]
+        for k, v in {
+            "class_count": 36, "students_per_class": 40, "site_area": 24000,
+            "above_ground_area": 22000, "underground_area": 6000,
+            "eng_cost": 18000, "other_cost": 2400, "renewable_energy_cost": 1200, "duration_months": 24,
+        }.items():
+            self.db.upsert_slot(pid, k, value=v, status="confirmed", owner="human", _touch=False)
+        calc_mod.recalc_project(self.db, pid, create_suggestions_for_locked=False)
+
+        # 1. Rich Plate HTML with merged colspan+rowspan table, u/s/sup/sub, align, blockquote, callout, toggle & KaTeX math
+        rich_plate_html = (
+            '<p style="text-align:center;"><strong><u>居中下划线标题</u>与<s>删除旧口径</s>H<sub>2</sub>O / m<sup>2</sup></strong>'
+            ' <span style="color:#B45309;font-size:11pt;">琥珀强调</span>'
+            ' <span style="color:var(--invalid);font-size:bad;">安全降级色</span></p>'
+            '<p style="text-align:right;">右对齐落款：共设 <span class="slot-chip" data-slot-key="class_count">36 班</span></p>'
+            '<blockquote><p>引用强条要点：教学楼不应超过五层。<span class="cite-pill" data-ref-id="GB50099">GB 50099-2011 §4.3.2</span></p></blockquote>'
+            '<div class="plate-callout" data-icon="📌"><p>关键设计提示：采用隔震支座满足 8 度设防要求。</p></div>'
+            '<details><summary>展开查看地源热泵能效明细</summary><p>地源热泵 COP ≥ 4.2，年节电显著。</p></details>'
+            '<p>行内公式：<span class="plate-math" data-tex="FAR = A / S"><span class="katex-mathml">FAR = A / S</span><span class="katex-html">FAR=A/S</span></span> 满足控规。</p>'
+            '<div class="plate-equation" data-tex="DSCR = CF_{op} / D_{bond}"><span class="katex-html">DSCR</span></div>'
+            '<table>'
+            '<thead><tr><th colspan="3">建筑经济指标分组总表</th></tr></thead>'
+            '<tbody>'
+            '<tr><td rowspan="2">地上工程</td><td>教学楼</td><td>15000 m²</td></tr>'
+            '<tr><td>综合实验楼</td><td>7000 m²</td></tr>'
+            '<tr><td colspan="2">合计地上面积</td><td>22000 m²</td></tr>'
+            '</tbody></table>'
+        )
+        self.db.upsert_block(
+            pid,
+            {
+                "id": "blk_plate_rich",
+                "chapter_id": "ch05",
+                "seq": 1,
+                "title": "5.1 Plate 富文本与合并表格专项",
+                "stage": "ready",
+                "owner": "human",
+                "locked": False,
+                "html_content": rich_plate_html,
+                "slot_keys": ["class_count"],
+                "ref_ids": ["GB50099"],
+            },
+        )
+        self.db.upsert_block(
+            pid,
+            {
+                "id": "blk_plate_locked",
+                "chapter_id": "ch05",
+                "seq": 2,
+                "title": "5.2 人工定稿锁定段",
+                "stage": "ready",
+                "owner": "human",
+                "locked": True,
+                "html_content": "<p>人工定稿原文，绝不可被 AI 直接覆写。</p>",
+            },
+        )
+
+        # Export Word DOCX (clean mode) and inspect raw OOXML for true w:gridSpan + w:vMerge + formatting!
+        _fname, docx_bytes = exporter.build_report_docx(self.db, pid, export_mode="clean")
+        with zipfile.ZipFile(io.BytesIO(docx_bytes), "r") as zf:
+            doc_xml = zf.read("word/document.xml").decode("utf-8")
+        self.assertIn("w:gridSpan", doc_xml)
+        self.assertIn('w:val="3"', doc_xml)
+        self.assertIn('w:val="2"', doc_xml)
+        self.assertIn("w:vMerge", doc_xml)
+        self.assertIn('w:val="restart"', doc_xml)
+        self.assertIn("<w:u ", doc_xml)
+        self.assertIn("<w:strike", doc_xml)
+        self.assertIn('w:val="superscript"', doc_xml)
+        self.assertIn('w:val="subscript"', doc_xml)
+        self.assertIn('w:val="right"', doc_xml)
+        self.assertIn("B45309", doc_xml)
+        self.assertIn("关键设计提示：采用隔震支座", doc_xml)
+        self.assertIn("▸ 展开查看地源热泵能效明细", doc_xml)
+        self.assertIn("地源热泵 COP ≥ 4.2", doc_xml)
+        self.assertIn("DSCR = CF_{op} / D_{bond}", doc_xml)
+        # KaTeX data-tex must NOT double-print inner katex-mathml + katex-html!
+        self.assertEqual(doc_xml.count("FAR = A / S"), 1)
+        self.assertNotIn("FAR=A/S", doc_xml)
+
+        # 2. HTTP tests for /ai/plate-command (UI Message Stream v1 SSE), /ai/plate-copilot, 8-action /rewrite & /rewrite/stream
+        server = create_server(self.cfg, ai_engine=self.ai, auto_seed_demo=True)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{port}"
+
+        def req_json(method: str, path: str, payload: Any = None) -> Tuple[int, Dict[str, Any]]:
+            data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+            hdrs = {"Content-Type": "application/json"} if payload is not None else {}
+            r = urllib.request.Request(f"{base}{path}", data=data, headers=hdrs, method=method)
+            try:
+                with urllib.request.urlopen(r, timeout=20) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read().decode("utf-8"))
+
+        try:
+            # 2a. POST /ai/plate-command real chunked SSE with x-vercel-ai-ui-message-stream: v1
+            for prefix in ("", "/apps/1212zz-writing"):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+                payload_cmd = json.dumps(
+                    {
+                        "id": "chat_1",
+                        "messages": [{"role": "user", "parts": [{"type": "text", "text": "续写校园总体布局合规论证"}]}],
+                        "ctx": {"blockId": "blk_plate_rich", "chapterId": "ch05", "toolName": "generate", "mode": "insert"},
+                    },
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                conn.request("POST", f"{prefix}/api/projects/{pid}/ai/plate-command", body=payload_cmd, headers={"Content-Type": "application/json"})
+                resp = conn.getresponse()
+                raw_sse = resp.read().decode("utf-8")
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(resp.getheader("x-vercel-ai-ui-message-stream"), "v1")
+                self.assertIn("text/event-stream", resp.getheader("Content-Type") or "")
+                self.assertEqual(resp.getheader("X-Accel-Buffering"), "no")
+                conn.close()
+                self.assertIn('"type": "start"', raw_sse)
+                self.assertIn('"type": "data-toolName"', raw_sse)
+                self.assertIn('"type": "text-start"', raw_sse)
+                self.assertIn('"type": "text-delta"', raw_sse)
+                self.assertIn('"delta":', raw_sse)
+                self.assertIn('"type": "text-end"', raw_sse)
+                self.assertIn('"type": "finish"', raw_sse)
+                self.assertIn("data: [DONE]", raw_sse)
+
+            # 2b. POST /ai/plate-copilot returns JSON {"text": "..."} by default (for @platejs/ai callCompletionApi) and text/plain on format="text"
+            st, cp_json = req_json(
+                "POST",
+                f"/api/projects/{pid}/ai/plate-copilot",
+                {"prompt": "本项目教学楼按二级耐火等级设计，", "blockId": "blk_plate_rich", "chapterId": "ch05"},
+            )
+            self.assertEqual(st, 200)
+            self.assertIn("GB 55037-2022", cp_json["text"])
+
+            r_txt = urllib.request.Request(
+                f"{base}/api/projects/{pid}/ai/plate-copilot",
+                data=json.dumps({"prompt": "测试文本模式", "format": "text"}, ensure_ascii=False).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(r_txt, timeout=15) as resp_t:
+                self.assertEqual(resp_t.status, 200)
+                self.assertIn("text/plain", resp_t.getheader("Content-Type") or "")
+                self.assertIn("GB 55037-2022", resp_t.read().decode("utf-8"))
+
+            # 2c. 8-action POST /blocks/:bid/rewrite (continue/polish/compliance_rewrite/strengthen_clause + preview + V7 lock)
+            for act in ("continue", "polish", "compliance_rewrite", "strengthen_clause"):
+                st, rw = req_json(
+                    "POST",
+                    f"/api/projects/{pid}/blocks/blk_plate_rich/rewrite",
+                    {"action": act, "instruction": "强化规范依据", "selected_text": "总体布局", "apply_mode": "preview"},
+                )
+                self.assertEqual(st, 200)
+                self.assertEqual(rw["action"], act)
+                self.assertEqual(rw["apply_mode"], "preview")
+                self.assertIn(f"【AI {act} 改写】", rw.get("proposed_html") or "")
+
+            # Locked block V7 protection on commit
+            st, rw_lk = req_json(
+                "POST",
+                f"/api/projects/{pid}/blocks/blk_plate_locked/rewrite",
+                {"action": "compliance_rewrite", "instruction": "补强强条", "apply_mode": "commit"},
+            )
+            self.assertEqual(st, 200)
+            self.assertIsNotNone(rw_lk["suggestion"])
+            self.assertEqual(self.db.get_block(pid, "blk_plate_locked")["html_content"], "<p>人工定稿原文，绝不可被 AI 直接覆写。</p>")
+
+            # 2d. POST /blocks/:bid/rewrite/stream chunked SSE
+            conn2 = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+            conn2.request(
+                "POST",
+                f"/api/projects/{pid}/blocks/blk_plate_rich/rewrite/stream",
+                body=json.dumps({"action": "strengthen_clause", "instruction": "补充抗震强条", "apply_mode": "preview"}, ensure_ascii=False).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            resp2 = conn2.getresponse()
+            raw_rw_sse = resp2.read().decode("utf-8")
+            self.assertEqual(resp2.status, 200)
+            self.assertIn("text/event-stream", resp2.getheader("Content-Type") or "")
+            self.assertIn('"type": "meta"', raw_rw_sse)
+            self.assertIn('"type": "delta"', raw_rw_sse)
+            self.assertIn('"type": "done"', raw_rw_sse)
+            conn2.close()
+
+            # 2e. _FallbackAIEngine honest stubs
+            fb = _FallbackAIEngine(self.db, self.cfg)
+            fb_evts = list(fb.stream_plate_command(pid, {}))
+            self.assertTrue(any(e.get("type") == "error" for e in fb_evts))
+            self.assertEqual(fb.complete_plate_copilot(pid, "hello"), "0")
+            fb_rw = list(fb.stream_rewrite_block(pid, "blk_plate_rich"))
+            self.assertEqual(fb_rw[0]["type"], "error")
         finally:
             server.shutdown()
             server.server_close()

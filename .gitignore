@@ -8,6 +8,10 @@ __pycache__/
 
 # Node / frontend tooling
 node_modules/
+frontend/editor-plate/node_modules/
+frontend/editor-plate/.vite/
+frontend/editor-plate/dist/
+frontend/assets/*.map
 
 # OS & editor files
 .DS_Store

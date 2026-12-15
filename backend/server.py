@@ -346,6 +346,37 @@ class _FallbackAIEngine:
     def tavily_policy_search(self, project_id: str, query: Optional[str] = None) -> List[Dict[str, Any]]:
         return []
 
+    def stream_plate_command(self, project_id: str, payload: Dict[str, Any]) -> Any:
+        yield {"type": "start", "messageId": make_id("msg")}
+        yield {"type": "error", "errorText": "AI 引擎未配置 DeepSeek Key，无法执行 Plate AI 流式指令。"}
+        yield {"type": "finish", "finishReason": "error"}
+
+    def complete_plate_copilot(
+        self,
+        project_id: str,
+        prompt: str,
+        system: str = "",
+        block_id: Optional[str] = None,
+        chapter_id: Optional[str] = None,
+    ) -> str:
+        return "0"
+
+    def stream_rewrite_block(
+        self,
+        project_id: str,
+        block_id: str,
+        action: str = "simplify",
+        instruction: str = "",
+        selected_text: str = "",
+        apply_mode: str = "preview",
+    ) -> Any:
+        yield {
+            "type": "error",
+            "message": "AI 引擎未配置 DeepSeek Key，无法执行段落流式改写。",
+            "action": action,
+            "block_id": block_id,
+        }
+
 
 class WorkbenchApp:
     """Application container holding WorkbenchConfig, WorkbenchDB, and AIEngine."""
@@ -1773,19 +1804,51 @@ class WorkbenchApp:
                 raise APIError(f"正文块不存在: {bid}", status=404, code="BLOCK_NOT_FOUND")
             data = _json_body()
             action = str(data.get("action") or "simplify").strip().lower()
-            if action not in {"simplify", "expand", "fill_blank", "custom"}:
+            valid_actions = {
+                "simplify",
+                "expand",
+                "fill_blank",
+                "custom",
+                "continue",
+                "polish",
+                "compliance_rewrite",
+                "strengthen_clause",
+            }
+            if action not in valid_actions:
                 action = "custom"
             instruction = str(data.get("instruction") or "").strip()
+            selected_text = str(data.get("selected_text") or "").strip()
+            apply_mode = str(data.get("apply_mode") or "commit").strip().lower()
+            if apply_mode not in {"preview", "commit"}:
+                apply_mode = "commit"
             if not hasattr(self.ai, "rewrite_block"):
                 raise APIError("当前 AI 引擎尚未启用段落改写能力。", status=501, code="REWRITE_UNAVAILABLE")
-            res = self.ai.rewrite_block(pid, bid, action=action, instruction=instruction) or {}
+            try:
+                res = (
+                    self.ai.rewrite_block(
+                        pid,
+                        bid,
+                        action=action,
+                        instruction=instruction,
+                        selected_text=selected_text,
+                        apply_mode=apply_mode,
+                    )
+                    or {}
+                )
+            except TypeError:
+                res = self.ai.rewrite_block(pid, bid, action=action, instruction=instruction) or {}
             refreshed = self.db.get_block(pid, bid) or existing
             self.db.log_decision(
                 pid,
                 "rewrite_block",
                 "block",
                 bid,
-                {"action": action, "locked": bool(existing.get("locked")), "instruction": instruction[:120]},
+                {
+                    "action": action,
+                    "apply_mode": apply_mode,
+                    "locked": bool(existing.get("locked")),
+                    "instruction": instruction[:120],
+                },
                 actor="human",
             )
             return _ok(
@@ -1793,6 +1856,7 @@ class WorkbenchApp:
                     **res,
                     "ok": bool(res.get("ok", True)),
                     "action": action,
+                    "apply_mode": apply_mode,
                     "block": res.get("block") or refreshed,
                     "suggestion": res.get("suggestion") or refreshed.get("suggestion"),
                     "vitals": calc_mod.compute_vitals(self.db, pid),
@@ -2491,7 +2555,41 @@ class WorkbenchApp:
                 raise APIError(f"跨专业接口单不存在: {iid}", status=404, code="INTERFACE_NOT_FOUND")
             return _ok({"interface": signed})
 
-        # ---- AI COPILOT, SLASH COMMANDS, CHAPTER WRITING, WAVES ----
+        # ---- AI COPILOT, PLATE AI, SLASH COMMANDS, CHAPTER WRITING, WAVES ----
+        if sub == "/ai/plate-copilot" and method == "POST":
+            self._require_project(pid)
+            data = _json_body()
+            prompt = str(data.get("prompt") or "").strip()
+            system = str(data.get("system") or "").strip()
+            ctx = data.get("ctx") if isinstance(data.get("ctx"), dict) else {}
+            block_id = data.get("block_id") or data.get("blockId") or ctx.get("blockId") or ctx.get("block_id") or None
+            chapter_id = data.get("chapter_id") or data.get("chapterId") or ctx.get("chapterId") or ctx.get("chapter_id") or None
+            completion = "0"
+            if self.ai is not None and hasattr(self.ai, "complete_plate_copilot"):
+                try:
+                    raw_out = self.ai.complete_plate_copilot(
+                        pid,
+                        prompt,
+                        system=system,
+                        block_id=block_id,
+                        chapter_id=chapter_id,
+                    )
+                    if isinstance(raw_out, dict):
+                        completion = str(raw_out.get("text") if raw_out.get("text") is not None else "0")
+                    elif raw_out is not None:
+                        completion = str(raw_out)
+                except Exception:
+                    completion = "0"
+            fmt_req = str(data.get("format") or "").strip().lower()
+            if fmt_req == "text":
+                return (
+                    200,
+                    "text/plain; charset=utf-8",
+                    completion.encode("utf-8"),
+                    {"X-Accel-Buffering": "no"},
+                )
+            return _ok({"text": completion})
+
         if sub == "/ai/chat" and method == "GET":
             self._require_project(pid)
             return _ok({"messages": self.db.list_chat_messages(pid)})
@@ -2936,6 +3034,221 @@ class WorkbenchRequestHandler(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
+    def _handle_plate_command_stream(self, pid: str) -> None:
+        """Stream AI SDK UI Message Stream v1 SSE events from ai_engine.stream_plate_command."""
+        app: WorkbenchApp = self.server.app  # type: ignore
+        app._require_project(pid)
+        raw_body = self._read_body()
+        try:
+            data = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+        except Exception as exc:
+            raise APIError(f"无效的 JSON 请求体: {exc}", status=400, code="INVALID_JSON")
+        if not isinstance(data, dict):
+            raise APIError("JSON 请求体必须是对象", status=400, code="INVALID_JSON")
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("x-vercel-ai-ui-message-stream", "v1")
+        self.send_header("Cache-Control", "no-cache, no-transform")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+
+        def _write_chunk(raw_sse: str) -> None:
+            payload = raw_sse.encode("utf-8")
+            frame = f"{len(payload):x}\r\n".encode("ascii") + payload + b"\r\n"
+            self.wfile.write(frame)
+            self.wfile.flush()
+
+        def _write_evt(evt: Any) -> None:
+            if isinstance(evt, dict):
+                _write_chunk(f"data: {json.dumps(evt, ensure_ascii=False)}\n\n")
+            elif isinstance(evt, str):
+                s = evt if evt.startswith("data:") else f"data: {evt}"
+                if not s.endswith("\n\n"):
+                    s = s.rstrip("\n") + "\n\n"
+                _write_chunk(s)
+
+        client_disconnected = False
+        sent_done = False
+        try:
+            if app.ai is not None and hasattr(app.ai, "stream_plate_command"):
+                stream_iter = app.ai.stream_plate_command(pid, data)
+            else:
+                def _unavail_gen():
+                    yield {"type": "start", "messageId": make_id("msg")}
+                    yield {"type": "error", "errorText": "当前 AI 引擎尚未启用 stream_plate_command。"}
+                    yield {"type": "finish", "finishReason": "error"}
+                stream_iter = _unavail_gen()
+
+            for evt in stream_iter:
+                if evt == "[DONE]" or evt == "data: [DONE]":
+                    _write_chunk("data: [DONE]\n\n")
+                    sent_done = True
+                    continue
+                _write_evt(evt)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            client_disconnected = True
+        except Exception as exc:
+            try:
+                _write_evt({"type": "error", "errorText": f"Plate AI 流式指令异常: {type(exc).__name__}: {exc}"})
+            except Exception:
+                client_disconnected = True
+        finally:
+            if not client_disconnected:
+                try:
+                    if not sent_done:
+                        _write_chunk("data: [DONE]\n\n")
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
+                except Exception:
+                    pass
+            self.close_connection = True
+
+        try:
+            ctx = data.get("ctx") if isinstance(data.get("ctx"), dict) else {}
+            app.db.log_decision(
+                pid,
+                "plate_command",
+                "block",
+                str(ctx.get("blockId") or ctx.get("block_id") or data.get("block_id") or pid),
+                {"toolName": str(ctx.get("toolName") or data.get("toolName") or "auto")},
+                actor="human",
+            )
+        except Exception:
+            pass
+
+    def _handle_block_rewrite_stream(self, pid: str, bid: str) -> None:
+        """Stream block rewrite SSE incrementally from ai_engine.stream_rewrite_block (respecting V7 lock)."""
+        app: WorkbenchApp = self.server.app  # type: ignore
+        app._require_project(pid)
+        existing = app.db.get_block(pid, bid)
+        if not existing:
+            raise APIError(f"正文块不存在: {bid}", status=404, code="BLOCK_NOT_FOUND")
+        raw_body = self._read_body()
+        try:
+            data = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+        except Exception as exc:
+            raise APIError(f"无效的 JSON 请求体: {exc}", status=400, code="INVALID_JSON")
+        if not isinstance(data, dict):
+            raise APIError("JSON 请求体必须是对象", status=400, code="INVALID_JSON")
+
+        action = str(data.get("action") or "polish").strip().lower()
+        valid_actions = {
+            "simplify",
+            "expand",
+            "fill_blank",
+            "custom",
+            "continue",
+            "polish",
+            "compliance_rewrite",
+            "strengthen_clause",
+        }
+        if action not in valid_actions:
+            action = "custom"
+        instruction = str(data.get("instruction") or "").strip()
+        selected_text = str(data.get("selected_text") or "").strip()
+        apply_mode = str(data.get("apply_mode") or "preview").strip().lower()
+        if apply_mode not in {"preview", "commit"}:
+            apply_mode = "preview"
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache, no-transform")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+
+        def _write_sse(evt: Dict[str, Any]) -> None:
+            payload = f"data: {json.dumps(evt, ensure_ascii=False)}\n\n".encode("utf-8")
+            frame = f"{len(payload):x}\r\n".encode("ascii") + payload + b"\r\n"
+            self.wfile.write(frame)
+            self.wfile.flush()
+
+        client_disconnected = False
+        try:
+            if app.ai is not None and hasattr(app.ai, "stream_rewrite_block"):
+                stream_iter = app.ai.stream_rewrite_block(
+                    pid,
+                    bid,
+                    action=action,
+                    instruction=instruction,
+                    selected_text=selected_text,
+                    apply_mode=apply_mode,
+                )
+            else:
+                def _fb_rw_gen():
+                    yield {"type": "meta", "action": action, "block_id": bid, "locked": bool(existing.get("locked"))}
+                    if app.ai is not None and hasattr(app.ai, "rewrite_block"):
+                        try:
+                            res = app.ai.rewrite_block(
+                                pid,
+                                bid,
+                                action=action,
+                                instruction=instruction,
+                                selected_text=selected_text,
+                                apply_mode=apply_mode,
+                            ) or {}
+                        except TypeError:
+                            res = app.ai.rewrite_block(pid, bid, action=action, instruction=instruction) or {}
+                        refreshed = app.db.get_block(pid, bid) or existing
+                        proposed = ""
+                        if isinstance(res.get("suggestion"), dict) and res["suggestion"].get("proposed_html"):
+                            proposed = str(res["suggestion"]["proposed_html"])
+                        elif isinstance(res.get("block"), dict) and res["block"].get("html_content"):
+                            proposed = str(res["block"]["html_content"])
+                        elif res.get("proposed_html"):
+                            proposed = str(res["proposed_html"])
+                        if proposed:
+                            yield {"type": "delta", "text": proposed}
+                        yield {
+                            "type": "done",
+                            "ok": bool(res.get("ok", True)),
+                            "action": action,
+                            "apply_mode": apply_mode,
+                            "proposed_html": proposed,
+                            "block": res.get("block") or refreshed,
+                            "suggestion": res.get("suggestion") or refreshed.get("suggestion"),
+                        }
+                    else:
+                        yield {"type": "error", "message": "当前 AI 引擎尚未启用段落改写能力。"}
+                stream_iter = _fb_rw_gen()
+
+            for evt in stream_iter:
+                if isinstance(evt, dict):
+                    _write_sse(evt)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            client_disconnected = True
+        except Exception as exc:
+            try:
+                _write_sse({"type": "error", "message": f"段落流式改写异常: {type(exc).__name__}: {exc}"})
+            except Exception:
+                client_disconnected = True
+        finally:
+            if not client_disconnected:
+                try:
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
+                except Exception:
+                    pass
+            self.close_connection = True
+
+        try:
+            app.db.log_decision(
+                pid,
+                "rewrite_block_stream",
+                "block",
+                bid,
+                {"action": action, "apply_mode": apply_mode, "locked": bool(existing.get("locked"))},
+                actor="human",
+            )
+        except Exception:
+            pass
+
     def _dispatch(self, method: str) -> None:
         parsed = urllib.parse.urlsplit(self.path)
         raw_path = parsed.path
@@ -2948,12 +3261,23 @@ class WorkbenchRequestHandler(BaseHTTPRequestHandler):
                 return
 
         try:
-            # Intercept SSE streaming route before buffered handle_api
+            # Intercept SSE streaming routes before buffered handle_api
             if method == "POST":
                 m_sse = re.match(r"^(?:/apps/1212zz-writing)?/api/projects/([^/]+)/ai/chat/stream/?$", raw_path)
                 if m_sse:
                     pid = urllib.parse.unquote(m_sse.group(1))
                     self._handle_chat_stream(pid)
+                    return
+                m_plate = re.match(r"^(?:/apps/1212zz-writing)?/api/projects/([^/]+)/ai/plate-command/?$", raw_path)
+                if m_plate:
+                    pid = urllib.parse.unquote(m_plate.group(1))
+                    self._handle_plate_command_stream(pid)
+                    return
+                m_rw_sse = re.match(r"^(?:/apps/1212zz-writing)?/api/projects/([^/]+)/blocks/([^/]+)/rewrite/stream/?$", raw_path)
+                if m_rw_sse:
+                    pid = urllib.parse.unquote(m_rw_sse.group(1))
+                    bid = urllib.parse.unquote(m_rw_sse.group(2))
+                    self._handle_block_rewrite_stream(pid, bid)
                     return
 
             body = self._read_body() if method in {"POST", "PUT", "PATCH", "DELETE"} else b""

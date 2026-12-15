@@ -40,28 +40,102 @@ def _normalize_inline_ws(text: str) -> str:
     return re.sub(r"[ \t\r\f\v]+", " ", text)
 
 
+_CSS_HEX_COLOR_RE = re.compile(r"#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})\b")
+_CSS_RGB_COLOR_RE = re.compile(r"rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)", re.IGNORECASE)
+_CSS_ALIGN_RE = re.compile(r"text-align\s*:\s*(left|center|right|justify)\b", re.IGNORECASE)
+_CSS_FONT_SIZE_RE = re.compile(r"font-size\s*:\s*(\d+(?:\.\d+)?)\s*(pt|px)\b", re.IGNORECASE)
+
+
+def _parse_css_color(style_str: str) -> Optional[Tuple[int, int, int]]:
+    """Safely parse CSS color (#RGB, #RRGGBB, or rgb(r,g,b)) without ever raising."""
+    if not style_str:
+        return None
+    m_prop = re.search(r"(?:^|;)\s*color\s*:\s*([^;]+)", style_str, flags=re.IGNORECASE)
+    if not m_prop:
+        return None
+    val = m_prop.group(1).strip()
+    m_hex = _CSS_HEX_COLOR_RE.search(val)
+    if m_hex:
+        hx = m_hex.group(1)
+        if len(hx) == 3:
+            hx = "".join(c * 2 for c in hx)
+        try:
+            return int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16)
+        except ValueError:
+            return None
+    m_rgb = _CSS_RGB_COLOR_RE.search(val)
+    if m_rgb:
+        try:
+            r, g, b = (max(0, min(255, int(m_rgb.group(i)))) for i in (1, 2, 3))
+            return r, g, b
+        except ValueError:
+            return None
+    return None
+
+
+def _parse_css_font_size_pt(style_str: str) -> Optional[float]:
+    """Safely parse CSS font-size (pt or px) clamped to safe Word bounds [7, 28] pt."""
+    if not style_str:
+        return None
+    m = _CSS_FONT_SIZE_RE.search(style_str)
+    if not m:
+        return None
+    try:
+        raw = float(m.group(1))
+        unit = m.group(2).lower()
+        pt = raw * 0.75 if unit == "px" else raw
+        return round(max(7.0, min(28.0, pt)), 1)
+    except ValueError:
+        return None
+
+
+def _parse_css_align(attr_map: Dict[str, str]) -> Optional[str]:
+    da = (attr_map.get("data-align") or attr_map.get("align") or "").strip().lower()
+    if da in {"left", "center", "right", "justify"}:
+        return da
+    style_s = attr_map.get("style") or ""
+    m = _CSS_ALIGN_RE.search(style_s)
+    if m:
+        return m.group(1).lower()
+    return None
+
+
 class _RichHTMLDocParser(HTMLParser):
-    """Parse block HTML into structured Word nodes (paragraphs, subheadings, lists, native tables)."""
+    """Parse block HTML into structured paragraphs, headings, lists, callouts, toggles, math & merged tables."""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.nodes: List[Dict[str, Any]] = []
         self._skip_depth: int = 0
+        self._skip_tag_stack: List[str] = []
 
-        # Inline run buffer for current paragraph / heading / list item
+        # Inline run buffer for current paragraph / heading / list item / toggle summary
         self._runs: List[Tuple[str, Dict[str, Any]]] = []
-        self._container_type: Optional[str] = None  # "paragraph" | "heading" | "list_item"
+        self._container_type: Optional[str] = None  # "paragraph" | "heading" | "list_item" | "toggle_summary"
+        self._container_align: Optional[str] = None
         self._heading_level: int = 3
+
+        # Structural block nesting (blockquote / callout / toggle details)
+        self._blockquote_depth: int = 0
+        self._callout_stack: List[str] = []  # icon label per callout level
+        self._div_stack: List[str] = []  # "callout" | "plain"
+        self._details_depth: int = 0
 
         # Inline style stacks
         self._bold_depth: int = 0
         self._italic_depth: int = 0
-        self._span_stack: List[str] = []  # "chip" | "cite" | "blank" | ""
+        self._underline_depth: int = 0
+        self._strike_depth: int = 0
+        self._sup_depth: int = 0
+        self._sub_depth: int = 0
+        self._code_depth: int = 0
+        self._math_depth: int = 0
+        self._span_stack: List[Dict[str, Any]] = []
 
         # List nesting stack: list of {"ordered": bool, "count": int}
         self._list_stack: List[Dict[str, Any]] = []
 
-        # Table parsing state
+        # Table parsing state (supports true 2D colspan + rowspan occupancy grid)
         self._in_table: bool = False
         self._in_thead: bool = False
         self._in_caption: bool = False
@@ -70,24 +144,44 @@ class _RichHTMLDocParser(HTMLParser):
         self._in_cell: bool = False
         self._cell_is_th: bool = False
         self._cell_colspan: int = 1
+        self._cell_rowspan: int = 1
         self._cell_buf: List[str] = []
-        self._current_row: List[Tuple[str, bool]] = []
-        self._header_rows: List[List[str]] = []
-        self._body_rows: List[List[str]] = []
+        self._current_row: List[Tuple[str, bool, int, int]] = []
+        self._header_rows: List[List[Tuple[str, bool, int, int]]] = []
+        self._body_rows: List[List[Tuple[str, bool, int, int]]] = []
 
     def _current_style(self) -> Dict[str, Any]:
-        is_chip = "chip" in self._span_stack
-        is_cite = "cite" in self._span_stack
-        is_blank = "blank" in self._span_stack
-        return {
+        is_chip = any(sp.get("kind") == "chip" for sp in self._span_stack)
+        is_cite = any(sp.get("kind") == "cite" for sp in self._span_stack)
+        is_blank = any(sp.get("kind") == "blank" for sp in self._span_stack)
+        is_math = self._math_depth > 0 or any(sp.get("kind") == "math" for sp in self._span_stack)
+        color_rgb: Optional[Tuple[int, int, int]] = None
+        font_size_pt: Optional[float] = None
+        for sp in reversed(self._span_stack):
+            if color_rgb is None and sp.get("color"):
+                color_rgb = sp["color"]
+            if font_size_pt is None and sp.get("font_size_pt"):
+                font_size_pt = sp["font_size_pt"]
+        st: Dict[str, Any] = {
             "bold": self._bold_depth > 0 or is_chip or is_blank,
-            "italic": self._italic_depth > 0,
+            "italic": self._italic_depth > 0 or is_math,
+            "underline": self._underline_depth > 0,
+            "strike": self._strike_depth > 0,
+            "superscript": self._sup_depth > 0,
+            "subscript": self._sub_depth > 0,
+            "code": self._code_depth > 0,
+            "math": is_math,
             "chip": is_chip,
             "cite": is_cite,
             "blank": is_blank,
         }
+        if color_rgb is not None:
+            st["color_rgb"] = color_rgb
+        if font_size_pt is not None:
+            st["font_size_pt"] = font_size_pt
+        return st
 
-    def _append_run(self, text: str) -> None:
+    def _append_run(self, text: str, style_override: Optional[Dict[str, Any]] = None) -> None:
         if not text:
             return
         if self._in_caption:
@@ -100,7 +194,7 @@ class _RichHTMLDocParser(HTMLParser):
             # Ignore stray whitespace between table structural tags
             return
         cleaned = _sanitize_export_text(text)
-        style = self._current_style()
+        style = style_override if style_override is not None else self._current_style()
         if self._runs and self._runs[-1][1] == style:
             prev_t, prev_s = self._runs[-1]
             self._runs[-1] = (prev_t + cleaned, prev_s)
@@ -125,13 +219,20 @@ class _RichHTMLDocParser(HTMLParser):
     def _flush_inline(self) -> None:
         if not self._runs:
             self._container_type = None
+            self._container_align = None
             return
         ctype = self._container_type or "paragraph"
+        align = self._container_align
         if ctype == "heading":
             compacted = self._compact_runs(self._runs)
             text = "".join(t for t, _ in compacted).strip()
             if text:
-                self.nodes.append({"type": "heading", "level": self._heading_level, "text": text})
+                self.nodes.append({"type": "heading", "level": self._heading_level, "text": text, "align": align})
+        elif ctype == "toggle_summary":
+            compacted = self._compact_runs(self._runs)
+            text = "".join(t for t, _ in compacted).strip()
+            if text:
+                self.nodes.append({"type": "toggle_summary", "text": text})
         elif ctype == "list_item":
             compacted = self._compact_runs(self._runs)
             if compacted:
@@ -142,25 +243,41 @@ class _RichHTMLDocParser(HTMLParser):
                         "ordered": bool(top_list["ordered"]),
                         "index": int(top_list["count"]),
                         "runs": compacted,
+                        "align": align,
                     }
                 )
         else:
+            box_kind = (
+                "callout"
+                if self._callout_stack
+                else ("blockquote" if self._blockquote_depth > 0 else None)
+            )
+            callout_icon = self._callout_stack[-1] if self._callout_stack else ""
             # Loose text outside tags may contain explicit newlines; split cleanly into paragraphs
-            if self._container_type is None:
+            if self._container_type is None and not box_kind and self._details_depth == 0:
                 joined = "".join(t for t, _ in self._runs)
                 if "\n" in joined and all(not any(st.values()) for _, st in self._runs):
                     for line in joined.splitlines():
                         ln = _normalize_inline_ws(line).strip()
                         if ln:
-                            self.nodes.append({"type": "paragraph", "runs": [(ln, {})]})
+                            self.nodes.append({"type": "paragraph", "runs": [(ln, {})], "align": align})
                     self._runs = []
                     self._container_type = None
+                    self._container_align = None
                     return
             compacted = self._compact_runs(self._runs)
             if compacted:
-                self.nodes.append({"type": "paragraph", "runs": compacted})
+                node_obj: Dict[str, Any] = {"type": "paragraph", "runs": compacted, "align": align}
+                if box_kind:
+                    node_obj["box"] = box_kind
+                    if callout_icon:
+                        node_obj["callout_icon"] = callout_icon
+                if self._details_depth > 0:
+                    node_obj["indent_level"] = self._details_depth
+                self.nodes.append(node_obj)
         self._runs = []
         self._container_type = None
+        self._container_align = None
 
     def _flush_cell(self) -> None:
         if not self._in_cell:
@@ -169,11 +286,10 @@ class _RichHTMLDocParser(HTMLParser):
         raw = _sanitize_export_text(raw)
         lines = [re.sub(r"\s+", " ", ln).strip() for ln in raw.splitlines()]
         cell_text = "\n".join(ln for ln in lines if ln)
-        self._current_row.append((cell_text, self._cell_is_th))
-        for _ in range(max(0, self._cell_colspan - 1)):
-            self._current_row.append(("", self._cell_is_th))
+        self._current_row.append((cell_text, self._cell_is_th, self._cell_colspan, self._cell_rowspan))
         self._cell_buf = []
         self._cell_colspan = 1
+        self._cell_rowspan = 1
         self._in_cell = False
 
     def _flush_row(self) -> None:
@@ -182,13 +298,13 @@ class _RichHTMLDocParser(HTMLParser):
         if not self._in_row:
             return
         if self._current_row:
-            texts = [c[0] for c in self._current_row]
             all_th = all(c[1] for c in self._current_row)
-            if any(t.strip() for t in texts):
+            has_content = any(c[0].strip() for c in self._current_row) or any(c[2] > 1 or c[3] > 1 for c in self._current_row)
+            if has_content:
                 if self._in_thead or (not self._header_rows and not self._body_rows and all_th):
-                    self._header_rows.append(texts)
+                    self._header_rows.append(list(self._current_row))
                 else:
-                    self._body_rows.append(texts)
+                    self._body_rows.append(list(self._current_row))
         self._current_row = []
         self._in_row = False
 
@@ -197,25 +313,61 @@ class _RichHTMLDocParser(HTMLParser):
             self._flush_row()
         if not self._in_table:
             return
-        headers: List[str] = []
-        rows: List[List[str]] = []
-        if self._header_rows:
-            headers = self._header_rows[0]
-            rows = list(self._header_rows[1:]) + list(self._body_rows)
-        elif self._body_rows:
-            headers = self._body_rows[0]
-            rows = list(self._body_rows[1:])
 
-        all_rows = ([headers] if headers else []) + rows
-        if all_rows:
-            max_cols = max(len(r) for r in all_rows)
-            if max_cols > 0:
+        raw_rows = list(self._header_rows) + list(self._body_rows)
+        header_row_count = len(self._header_rows) if self._header_rows else (1 if raw_rows else 0)
+
+        if raw_rows:
+            # Build exact 2D occupancy grid supporting arbitrary colspan & rowspan merges
+            grid: Dict[Tuple[int, int], str] = {}
+            occupied: set = set()
+            raw_merges: List[Tuple[int, int, int, int]] = []
+            max_col_seen = 0
+            max_row_seen = len(raw_rows)
+
+            for r_idx, r_cells in enumerate(raw_rows):
+                c_idx = 0
+                for text, _is_th, cs, rs in r_cells:
+                    while (r_idx, c_idx) in occupied:
+                        c_idx += 1
+                    cs_clamped = max(1, min(cs, 16))
+                    rs_clamped = max(1, min(rs, 32))
+                    grid[(r_idx, c_idx)] = text
+                    for rr in range(r_idx, r_idx + rs_clamped):
+                        for cc in range(c_idx, c_idx + cs_clamped):
+                            occupied.add((rr, cc))
+                            if (rr, cc) != (r_idx, c_idx):
+                                grid.setdefault((rr, cc), "")
+                    if cs_clamped > 1 or rs_clamped > 1:
+                        raw_merges.append((r_idx, c_idx, r_idx + rs_clamped - 1, c_idx + cs_clamped - 1))
+                    if c_idx + cs_clamped > max_col_seen:
+                        max_col_seen = c_idx + cs_clamped
+                    if r_idx + rs_clamped > max_row_seen:
+                        max_row_seen = r_idx + rs_clamped
+                    c_idx += cs_clamped
+
+            if max_col_seen > 0 and max_row_seen > 0:
                 cap_text = _normalize_inline_ws(_sanitize_export_text("".join(self._caption_buf))).strip()
                 if cap_text:
-                    self.nodes.append({"type": "paragraph", "runs": [(cap_text, {"bold": True})]})
-                headers_norm = headers + [""] * (max_cols - len(headers))
-                rows_norm = [r + [""] * (max_cols - len(r)) for r in rows]
-                self.nodes.append({"type": "table", "headers": headers_norm, "rows": rows_norm})
+                    self.nodes.append({"type": "paragraph", "runs": [(cap_text, {"bold": True})], "align": "center"})
+                matrix = [
+                    [grid.get((r, c), "") for c in range(max_col_seen)]
+                    for r in range(max_row_seen)
+                ]
+                clamped_merges = [
+                    (r0, c0, min(r1, max_row_seen - 1), min(c1, max_col_seen - 1))
+                    for (r0, c0, r1, c1) in raw_merges
+                    if r0 < max_row_seen and c0 < max_col_seen
+                ]
+                self.nodes.append(
+                    {
+                        "type": "table",
+                        "headers": matrix[0],
+                        "rows": matrix[1:],
+                        "merges": clamped_merges,
+                        "header_row_count": max(1, min(header_row_count, max_row_seen)),
+                    }
+                )
 
         self._in_table = False
         self._in_thead = False
@@ -227,13 +379,18 @@ class _RichHTMLDocParser(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
         t = tag.lower()
-        if t in {"script", "style"}:
-            self._skip_depth += 1
-            return
         if self._skip_depth > 0:
+            if t not in {"br", "hr", "img", "input", "meta", "link", "col"}:
+                self._skip_depth += 1
+                self._skip_tag_stack.append(t)
+            return
+        if t in {"script", "style"}:
+            self._skip_depth = 1
+            self._skip_tag_stack.append(t)
             return
 
         attr_map = {k.lower(): (v or "") for k, v in attrs}
+        cls = attr_map.get("class", "").lower()
 
         if t == "table":
             self._flush_inline()
@@ -271,21 +428,79 @@ class _RichHTMLDocParser(HTMLParser):
                     cs = int(attr_map.get("colspan") or 1)
                 except ValueError:
                     cs = 1
-                self._cell_colspan = max(1, min(cs, 12))
+                try:
+                    rs = int(attr_map.get("rowspan") or 1)
+                except ValueError:
+                    rs = 1
+                self._cell_colspan = max(1, min(cs, 16))
+                self._cell_rowspan = max(1, min(rs, 32))
                 self._cell_buf = []
             elif t == "br" and self._in_cell:
                 self._cell_buf.append("\n")
+            elif t == "span" and ("plate-math" in cls or attr_map.get("data-tex")) and self._in_cell:
+                tex = (attr_map.get("data-tex") or "").strip()
+                if tex:
+                    self._cell_buf.append(tex)
+                    self._skip_depth = 1
+                    self._skip_tag_stack.append(t)
+            return
+
+        # Plate block equation: <div class="plate-equation" data-tex="...">
+        if t == "div" and ("plate-equation" in cls or "plate-math" in cls or "data-plate-equation" in attr_map or (attr_map.get("data-tex") and "equation" in cls)):
+            self._flush_inline()
+            tex = (attr_map.get("data-tex") or "").strip()
+            if tex:
+                self.nodes.append(
+                    {
+                        "type": "equation",
+                        "text": _sanitize_export_text(tex),
+                        "align": _parse_css_align(attr_map) or "center",
+                    }
+                )
+                self._skip_depth = 1
+                self._skip_tag_stack.append(t)
+                return
+            self._div_stack.append("plain")
+            self._container_type = "paragraph"
+            self._container_align = _parse_css_align(attr_map) or "center"
+            self._math_depth += 1
+            return
+
+        # Plate callout: <div class="plate-callout"> or [data-plate-callout]
+        if t == "div" and ("plate-callout" in cls or "data-plate-callout" in attr_map):
+            self._flush_inline()
+            icon = (attr_map.get("data-icon") or attr_map.get("data-callout-icon") or "").strip()
+            self._div_stack.append("callout")
+            self._callout_stack.append(icon)
             return
 
         if t in {"h1", "h2", "h3", "h4", "h5", "h6"}:
             self._flush_inline()
             self._container_type = "heading"
+            self._container_align = _parse_css_align(attr_map)
             self._heading_level = 3 if t in {"h1", "h2", "h3"} else 4
-        elif t in {"p", "blockquote"}:
+        elif t == "blockquote":
+            self._flush_inline()
+            self._blockquote_depth += 1
+            self._container_type = "paragraph"
+            self._container_align = _parse_css_align(attr_map)
+        elif t == "details":
+            self._flush_inline()
+            self._details_depth += 1
+        elif t == "summary":
+            self._flush_inline()
+            self._container_type = "toggle_summary"
+        elif t == "p":
             self._flush_inline()
             self._container_type = "paragraph"
+            self._container_align = _parse_css_align(attr_map)
         elif t in {"div", "section", "article", "header", "footer"}:
             self._flush_inline()
+            if t == "div":
+                self._div_stack.append("plain")
+            al = _parse_css_align(attr_map)
+            if al:
+                self._container_align = al
         elif t == "ul":
             self._flush_inline()
             self._list_stack.append({"ordered": False, "count": 0})
@@ -298,34 +513,65 @@ class _RichHTMLDocParser(HTMLParser):
                 self._list_stack.append({"ordered": False, "count": 0})
             self._list_stack[-1]["count"] += 1
             self._container_type = "list_item"
+            self._container_align = _parse_css_align(attr_map)
         elif t in {"strong", "b"}:
             self._bold_depth += 1
         elif t in {"em", "i"}:
             self._italic_depth += 1
-        elif t == "span":
-            cls = attr_map.get("class", "").lower()
+        elif t == "u":
+            self._underline_depth += 1
+        elif t in {"s", "del", "strike"}:
+            self._strike_depth += 1
+        elif t == "sup":
+            self._sup_depth += 1
+        elif t == "sub":
+            self._sub_depth += 1
+        elif t == "code":
+            self._code_depth += 1
+        elif t in {"span", "mark", "font"}:
+            # Inline Plate Math: <span class="plate-math" data-tex="..."> (avoid KaTeX duplicate inner DOM)
+            if "plate-math" in cls or "data-plate-math" in attr_map:
+                tex = (attr_map.get("data-tex") or "").strip()
+                if tex:
+                    st = self._current_style()
+                    st["math"] = True
+                    st["italic"] = True
+                    self._append_run(tex, style_override=st)
+                    self._skip_depth = 1
+                    self._skip_tag_stack.append(t)
+                    return
+                self._span_stack.append({"kind": "math"})
+                return
+            style_s = attr_map.get("style") or ""
+            sp_info: Dict[str, Any] = {"kind": ""}
             if "slot-chip" in cls:
-                self._span_stack.append("chip")
+                sp_info["kind"] = "chip"
             elif "cite-pill" in cls:
-                self._span_stack.append("cite")
+                sp_info["kind"] = "cite"
             elif "blank-inline" in cls or attr_map.get("data-blank"):
-                self._span_stack.append("blank")
-            else:
-                self._span_stack.append("")
+                sp_info["kind"] = "blank"
+            col_rgb = _parse_css_color(style_s)
+            if col_rgb is not None:
+                sp_info["color"] = col_rgb
+            fs_pt = _parse_css_font_size_pt(style_s)
+            if fs_pt is not None:
+                sp_info["font_size_pt"] = fs_pt
+            self._span_stack.append(sp_info)
         elif t == "br":
             if self._container_type == "paragraph":
+                saved_align = self._container_align
                 self._flush_inline()
                 self._container_type = "paragraph"
+                self._container_align = saved_align
             else:
                 self._append_run(" ")
 
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
-        if t in {"script", "style"}:
-            if self._skip_depth > 0:
-                self._skip_depth -= 1
-            return
         if self._skip_depth > 0:
+            self._skip_depth -= 1
+            if self._skip_tag_stack:
+                self._skip_tag_stack.pop()
             return
 
         if t == "table":
@@ -345,7 +591,25 @@ class _RichHTMLDocParser(HTMLParser):
                 self._cell_buf.append("\n")
             return
 
-        if t in {"h1", "h2", "h3", "h4", "h5", "h6", "p", "blockquote", "li", "div", "section", "article"}:
+        if t == "blockquote":
+            self._flush_inline()
+            if self._blockquote_depth > 0:
+                self._blockquote_depth -= 1
+        elif t == "details":
+            self._flush_inline()
+            if self._details_depth > 0:
+                self._details_depth -= 1
+        elif t == "summary":
+            self._flush_inline()
+        elif t == "div":
+            self._flush_inline()
+            if self._math_depth > 0:
+                self._math_depth -= 1
+            if self._div_stack:
+                kind = self._div_stack.pop()
+                if kind == "callout" and self._callout_stack:
+                    self._callout_stack.pop()
+        elif t in {"h1", "h2", "h3", "h4", "h5", "h6", "p", "li", "section", "article"}:
             self._flush_inline()
         elif t in {"ul", "ol"}:
             self._flush_inline()
@@ -357,7 +621,22 @@ class _RichHTMLDocParser(HTMLParser):
         elif t in {"em", "i"}:
             if self._italic_depth > 0:
                 self._italic_depth -= 1
-        elif t == "span":
+        elif t == "u":
+            if self._underline_depth > 0:
+                self._underline_depth -= 1
+        elif t in {"s", "del", "strike"}:
+            if self._strike_depth > 0:
+                self._strike_depth -= 1
+        elif t == "sup":
+            if self._sup_depth > 0:
+                self._sup_depth -= 1
+        elif t == "sub":
+            if self._sub_depth > 0:
+                self._sub_depth -= 1
+        elif t == "code":
+            if self._code_depth > 0:
+                self._code_depth -= 1
+        elif t in {"span", "mark", "font"}:
             if self._span_stack:
                 self._span_stack.pop()
 
@@ -382,6 +661,45 @@ def _parse_block_html_to_nodes(html_str: str, slots_map: Dict[str, Dict[str, Any
     return parser.finalize()
 
 
+def _apply_paragraph_align(paragraph: Any, align: Optional[str]) -> bool:
+    if not align:
+        return False
+    a = align.lower()
+    if a == "center":
+        paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        return True
+    if a == "right":
+        paragraph.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+        return True
+    if a == "justify":
+        paragraph.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+        return True
+    if a == "left":
+        paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
+        return True
+    return False
+
+
+def _style_box_paragraph(paragraph: Any, box_kind: str) -> None:
+    """Apply subtle left-accent border and background shading for blockquote & Plate Callout."""
+    fill_hex = "F2F6FA" if box_kind == "callout" else "F8FAFC"
+    border_hex = "294654" if box_kind == "callout" else "94A3B8"
+    pPr = paragraph._p.get_or_add_pPr()
+    pBdr = OxmlElement("w:pBdr")
+    left = OxmlElement("w:left")
+    left.set(qn("w:val"), "single")
+    left.set(qn("w:sz"), "18")
+    left.set(qn("w:space"), "8")
+    left.set(qn("w:color"), border_hex)
+    pBdr.append(left)
+    pPr.append(pBdr)
+    shd = OxmlElement("w:shd")
+    shd.set(qn("w:val"), "clear")
+    shd.set(qn("w:color"), "auto")
+    shd.set(qn("w:fill"), fill_hex)
+    pPr.append(shd)
+
+
 def _apply_styled_runs(paragraph: Any, runs: List[Tuple[str, Dict[str, Any]]]) -> None:
     for txt, st in runs:
         if not txt:
@@ -391,12 +709,32 @@ def _apply_styled_runs(paragraph: Any, runs: List[Tuple[str, Dict[str, Any]]]) -
             r.bold = True
         if st.get("italic"):
             r.italic = True
+        if st.get("underline"):
+            r.underline = True
+        if st.get("strike"):
+            r.font.strike = True
+        if st.get("superscript"):
+            r.font.superscript = True
+        if st.get("subscript"):
+            r.font.subscript = True
+        if st.get("code"):
+            r.font.name = "Consolas"
+            r.font.color.rgb = RGBColor(0x1E, 0x3A, 0x5F)
+        elif st.get("math"):
+            r.font.name = "Cambria Math"
+            r.italic = True
+            r.font.color.rgb = RGBColor(0x1D, 0x35, 0x57)
         if st.get("chip"):
             r.font.color.rgb = RGBColor(0x29, 0x46, 0x54)
         elif st.get("blank"):
             r.font.color.rgb = RGBColor(0x9E, 0x3D, 0x1C)
         elif st.get("cite"):
             r.font.color.rgb = RGBColor(0x48, 0x50, 0x56)
+        elif st.get("color_rgb") and not st.get("code") and not st.get("math"):
+            cr, cg, cb = st["color_rgb"]
+            r.font.color.rgb = RGBColor(cr, cg, cb)
+        if st.get("font_size_pt"):
+            r.font.size = Pt(float(st["font_size_pt"]))
 
 
 def _render_html_block_to_docx(
@@ -407,18 +745,42 @@ def _render_html_block_to_docx(
     table_counter: Optional[Dict[int, int]] = None,
     block_title: str = "",
 ) -> None:
-    """Render structured HTML (paragraphs, subheadings, lists, native tables, live SlotChips) into Word."""
+    """Render structured HTML (paragraphs, subheadings, lists, callouts, toggles, math, merged tables, SlotChips) into Word."""
     nodes = _parse_block_html_to_nodes(html_str, slots_map)
     last_was_table_caption = False
     for idx, node in enumerate(nodes):
         ntype = node["type"]
         if ntype == "heading":
             lvl = min(max(int(node.get("level", 3)), 3), 4)
-            doc.add_heading(node["text"], level=lvl)
+            hp = doc.add_heading(node["text"], level=lvl)
+            _apply_paragraph_align(hp, node.get("align"))
+            last_was_table_caption = False
+        elif ntype == "toggle_summary":
+            p_sum = doc.add_paragraph()
+            p_sum.paragraph_format.first_line_indent = Cm(0)
+            p_sum.paragraph_format.space_before = Pt(4)
+            p_sum.paragraph_format.space_after = Pt(2)
+            r_sum = p_sum.add_run(f"▸ {node['text']}")
+            r_sum.bold = True
+            r_sum.font.color.rgb = RGBColor(0x29, 0x46, 0x54)
+            _set_run_east_asia_font(r_sum, "黑体")
+            last_was_table_caption = False
+        elif ntype == "equation":
+            p_eq = doc.add_paragraph()
+            _apply_paragraph_align(p_eq, node.get("align") or "center")
+            p_eq.paragraph_format.first_line_indent = Cm(0)
+            p_eq.paragraph_format.space_before = Pt(5)
+            p_eq.paragraph_format.space_after = Pt(5)
+            r_eq = p_eq.add_run(str(node.get("text") or ""))
+            r_eq.italic = True
+            r_eq.font.name = "Cambria Math"
+            r_eq.font.color.rgb = RGBColor(0x1D, 0x35, 0x57)
             last_was_table_caption = False
         elif ntype == "table":
             headers = node.get("headers") or []
             rows = node.get("rows") or []
+            merges = node.get("merges") or []
+            hdr_cnt = int(node.get("header_row_count") or 1)
             if headers:
                 if chapter_num is not None and table_counter is not None:
                     table_counter[chapter_num] = table_counter.get(chapter_num, 0) + 1
@@ -433,7 +795,7 @@ def _render_html_block_to_docx(
                         r_cap.bold = True
                         r_cap.font.size = Pt(10)
                         _set_run_east_asia_font(r_cap, "黑体")
-                _add_styled_table(doc, headers, rows)
+                _add_styled_table(doc, headers, rows, merges=merges, header_row_count=hdr_cnt)
                 sp = doc.add_paragraph("")
                 sp.paragraph_format.space_after = Pt(4)
             last_was_table_caption = False
@@ -446,6 +808,7 @@ def _render_html_block_to_docx(
                 prefix = f"{node.get('index', 1)}. " if node.get("ordered") else "• "
                 p.add_run(prefix)
             _apply_styled_runs(p, node.get("runs") or [])
+            _apply_paragraph_align(p, node.get("align"))
             p.paragraph_format.space_after = Pt(3)
             p.paragraph_format.line_spacing = 1.4
             last_was_table_caption = False
@@ -457,16 +820,41 @@ def _render_html_block_to_docx(
                 plain_p.startswith("表")
                 or (len(runs) == 1 and bool(runs[0][1].get("bold")) and len(plain_p) <= 60)
             )
+            box_kind = node.get("box")
+            indent_lvl = int(node.get("indent_level") or 0)
             p = doc.add_paragraph()
+            if box_kind == "callout" and node.get("callout_icon"):
+                r_ic = p.add_run(f"{node['callout_icon']} ")
+                r_ic.bold = True
             _apply_styled_runs(p, runs)
             if is_caption:
                 p.alignment = WD_ALIGN_PARAGRAPH.CENTER
                 p.paragraph_format.space_before = Pt(6)
                 p.paragraph_format.space_after = Pt(3)
                 last_was_table_caption = True
+            elif box_kind:
+                _apply_paragraph_align(p, node.get("align"))
+                p.paragraph_format.left_indent = Cm(0.74)
+                p.paragraph_format.first_line_indent = Cm(0)
+                p.paragraph_format.space_before = Pt(4)
+                p.paragraph_format.space_after = Pt(5)
+                p.paragraph_format.line_spacing = 1.4
+                _style_box_paragraph(p, box_kind)
+                last_was_table_caption = False
+            elif indent_lvl > 0:
+                _apply_paragraph_align(p, node.get("align"))
+                p.paragraph_format.left_indent = Cm(0.74 * indent_lvl)
+                p.paragraph_format.first_line_indent = Cm(0)
+                p.paragraph_format.space_after = Pt(4)
+                p.paragraph_format.line_spacing = 1.45
+                last_was_table_caption = False
             else:
-                # CIECC submission body paragraph: 2-char Chinese first-line indent + 1.5 line spacing
-                p.paragraph_format.first_line_indent = Cm(0.74)
+                has_explicit_align = _apply_paragraph_align(p, node.get("align"))
+                if has_explicit_align and node.get("align") in {"center", "right"}:
+                    p.paragraph_format.first_line_indent = Cm(0)
+                else:
+                    # CIECC submission body paragraph: 2-char Chinese first-line indent + 1.5 line spacing
+                    p.paragraph_format.first_line_indent = Cm(0.74)
                 p.paragraph_format.space_after = Pt(6)
                 p.paragraph_format.line_spacing = 1.5
                 last_was_table_caption = False
@@ -761,33 +1149,60 @@ def _render_standard_schedule(doc: Any, schedule: Dict[str, Any]) -> None:
         _set_run_east_asia_font(r_note, "仿宋")
 
 
-def _add_styled_table(doc: Any, headers: List[str], rows: List[List[str]]) -> Any:
+def _add_styled_table(
+    doc: Any,
+    headers: List[str],
+    rows: List[List[str]],
+    merges: Optional[List[Tuple[int, int, int, int]]] = None,
+    header_row_count: int = 1,
+) -> Any:
     ncols = max([len(headers)] + [len(r) for r in rows]) if (headers or rows) else 0
     if ncols <= 0:
         return None
+    total_rows = 1 + len(rows)
+    hdr_cnt = max(1, min(int(header_row_count or 1), total_rows))
     norm_headers = [str(h) for h in headers] + [""] * (ncols - len(headers))
-    table = doc.add_table(rows=1 + len(rows), cols=ncols)
+    all_matrix = [norm_headers] + [list(rdata) + [""] * (ncols - len(rdata)) for rdata in rows]
+
+    table = doc.add_table(rows=total_rows, cols=ncols)
     table.style = "Table Grid"
     table.alignment = WD_TABLE_ALIGNMENT.CENTER
-    hdr_cells = table.rows[0].cells
-    for idx, h in enumerate(norm_headers):
-        hdr_cells[idx].text = _sanitize_export_text(str(h))
-        _set_cell_shading(hdr_cells[idx], "294654")
-        for p in hdr_cells[idx].paragraphs:
-            for r in p.runs:
-                r.bold = True
-                r.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
-                r.font.size = Pt(9.5)
-    for r_idx, rdata in enumerate(rows, start=1):
+
+    for r_idx in range(total_rows):
+        is_hdr = r_idx < hdr_cnt
+        bg = "294654" if is_hdr else ("F5F7F9" if (r_idx - hdr_cnt) % 2 == 1 else "FFFFFF")
         rcells = table.rows[r_idx].cells
-        bg = "F5F7F9" if r_idx % 2 == 0 else "FFFFFF"
-        norm_row = list(rdata) + [""] * (ncols - len(rdata))
         for c_idx in range(ncols):
-            rcells[c_idx].text = _sanitize_export_text(str(norm_row[c_idx]))
+            rcells[c_idx].text = _sanitize_export_text(str(all_matrix[r_idx][c_idx]))
             _set_cell_shading(rcells[c_idx], bg)
             for p in rcells[c_idx].paragraphs:
                 for r in p.runs:
                     r.font.size = Pt(9.5)
+                    if is_hdr:
+                        r.bold = True
+                        r.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+
+    if merges:
+        for r0, c0, r1, c1 in merges:
+            if not (0 <= r0 <= r1 < total_rows and 0 <= c0 <= c1 < ncols):
+                continue
+            if r0 == r1 and c0 == c1:
+                continue
+            origin_txt = _sanitize_export_text(str(all_matrix[r0][c0]))
+            is_hdr = r0 < hdr_cnt
+            bg = "294654" if is_hdr else ("F5F7F9" if (r0 - hdr_cnt) % 2 == 1 else "FFFFFF")
+            try:
+                merged_cell = table.cell(r0, c0).merge(table.cell(r1, c1))
+                merged_cell.text = origin_txt
+                _set_cell_shading(merged_cell, bg)
+                for p in merged_cell.paragraphs:
+                    for r in p.runs:
+                        r.font.size = Pt(9.5)
+                        if is_hdr:
+                            r.bold = True
+                            r.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+            except Exception:
+                continue
     return table
 
 

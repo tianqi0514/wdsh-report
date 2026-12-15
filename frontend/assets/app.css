@@ -1747,6 +1747,15 @@ body::after {
 }
 .btn-chip-ins:hover { background: var(--tone-slate); color: #FFF; }
 
+/* v0.9.0: Plate AI host integration slots (zero interference with outer Liquid Glass chrome) */
+#plate-fixed-toolbar-slot:empty,
+#plate-find-bar-slot:empty { display: none; }
+.plate-toolbar-hidden { display: none !important; }
+.block-body.plate-host {
+  padding-left: 16px;
+  min-height: 30px;
+}
+
 /* Responsive adjustments */
 @media (max-width: 1480px) {
   .global-bar { padding: 6px 10px; gap: 6px 8px; }

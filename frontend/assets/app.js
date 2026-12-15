@@ -496,6 +496,118 @@
     }
     if (data.vitals) STATE.vitals = { ...STATE.vitals, ...data.vitals };
     if (Array.isArray(data.sensitivity)) STATE.sensitivity = data.sensitivity;
+    if (isPlateModeEnabled()) {
+      window.PlateBlockBridge.updateSlots(STATE.slotMap, Array.from(STATE.changedSlotKeys || []));
+    }
+  }
+
+  function isPlateModeEnabled() {
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      if (sp.get('editor') === 'native') return false;
+    } catch (_) {}
+    return Boolean(
+      window.PlateBlockBridge &&
+      typeof window.PlateBlockBridge.isReady === 'function' &&
+      window.PlateBlockBridge.isReady()
+    );
+  }
+
+  function syncPlateChapter() {
+    if (!isPlateModeEnabled()) return;
+    const isEditorView = STATE.view === 'editor';
+    const toolbarSlot = $('plate-fixed-toolbar-slot');
+    const findSlot = $('plate-find-bar-slot');
+    if (toolbarSlot) toolbarSlot.classList.toggle('plate-toolbar-hidden', !isEditorView);
+    if (findSlot) findSlot.classList.toggle('plate-toolbar-hidden', !isEditorView);
+    // Keep legacy word-ribbon hidden while Plate fixed toolbar is active
+    $('word-ribbon')?.classList.remove('open');
+
+    window.PlateBlockBridge.syncChapter({
+      projectId: STATE.projectId || '',
+      chapterId: STATE.activeChapterId || '',
+      blocks: STATE.blocks || [],
+      slotMap: STATE.slotMap || {},
+      changedSlotKeys: Array.from(STATE.changedSlotKeys || []),
+      activeBlockId: STATE.activeBlockId || (STATE.blocks[0] && STATE.blocks[0].id) || null,
+      callbacks: {
+        projectId: STATE.projectId || '',
+        onFocusBlock: (bid) => {
+          setActiveBlock(bid);
+        },
+        onDirtyChange: (bid, isDirty) => {
+          if (isDirty) STATE.userEditedBlocks.add(bid);
+          else STATE.userEditedBlocks.delete(bid);
+        },
+        onSaveBlock: async (bid, cleanHtml, meta) => {
+          const blk = STATE.blocks.find((b) => b.id === bid);
+          if (!blk || blk.is_collapsed) return;
+          STATE.dirtySnapshots[bid] = cleanHtml;
+          STATE.userEditedBlocks.delete(bid);
+          try {
+            // Preserve explicit block lock state so editing/undo/redo/paste/AI never mid-edit self-locks!
+            const body = { html_content: cleanHtml, locked: Boolean(blk.locked) };
+            if (meta && Array.isArray(meta.slotKeys)) body.slot_keys = meta.slotKeys;
+            if (meta && Array.isArray(meta.refIds)) body.ref_ids = meta.refIds;
+            const res = await apiFetch(projApi(`blocks/${encodeURIComponent(bid)}`), {
+              method: 'PATCH',
+              body,
+            });
+            if (res && res.block) replaceLocalBlock(res.block);
+            if (res && res.vitals) STATE.vitals = { ...STATE.vitals, ...res.vitals };
+            renderVitals();
+            syncRibbonLockButton();
+            fetchQualityMetrics(false);
+            fetchProvenance();
+            toast('✓ 已实时保存正文编辑（点击 🔒 可锁定防 AI 覆盖）');
+          } catch (err) {
+            toast(`保存段落失败：${err.message}`, 3500);
+          }
+        },
+        onSlotClick: (slotKey) => {
+          if (slotKey) inspectSlot(slotKey);
+        },
+        onSlotDblClick: (slotKey, rect) => {
+          if (!slotKey) return;
+          const fakeTarget = {
+            getBoundingClientRect: () => rect || { left: 260, top: 140, bottom: 164, width: 60, height: 24 },
+          };
+          openSlotPopover({ target: fakeTarget, stopPropagation: () => {} }, slotKey);
+        },
+        onCiteClick: ({ refId, refCode, clauseNo, rawText }) => {
+          const key = refId || refCode || rawText;
+          if (key) inspectRef(key, { code: refCode || undefined, clause: clauseNo || undefined, rawText });
+        },
+        onSlashTrigger: (bid, rect) => {
+          if (bid) STATE.activeBlockId = bid;
+          openSlashMenuAtRect(rect || { left: 360, top: 180, bottom: 204, width: 40 });
+        },
+        onOpenSlotPicker: (bid, anchorEl) => {
+          if (bid) STATE.activeBlockId = bid;
+          openSlotPickerPopover({ currentTarget: anchorEl || $('btn-plate-insert-slot'), stopPropagation: () => {} });
+        },
+        onOpenQuickRef: (bid) => {
+          if (bid) STATE.activeBlockId = bid;
+          openQuickRefModal();
+        },
+        onToggleBlockLock: (bid) => {
+          if (bid) toggleBlockLock(bid);
+        },
+        onAskCopilot: (selTxt, bid) => {
+          if (bid) STATE.activeBlockId = bid;
+          if (selTxt) sendQuick(`请结合现行规范与项目参数核对这段表述是否准确：「${String(selTxt).slice(0, 120)}」`);
+        },
+        onNotify: (msg, ms) => {
+          toast(msg, ms || 3200);
+        },
+        onAttachLockedSuggestion: async (bid) => {
+          STATE.revisionMode = true;
+          $('btn-rev-mode')?.classList.add('active');
+          await loadChapter(STATE.activeChapterId, { skipViewSwitch: true });
+          if (bid) await jumpToPatchCard(STATE.activeChapterId, bid);
+        },
+      },
+    });
   }
 
   async function fetchSlots() {
@@ -2301,15 +2413,22 @@
             <div class="collapsed-preview-banner" contenteditable="false">
               <span>📑 精简预览态（只读保护，防误改覆盖原文）· 点击「/展开」后可编辑与排版</span>
               <button class="btn btn-xs btn-slate" onclick="event.stopPropagation();toggleBlockCollapse('${escAttr(b.id)}', false)">/展开编辑</button>
-            </div>` : ''}
-
-          <div class="block-body ${isCollapsed ? 'is-collapsed-preview' : ''}"
-               id="block-body-${escAttr(b.id)}"
-               data-block-id="${escAttr(b.id)}"
-               contenteditable="${isCollapsed ? 'false' : 'true'}"
-               onfocus="setActiveBlock('${escAttr(b.id)}')"
-               oninput="markBlockEdited('${escAttr(b.id)}')"
-               onblur="handleBlockBlur('${escAttr(b.id)}', this)">${hydrated}</div>
+            </div>
+            <div class="block-body is-collapsed-preview"
+                 id="block-body-${escAttr(b.id)}"
+                 data-block-id="${escAttr(b.id)}"
+                 contenteditable="false">${hydrated}</div>` : (isPlateModeEnabled() ? `
+            <div class="block-body plate-host"
+                 id="block-body-${escAttr(b.id)}"
+                 data-block-id="${escAttr(b.id)}"
+                 data-plate-host="${escAttr(b.id)}"></div>` : `
+            <div class="block-body"
+                 id="block-body-${escAttr(b.id)}"
+                 data-block-id="${escAttr(b.id)}"
+                 contenteditable="true"
+                 onfocus="setActiveBlock('${escAttr(b.id)}')"
+                 oninput="markBlockEdited('${escAttr(b.id)}')"
+                 onblur="handleBlockBlur('${escAttr(b.id)}', this)">${hydrated}</div>`)}
 
           ${renderBlankFillCard(b)}
         </div>`;
@@ -2337,14 +2456,18 @@
       ${blocksHtml || `<div class="info-card empty-hint">本章暂无正文段落。点击右上角「✨ AI 写本章」生成符合 304 号文与强条规范的初稿，或点击「＋ 新增段落」手动编写。</div>`}
     `;
 
-    // Sync dirty snapshots with post-hydrated DOM so merely focusing & blurring never triggers a false save/lock
+    // Sync dirty snapshots (native mode) OR mount/sync Plate AI micro-editors (Plate mode)
     STATE.userEditedBlocks = new Set();
-    STATE.blocks.forEach((b) => {
-      const bodyEl = $(`block-body-${b.id}`);
-      if (bodyEl && !b.is_collapsed) {
-        STATE.dirtySnapshots[b.id] = sanitizeBlockHtmlForSave(bodyEl.innerHTML);
-      }
-    });
+    if (isPlateModeEnabled()) {
+      syncPlateChapter();
+    } else {
+      STATE.blocks.forEach((b) => {
+        const bodyEl = $(`block-body-${b.id}`);
+        if (bodyEl && !b.is_collapsed) {
+          STATE.dirtySnapshots[b.id] = sanitizeBlockHtmlForSave(bodyEl.innerHTML);
+        }
+      });
+    }
     syncRibbonLockButton();
   }
 
@@ -2930,12 +3053,18 @@
         STATE.sensitivity = res.recalc.sensitivity;
       }
 
-      // Reload current chapter if impacted (e.g. locked blocks received PatchSuggestion!)
-      if ((res.impacted_blocks && res.impacted_blocks.length) || (res.triggered_interfaces && res.triggered_interfaces.length)) {
+      // Reload current chapter if locked blocks received PatchSuggestion; otherwise live-update Plate chips in <2ms without losing cursor/Undo!
+      const hasLockedImpact = Array.isArray(res.impacted_blocks) && res.impacted_blocks.some((ib) => {
+        const blk = STATE.blocks.find((b) => b.id === (ib.block_id || ib.id || ib));
+        return Boolean(blk && blk.locked);
+      });
+      if (hasLockedImpact || (res.triggered_interfaces && res.triggered_interfaces.length)) {
         await Promise.all([
-          loadChapter(STATE.activeChapterId, { skipViewSwitch: true }),
+          hasLockedImpact ? loadChapter(STATE.activeChapterId, { skipViewSwitch: true }) : Promise.resolve(),
           refreshInterfaces(),
         ]);
+      } else if (isPlateModeEnabled()) {
+        window.PlateBlockBridge.updateSlots(STATE.slotMap, Array.from(STATE.changedSlotKeys || []));
       } else {
         renderEditor();
       }
@@ -3106,6 +3235,17 @@
         ? formatValWithUnit(s.value, s.unit)
         : '待补参数')
       : (slotKey || '待补参数');
+    if (isPlateModeEnabled() && slotKey) {
+      const inserted = window.PlateBlockBridge.exec(targetBlk.id, 'insertSlotChip', {
+        slotKey,
+        valueText: chipLabel,
+      });
+      if (inserted) {
+        if (STATE.view !== 'editor') switchView('editor', { skipReload: true });
+        toast(`✓ 已向「${targetBlk.title || targetBlk.id}」插入参数芯片「${(s && s.label) || slotKey}」（支持 ⌘Z 撤销）`);
+        return true;
+      }
+    }
     const finalChip = chipHtmlOverride
       || `<span class="slot-chip" data-slot-key="${escAttr(slotKey)}" contenteditable="false">${escHtml(chipLabel)}</span>`;
     try {
@@ -8149,7 +8289,10 @@
       $(`view-${k}`)?.classList.toggle('active', k === v);
       $(`vtab-${k}`)?.classList.toggle('active', k === v);
     });
-    $('word-ribbon')?.classList.toggle('open', v === 'editor' && STATE.ribbonOpen);
+    const plateActive = isPlateModeEnabled();
+    $('word-ribbon')?.classList.toggle('open', !plateActive && v === 'editor' && STATE.ribbonOpen);
+    $('plate-fixed-toolbar-slot')?.classList.toggle('plate-toolbar-hidden', !plateActive || v !== 'editor');
+    $('plate-find-bar-slot')?.classList.toggle('plate-toolbar-hidden', !plateActive || v !== 'editor');
     $('lens-bar')?.classList.toggle('open', v === 'editor' && STATE.lensOpen);
     $('fact-strip')?.classList.toggle('open', v === 'editor' && STATE.factStripOpen);
 
@@ -8190,6 +8333,12 @@
   function toggleWordRibbon() {
     STATE.ribbonOpen = !STATE.ribbonOpen;
     if (STATE.ribbonOpen && STATE.view !== 'editor') switchView('editor', { skipReload: true });
+    if (isPlateModeEnabled()) {
+      const slot = $('plate-fixed-toolbar-slot');
+      if (slot) slot.classList.toggle('plate-toolbar-hidden');
+      $('btn-ribbon-toggle')?.classList.toggle('active-toggle', !slot?.classList.contains('plate-toolbar-hidden'));
+      return;
+    }
     $('word-ribbon')?.classList.toggle('open', STATE.ribbonOpen);
     $('btn-ribbon-toggle')?.classList.toggle('active-toggle', STATE.ribbonOpen);
   }
@@ -8288,6 +8437,30 @@
   }
 
   async function execFormat(cmd, val = null) {
+    if (isPlateModeEnabled()) {
+      const targetBid = STATE.activeBlockId || (STATE.blocks[0] && STATE.blocks[0].id);
+      const targetBlk = targetBid ? STATE.blocks.find((b) => b.id === targetBid) : null;
+      if (targetBlk && targetBlk.is_collapsed) {
+        toast('当前段落处于精简折叠态，请先点击「/展开」再排版或编辑', 3600);
+        return;
+      }
+      const map = {
+        bold: ['bold', null],
+        italic: ['italic', null],
+        underline: ['underline', null],
+        justifyLeft: ['align', 'left'],
+        justifyCenter: ['align', 'center'],
+        justifyRight: ['align', 'right'],
+        insertUnorderedList: ['ul', null],
+        insertOrderedList: ['ol', null],
+        formatBlock: ['heading', String(val || 'p').replace(/[<>]/g, '').toLowerCase()],
+      };
+      const mapped = map[cmd];
+      if (mapped && targetBid) {
+        window.PlateBlockBridge.exec(targetBid, mapped[0], mapped[1]);
+        return;
+      }
+    }
     let bid = resolveSelectionBlockId();
     const ed = $('editor-root');
     const sel = window.getSelection();
@@ -8470,9 +8643,9 @@
       const pop = $('slot-popover');
       if (pop && pop.classList.contains('open') && !pop.contains(e.target)) closePopover();
       const spop = $('slot-picker-popover');
-      if (spop && spop.classList.contains('open') && !spop.contains(e.target) && !$('btn-ribbon-insert-slot')?.contains(e.target)) closeSlotPickerPopover();
+      if (spop && spop.classList.contains('open') && !spop.contains(e.target) && !$('btn-ribbon-insert-slot')?.contains(e.target) && !$('plate-fixed-toolbar')?.contains(e.target)) closeSlotPickerPopover();
       const sm = $('slash-menu');
-      if (sm && sm.classList.contains('open') && !sm.contains(e.target)) closeSlashMenu();
+      if (sm && sm.classList.contains('open') && !sm.contains(e.target) && !$('plate-fixed-toolbar')?.contains(e.target) && !(e.target && e.target.closest && e.target.closest('.plate-floating-bar'))) closeSlashMenu();
       const pm = $('proj-menu');
       if (pm && pm.classList.contains('open') && !pm.contains(e.target) && !$('proj-switcher')?.contains(e.target)) closeProjectMenu();
       const em = $('export-menu');
@@ -8492,10 +8665,14 @@
 
     // Floating text-selection formatting bubble in editor + save selection Range
     document.addEventListener('mouseup', (e) => {
-      if (e && e.target && e.target.closest && e.target.closest('#sel-bubble, #slash-menu, #slot-picker-popover, #word-ribbon')) {
+      if (e && e.target && e.target.closest && e.target.closest('#sel-bubble, #slash-menu, #slot-picker-popover, #word-ribbon, .plate-block-shell, .plate-fixed-toolbar, .plate-floating-bar')) {
         return;
       }
       setTimeout(() => {
+        if (isPlateModeEnabled()) {
+          closeSelBubble();
+          return;
+        }
         const sel = window.getSelection();
         const txt = sel ? sel.toString().trim() : '';
         const ed = $('editor-root');
@@ -8518,6 +8695,7 @@
 
     // `/` trigger inside contenteditable blocks: strip stray `/` cleanly so paragraph is NOT corrupted or false-locked!
     document.addEventListener('keyup', (e) => {
+      if (e.target && e.target.closest && e.target.closest('.plate-block-shell')) return;
       if (e.key === '/' && e.target && e.target.isContentEditable) {
         const sel = window.getSelection();
         const rect = sel && sel.rangeCount ? sel.getRangeAt(0).getBoundingClientRect() : e.target.getBoundingClientRect();

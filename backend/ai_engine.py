@@ -3477,23 +3477,140 @@ class AIEngine:
     # Method 4.5 (v0.8.1): Single-Block AI Rewrite (simplify / expand / fill_blank / custom)
     # ------------------------------------------------------------------
 
-    def rewrite_block(
+    _BLOCK_REWRITE_ACTIONS = {
+        "simplify",
+        "expand",
+        "fill_blank",
+        "continue",
+        "polish",
+        "compliance_rewrite",
+        "strengthen_clause",
+        "custom",
+    }
+
+    def _stream_deepseek_chunks(
+        self,
+        messages: List[Dict[str, str]],
+        *,
+        model: Optional[str] = None,
+        temperature: float = 0.2,
+        max_tokens: int = 3072,
+        reasoning_effort: Optional[str] = "low",
+        timeout_read: float = 120.0,
+    ) -> Iterator[Dict[str, Any]]:
+        """Low-level DeepSeek SSE streaming helper yielding {'kind': 'thinking'|'delta'|'error', ...}."""
+        target_model = model or self.fast_model
+        headers = {
+            "Authorization": f"Bearer {self._deepseek_key}",
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream",
+        }
+        payload: Dict[str, Any] = {
+            "model": target_model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "stream": True,
+        }
+        if reasoning_effort and "reasoner" not in target_model.lower():
+            payload["reasoning_effort"] = reasoning_effort
+
+        thinking_buf: List[str] = []
+        last_thinking_flush = time.monotonic()
+
+        def _parse_line(raw_line: str) -> Iterator[Dict[str, Any]]:
+            nonlocal last_thinking_flush
+            line = (raw_line or "").strip()
+            if not line or line.startswith(":") or not line.startswith("data:"):
+                return
+            data_str = line[5:].strip()
+            if not data_str or data_str == "[DONE]":
+                return
+            try:
+                obj = json.loads(data_str)
+            except Exception:
+                return
+            choices = obj.get("choices") or []
+            if not choices or not isinstance(choices[0], dict):
+                return
+            delta = choices[0].get("delta") or {}
+            if not isinstance(delta, dict):
+                return
+            r_chunk = delta.get("reasoning_content")
+            if isinstance(r_chunk, str) and r_chunk:
+                thinking_buf.append(r_chunk)
+                now_m = time.monotonic()
+                if len("".join(thinking_buf)) >= 16 or (now_m - last_thinking_flush) >= 0.25:
+                    yield {"kind": "thinking", "text": "".join(thinking_buf)}
+                    thinking_buf.clear()
+                    last_thinking_flush = now_m
+            c_chunk = delta.get("content")
+            if isinstance(c_chunk, str) and c_chunk:
+                if thinking_buf:
+                    yield {"kind": "thinking", "text": "".join(thinking_buf)}
+                    thinking_buf.clear()
+                yield {"kind": "delta", "text": c_chunk}
+
+        try:
+            if httpx is not None:
+                timeout_cfg = httpx.Timeout(connect=15.0, read=timeout_read, write=30.0, pool=15.0)
+                with httpx.Client(timeout=timeout_cfg) as client:
+                    with client.stream("POST", self.deepseek_url, headers=headers, json=payload) as resp:
+                        if resp.status_code >= 400:
+                            err_body = ""
+                            try:
+                                err_body = resp.read().decode("utf-8", errors="ignore")[:260]
+                            except Exception:
+                                pass
+                            if resp.status_code in (401, 403):
+                                self._last_llm_status = "auth_error"
+                                self._last_llm_error = self._redact(f"DeepSeek 鉴权失败 (HTTP {resp.status_code})")
+                                yield {"kind": "error", "status_code": resp.status_code, "message": "DeepSeek API Key 鉴权失败，请检查工作台凭据配置。"}
+                            else:
+                                self._last_llm_status = "error"
+                                self._last_llm_error = self._redact(f"HTTP {resp.status_code}: {err_body}")[:200]
+                                yield {"kind": "error", "status_code": resp.status_code, "message": self._redact(f"上游模型服务返回 HTTP {resp.status_code}，请稍后重试。")}
+                            return
+                        self._last_llm_status = "ready"
+                        self._last_llm_error = None
+                        for raw_line in resp.iter_lines():
+                            for evt in _parse_line(raw_line):
+                                yield evt
+            else:
+                req = urllib.request.Request(
+                    self.deepseek_url,
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers=headers,
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=timeout_read) as resp:
+                    self._last_llm_status = "ready"
+                    self._last_llm_error = None
+                    for raw_bytes in resp:
+                        raw_line = raw_bytes.decode("utf-8", errors="ignore")
+                        for evt in _parse_line(raw_line):
+                            yield evt
+            if thinking_buf:
+                yield {"kind": "thinking", "text": "".join(thinking_buf)}
+                thinking_buf.clear()
+        except Exception as exc:
+            err_msg = self._redact(str(exc))[:220]
+            self._last_llm_status = "error"
+            self._last_llm_error = err_msg
+            yield {"kind": "error", "message": f"AI 流式调用异常：{err_msg}"}
+
+    def _prepare_block_rewrite_ctx(
         self,
         project_id: str,
         block_id: str,
         action: str = "simplify",
         instruction: str = "",
-    ) -> Dict[str, Any]:
-        """Single-block real DeepSeek rewrite grounded on project slots, adopted refs & JSONL clause graph.
-
-        - action='simplify': generates crisp 1-2 sentence executive summary into raw_summary_html & sets is_collapsed=1 (V7-safe).
-        - action in ('expand', 'fill_blank', 'custom'): generates updated HTML; attaches strictly as red/green
-          suggestion_json if block is locked=1, otherwise persists to html_content (clearing blank_meta on fill_blank).
-        - ZERO silent canned fallback on LLM errors: returns ok=False with explicit llm_error.
-        """
+        selected_text: str = "",
+    ) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+        """Build shared grounded context + prompt for single-block rewrite (sync & streaming)."""
         blk = self.db.get_block(project_id, block_id) if hasattr(self.db, "get_block") else None
         if not blk:
-            return {
+            return None, {
                 "ok": False,
                 "action": action,
                 "block_id": block_id,
@@ -3507,12 +3624,12 @@ class AIEngine:
         act = str(action or "simplify").strip().lower()
         if act == "condense":
             act = "simplify"
-        if act not in {"simplify", "expand", "fill_blank", "custom"}:
+        if act not in self._BLOCK_REWRITE_ACTIONS:
             act = "custom"
 
         if not self._has_deepseek_key():
             err_msg = "未配置 DeepSeek API Key，无法执行 AI 改写"
-            return {
+            return None, {
                 "ok": False,
                 "action": act,
                 "block_id": block_id,
@@ -3553,16 +3670,18 @@ class AIEngine:
                 label_map = {s.get("slot_key"): (s.get("label") or s.get("slot_key")) for s in slots}
                 miss_disp = "、".join(f"{label_map.get(k, k)}({k})" for k in still_missing)
                 warn_msg = f"仍有缺失核心参数（{miss_disp}）未补录，严格遵守诚实留白原则暂不自动补全正文，请先在参数表或留白卡填入原件数值。"
-                return {
+                return None, {
                     "ok": False,
                     "action": act,
                     "block_id": block_id,
                     "missing_slots": still_missing,
+                    "llm_error": warn_msg,
                     "reply": warn_msg,
                     "message": warn_msg,
                     "block": blk,
                     "suggestion": None,
                 }
+
         refs = [r for r in (self.db.list_refs(project_id) if hasattr(self.db, "list_refs") else []) if r.get("status") != "superseded"]
         adopted_refs = [r for r in refs if r.get("adopted")] or refs[:15]
         ref_lookup = self._build_ref_lookup(refs, pack=pack)
@@ -3582,6 +3701,8 @@ class AIEngine:
         graph_digest = self._build_chapter_clause_graph_digest(pack_id, cid, max_chars=1800, project_id=project_id)
         graph_sec = f"\n\n【权威标准条文图谱依据】\n{graph_digest}" if graph_digest else ""
         extra_instr = str(instruction or "").strip()
+        sel_text = str(selected_text or "").strip()
+        sel_sec = f"\n【用户划词重点片段】\n{sel_text[:800]}\n" if sel_text else ""
 
         if act == "simplify":
             user_prompt = (
@@ -3589,6 +3710,7 @@ class AIEngine:
                 "硬性约束：完整保留关键参数芯片 `<span class=\"slot-chip\" data-slot-key=\"...\">值+单位</span>` 与核心规范标签 "
                 "`<span class=\"cite-pill\" data-ref-id=\"...\">...</span>`，严禁修改数字或虚构事实，以完整句号收尾。\n"
                 + (f"补充要求：{extra_instr}\n" if extra_instr else "")
+                + sel_sec
                 + f"\n【目标块（{cid} | {blk.get('title', '')}）】\n{orig_html}\n\n"
                 "请只输出精炼摘要的纯 HTML（`<p>...</p>`），不要 Markdown 代码块。"
             )
@@ -3604,6 +3726,7 @@ class AIEngine:
                 "3. 严禁编造缺失参数，严禁输出 XXXX；如关键原件参数依然缺失，应如实说明已落实部分并清晰注明待补前置条件。\n"
                 + (f"原留白缺口说明：{bm_reason}\n" if bm_reason else "")
                 + (f"补充要求：{extra_instr}\n" if extra_instr else "")
+                + sel_sec
                 + f"\n【目标留白块（{cid} | {blk.get('title', '')}）】\n{orig_html}\n\n"
                 f"【已确认参数】\n{slot_lines}\n\n"
                 f"【缺失参数】\n{missing_lines}\n\n"
@@ -3616,6 +3739,7 @@ class AIEngine:
                 "请基于下方已确认项目参数、已采纳规范及条文图谱，对目标正文段进行深度专业可研论证展开（补充技术方案比选、定额指标对标与合规核验）。\n"
                 "硬性约束：保留并正确封装 `<span class=\"slot-chip\">` 与 `<span class=\"cite-pill\">`，严禁编造缺失参数，严禁输出 XXXX。\n"
                 + (f"展开要求：{extra_instr}\n" if extra_instr else "")
+                + sel_sec
                 + f"\n【原文 HTML（{cid} | {blk.get('title', '')}）】\n{orig_html}\n\n"
                 f"【已确认参数】\n{slot_lines}\n\n"
                 f"【缺失参数】\n{missing_lines}\n\n"
@@ -3623,28 +3747,157 @@ class AIEngine:
                 "请只输出展开后的完整正文 HTML（`<p>`/`<ul>`/`<table>`），不要 Markdown 代码块。"
             )
             max_toks = 3072
+        elif act == "continue":
+            user_prompt = (
+                "请紧承目标可研正文段末尾（或用户划词位置）进行逻辑连贯的政府投资可研专业续写，深化定量指标分析与实施保障论证。\n"
+                "硬性约束：完整保留既有原文与所有 `<span class=\"slot-chip\" data-slot-key=\"...\">`、`<span class=\"cite-pill\" data-ref-id=\"...\">` 芯片，严禁编造缺失参数或输出 XXXX。\n"
+                + (f"续写方向：{extra_instr}\n" if extra_instr else "")
+                + sel_sec
+                + f"\n【原文 HTML（{cid} | {blk.get('title', '')}）】\n{orig_html}\n\n"
+                f"【已确认参数】\n{slot_lines}\n\n"
+                f"【缺失参数】\n{missing_lines}\n\n"
+                f"【已采纳规范】\n{ref_lines}{graph_sec}\n\n"
+                "请只输出包含原文与续写部分的完整正文 HTML（`<p>`/`<ul>`/`<table>`），不要 Markdown 代码块。"
+            )
+            max_toks = 3072
+        elif act == "polish":
+            user_prompt = (
+                "请将目标可研正文段（重点针对用户划词片段）润色为中咨/发改委报批级规范公文表述：逻辑严密、用词精准客观、消除口语化与冗余。\n"
+                "硬性约束：100% 锁定原文全部数值与 `<span class=\"slot-chip\" data-slot-key=\"...\">`、`<span class=\"cite-pill\" data-ref-id=\"...\">` 芯片，严禁篡改任何数字、增删参数或编造事实。\n"
+                + (f"润色侧重：{extra_instr}\n" if extra_instr else "")
+                + sel_sec
+                + f"\n【原文 HTML（{cid} | {blk.get('title', '')}）】\n{orig_html}\n\n"
+                f"【已确认参数】\n{slot_lines}\n\n"
+                f"【已采纳规范】\n{ref_lines}{graph_sec}\n\n"
+                "请只输出润色后的完整正文 HTML（`<p>`/`<ul>`/`<table>`），不要 Markdown 代码块。"
+            )
+            max_toks = 3072
+        elif act == "compliance_rewrite":
+            user_prompt = (
+                "请严格依据下方权威标准条文图谱（遵循「地方严于国标优先」与最新强条替代规则），对目标可研正文段进行合规改写，彻底清除废止标准号、过时口径或禁用词，并补充规范符合性结论。\n"
+                "硬性约束：保留并正确封装 `<span class=\"slot-chip\" data-slot-key=\"...\">` 与 `<span class=\"cite-pill\" data-ref-id=\"...\">`，严禁编造缺失参数。\n"
+                + (f"合规重点：{extra_instr}\n" if extra_instr else "")
+                + sel_sec
+                + f"\n【原文 HTML（{cid} | {blk.get('title', '')}）】\n{orig_html}\n\n"
+                f"【已确认参数】\n{slot_lines}\n\n"
+                f"【缺失参数】\n{missing_lines}\n\n"
+                f"【已采纳规范】\n{ref_lines}{graph_sec}\n\n"
+                "请只输出合规改写后的完整正文 HTML（`<p>`/`<ul>`/`<table>`），不要 Markdown 代码块。"
+            )
+            max_toks = 3072
+        elif act == "strengthen_clause":
+            user_prompt = (
+                "请基于下方权威标准条文图谱中的强制性/控制性条款，对目标正文段进行「基于强条补强」：在关键建设指标与技术方案处嵌入精准的 `<span class=\"cite-pill\" data-ref-id=\"...\">标准号 §条款</span>` 依据标签及定量达标校核句。\n"
+                "硬性约束：所有引用必须来自下方已采纳规范与条文图谱，所有数值必须严格来自已确认参数并保留 `<span class=\"slot-chip\">`，严禁杜撰条文号或参数。\n"
+                + (f"补强要求：{extra_instr}\n" if extra_instr else "")
+                + sel_sec
+                + f"\n【原文 HTML（{cid} | {blk.get('title', '')}）】\n{orig_html}\n\n"
+                f"【已确认参数】\n{slot_lines}\n\n"
+                f"【缺失参数】\n{missing_lines}\n\n"
+                f"【已采纳规范】\n{ref_lines}{graph_sec}\n\n"
+                "请只输出补强后的完整正文 HTML（`<p>`/`<ul>`/`<table>`），不要 Markdown 代码块。"
+            )
+            max_toks = 3072
         else:
             user_prompt = (
                 f"请严格按以下修订指令改写目标可研正文块：{extra_instr or '提升专业可研表述规范性与数据严谨度'}\n"
                 "硬性约束：保留并正确封装 `<span class=\"slot-chip\">` 与 `<span class=\"cite-pill\">`，严禁编造缺失参数，严禁输出 XXXX。\n"
-                f"\n【原文 HTML（{cid} | {blk.get('title', '')}）】\n{orig_html}\n\n"
+                + sel_sec
+                + f"\n【原文 HTML（{cid} | {blk.get('title', '')}）】\n{orig_html}\n\n"
                 f"【已确认参数】\n{slot_lines}\n\n"
                 f"【已采纳规范】\n{ref_lines}{graph_sec}\n\n"
                 "请只输出改写后的完整正文 HTML（`<p>`/`<ul>`/`<table>`），不要 Markdown 代码块。"
             )
             max_toks = 3072
 
+        return {
+            "blk": blk,
+            "act": act,
+            "proj": proj,
+            "pack_id": pack_id,
+            "pack": pack,
+            "cid": cid,
+            "orig_html": orig_html,
+            "orig_plain": orig_plain,
+            "confirmed_keys": confirmed_keys,
+            "adopted_refs": adopted_refs,
+            "ref_lookup": ref_lookup,
+            "forbidden_replacements": forbidden_replacements,
+            "forbidden_terms": forbidden_terms,
+            "superseded_map": superseded_map,
+            "graph_digest": graph_digest,
+            "extra_instr": extra_instr,
+            "selected_text": sel_text,
+            "system_prompt": self._get_pack_system_prompt("writer", pack_id, pack),
+            "user_prompt": user_prompt,
+            "max_tokens": max_toks,
+        }, None
+
+    def _postprocess_block_html(self, raw_html: str, ctx: Dict[str, Any]) -> str:
+        """Sanitize LLM block HTML into backend SSOT + Plate lossless HTML contract."""
+        cleaned = re.sub(r"^```(?:html)?\s*|\s*```$", "", (raw_html or "").strip(), flags=re.IGNORECASE)
+        cleaned = cleaned.replace("\u200b", "").replace("\ufeff", "")
+        cleaned = self._sanitize_generated_html(
+            cleaned,
+            ctx["forbidden_terms"],
+            ctx["superseded_map"],
+            pack_id=ctx["pack_id"],
+            forbidden_replacements=ctx["forbidden_replacements"],
+        )
+        cleaned = re.sub(r'(<span[^>]*class="slot-chip"[^>]*>[^<]*?)\s+无(</span>)', r"\1\2", cleaned)
+        ref_lookup = ctx.get("ref_lookup") or {}
+        if ref_lookup:
+            def _canon_rw_ref(m: re.Match) -> str:
+                mr, _ = self._resolve_clause_ref(m.group(1), ref_lookup)
+                return f'data-ref-id="{mr["id"]}"' if (mr and mr.get("id")) else m.group(0)
+            cleaned = re.sub(r'data-ref-id="([^"]+)"', _canon_rw_ref, cleaned)
+        return cleaned
+
+    def rewrite_block(
+        self,
+        project_id: str,
+        block_id: str,
+        action: str = "simplify",
+        instruction: str = "",
+        selected_text: str = "",
+        apply_mode: str = "commit",
+    ) -> Dict[str, Any]:
+        """Single-block real DeepSeek rewrite grounded on project slots, adopted refs & JSONL clause graph.
+
+        Supports 8 actions: simplify, expand, fill_blank, continue, polish, compliance_rewrite,
+        strengthen_clause, custom — plus optional selected_text & apply_mode ('commit' | 'preview').
+        Enforces strict V7 locked=1 non-destructive PatchSuggestion and zero silent mock fallback.
+        """
+        ctx, early_err = self._prepare_block_rewrite_ctx(
+            project_id,
+            block_id,
+            action=action,
+            instruction=instruction,
+            selected_text=selected_text,
+        )
+        if early_err is not None or ctx is None:
+            return early_err or {"ok": False, "action": action, "block_id": block_id, "llm_error": "context_error"}
+
+        blk = ctx["blk"]
+        act = ctx["act"]
+        cid = ctx["cid"]
+        orig_html = ctx["orig_html"]
+        orig_plain = ctx["orig_plain"]
+        confirmed_keys = ctx["confirmed_keys"]
+        extra_instr = ctx["extra_instr"]
+        mode = str(apply_mode or "commit").strip().lower()
+
         try:
             resp, used_model = self._call_deepseek(
                 [
-                    {"role": "system", "content": self._get_pack_system_prompt("writer", pack_id, pack)},
-                    {"role": "user", "content": user_prompt},
+                    {"role": "system", "content": ctx["system_prompt"]},
+                    {"role": "user", "content": ctx["user_prompt"]},
                 ],
                 model=self.fast_model,
                 temperature=0.2,
-                max_tokens=max_toks,
+                max_tokens=ctx["max_tokens"],
             )
-            new_html = re.sub(r"^```(?:html)?\s*|\s*```$", "", (resp or "").strip(), flags=re.IGNORECASE)
+            new_html = self._postprocess_block_html(resp or "", ctx)
             if not _strip_html(new_html):
                 raise RuntimeError("模型返回空内容")
         except Exception as exc:
@@ -3661,19 +3914,52 @@ class AIEngine:
                 "suggestion": None,
             }
 
-        new_html = self._sanitize_generated_html(
-            new_html,
-            forbidden_terms,
-            superseded_map,
-            pack_id=pack_id,
-            forbidden_replacements=forbidden_replacements,
-        )
-        new_html = re.sub(r'(<span[^>]*class="slot-chip"[^>]*>[^<]*?)\s+无(</span>)', r"\1\2", new_html)
-        if ref_lookup:
-            def _canon_rw_ref(m: re.Match) -> str:
-                mr, _ = self._resolve_clause_ref(m.group(1), ref_lookup)
-                return f'data-ref-id="{mr["id"]}"' if (mr and mr.get("id")) else m.group(0)
-            new_html = re.sub(r'data-ref-id="([^"]+)"', _canon_rw_ref, new_html)
+        is_locked = bool(blk.get("locked"))
+        act_lbl = {
+            "simplify": "AI 精简",
+            "expand": "AI 展开",
+            "fill_blank": "AI 补全",
+            "continue": "AI 续写",
+            "polish": "AI 专业润色",
+            "compliance_rewrite": "AI 合规改写",
+            "strengthen_clause": "AI 强条补强",
+            "custom": "AI 定向改写",
+        }.get(act, "AI 改写")
+
+        # Preview mode: never overwrite html_content; on locked blocks attach V7 suggestion card too
+        if mode == "preview":
+            suggestion = None
+            refreshed = blk
+            if is_locked and act != "simplify":
+                suggestion = {
+                    "id": f"sug-rw-{uuid.uuid4().hex[:8]}",
+                    "reason": f"{act_lbl}建议{('：' + extra_instr[:60]) if extra_instr else ''}",
+                    "old_excerpt": _trim_on_sentence(orig_plain, 180),
+                    "new_excerpt": _trim_on_sentence(_strip_html(new_html), 220),
+                    "proposed_html": new_html,
+                    "changed_slots": list(blk.get("slot_keys") or []),
+                    "verdict": act,
+                    "source": "plate_ai",
+                    "model": used_model,
+                    "created_at": _now_iso(),
+                }
+                self.db.set_block_suggestion(project_id, block_id, suggestion)
+                refreshed = self.db.get_block(project_id, block_id) or blk
+            msg = f"✨ 已由 {used_model} 生成「{act_lbl}」预览（未直接覆写原文）。"
+            return {
+                "ok": True,
+                "action": act,
+                "apply_mode": "preview",
+                "block_id": block_id,
+                "model": used_model,
+                "locked_protected": is_locked,
+                "original_html": orig_html,
+                "proposed_html": new_html,
+                "block": refreshed,
+                "suggestion": suggestion,
+                "reply": msg,
+                "message": msg,
+            }
 
         # Action: simplify -> store crisp AI summary in raw_summary_html & collapse (V7-safe: never touches html_content!)
         if act == "simplify":
@@ -3699,19 +3985,19 @@ class AIEngine:
                 "action": act,
                 "block_id": block_id,
                 "model": used_model,
-                "locked_protected": bool(blk.get("locked")),
+                "locked_protected": is_locked,
                 "block": updated_blk,
                 "summary_html": new_html,
+                "proposed_html": new_html,
+                "original_html": orig_html,
                 "suggestion": None,
                 "reply": msg,
                 "message": msg,
             }
 
-        # Actions: expand / fill_blank / custom
-        is_locked = bool(blk.get("locked"))
+        # Actions: expand / fill_blank / continue / polish / compliance_rewrite / strengthen_clause / custom
         if is_locked:
             # STRICT V7 INVARIANT: NEVER overwrite locked html_content — attach non-destructive suggestion_json!
-            act_lbl = {"expand": "AI 展开", "fill_blank": "AI 补全", "custom": "AI 定向改写"}.get(act, "AI 改写")
             suggestion = {
                 "id": f"sug-rw-{uuid.uuid4().hex[:8]}",
                 "reason": f"{act_lbl}建议{('：' + extra_instr[:60]) if extra_instr else ''}",
@@ -3720,6 +4006,7 @@ class AIEngine:
                 "proposed_html": new_html,
                 "changed_slots": list(blk.get("slot_keys") or []),
                 "verdict": act,
+                "source": "plate_ai",
                 "model": used_model,
                 "created_at": _now_iso(),
             }
@@ -3732,6 +4019,8 @@ class AIEngine:
                 "block_id": block_id,
                 "model": used_model,
                 "locked_protected": True,
+                "original_html": orig_html,
+                "proposed_html": new_html,
                 "block": refreshed,
                 "suggestion": suggestion,
                 "reply": msg,
@@ -3777,18 +4066,715 @@ class AIEngine:
             {"chapter_id": cid, "model": used_model, "stage": new_stage},
             actor="ai",
         )
-        msg = f"✨ 已由 {used_model} 完成单段改写并保存到正文（{cid} · {blk.get('title')}）。"
+        msg = f"✨ 已由 {used_model} 完成「{act_lbl}」并保存到正文（{cid} · {blk.get('title')}）。"
         return {
             "ok": True,
             "action": act,
             "block_id": block_id,
             "model": used_model,
             "locked_protected": False,
+            "original_html": orig_html,
+            "proposed_html": new_html,
             "block": updated_blk,
             "suggestion": None,
             "reply": msg,
             "message": msg,
         }
+
+    def stream_rewrite_block(
+        self,
+        project_id: str,
+        block_id: str,
+        action: str = "custom",
+        instruction: str = "",
+        selected_text: str = "",
+        apply_mode: str = "preview",
+    ) -> Iterator[Dict[str, Any]]:
+        """Real token-by-token SSE streaming single-block rewrite (meta -> thinking -> delta -> done | error)."""
+        t0 = time.monotonic()
+        ctx, early_err = self._prepare_block_rewrite_ctx(
+            project_id,
+            block_id,
+            action=action,
+            instruction=instruction,
+            selected_text=selected_text,
+        )
+        if early_err is not None or ctx is None:
+            err = early_err or {"llm_error": "无法构造改写上下文", "message": "无法构造改写上下文"}
+            yield {
+                "type": "meta",
+                "model": str(err.get("model") or "error"),
+                "action": str(err.get("action") or action),
+                "block_id": block_id,
+                "locked_protected": bool((err.get("block") or {}).get("locked")),
+            }
+            yield {
+                "type": "error",
+                "ok": False,
+                "llm_error": str(err.get("llm_error") or err.get("message") or "改写失败"),
+                "message": str(err.get("message") or err.get("llm_error") or "改写失败"),
+                "missing_slots": err.get("missing_slots"),
+            }
+            return
+
+        blk = ctx["blk"]
+        act = ctx["act"]
+        cid = ctx["cid"]
+        is_locked = bool(blk.get("locked"))
+        mode = str(apply_mode or "preview").strip().lower()
+        clause_refs_count = len(ctx.get("adopted_refs") or [])
+
+        yield {
+            "type": "meta",
+            "model": self.fast_model,
+            "action": act,
+            "apply_mode": mode,
+            "block_id": block_id,
+            "chapter_id": cid,
+            "locked_protected": is_locked,
+            "clause_refs_count": clause_refs_count,
+        }
+
+        chunks: List[str] = []
+        for evt in self._stream_deepseek_chunks(
+            [
+                {"role": "system", "content": ctx["system_prompt"]},
+                {"role": "user", "content": ctx["user_prompt"]},
+            ],
+            model=self.fast_model,
+            temperature=0.2,
+            max_tokens=ctx["max_tokens"],
+            reasoning_effort="low",
+        ):
+            kind = evt.get("kind")
+            if kind == "thinking":
+                yield {"type": "thinking", "text": evt.get("text", "")}
+            elif kind == "delta":
+                txt = evt.get("text", "")
+                chunks.append(txt)
+                yield {"type": "delta", "text": txt}
+            elif kind == "error":
+                err_msg = str(evt.get("message") or "上游模型调用失败")
+                yield {"type": "error", "ok": False, "llm_error": err_msg, "message": err_msg}
+                return
+
+        raw_out = "".join(chunks).strip()
+        new_html = self._postprocess_block_html(raw_out, ctx)
+        if not _strip_html(new_html):
+            yield {"type": "error", "ok": False, "llm_error": "模型未返回有效正文内容", "message": "模型未返回有效正文内容"}
+            return
+
+        elapsed_ms = int((time.monotonic() - t0) * 1000)
+        orig_html = ctx["orig_html"]
+        orig_plain = ctx["orig_plain"]
+        extra_instr = ctx["extra_instr"]
+        act_lbl = {
+            "simplify": "AI 精简",
+            "expand": "AI 展开",
+            "fill_blank": "AI 补全",
+            "continue": "AI 续写",
+            "polish": "AI 专业润色",
+            "compliance_rewrite": "AI 合规改写",
+            "strengthen_clause": "AI 强条补强",
+            "custom": "AI 定向改写",
+        }.get(act, "AI 改写")
+
+        suggestion = None
+        updated_blk = blk
+
+        # Strict V7 protection: locked blocks NEVER mutate html_content — attach non-destructive suggestion card!
+        if is_locked and act != "simplify":
+            suggestion = {
+                "id": f"sug-rw-{uuid.uuid4().hex[:8]}",
+                "reason": f"{act_lbl}建议{('：' + extra_instr[:60]) if extra_instr else ''}",
+                "old_excerpt": _trim_on_sentence(orig_plain, 180),
+                "new_excerpt": _trim_on_sentence(_strip_html(new_html), 220),
+                "proposed_html": new_html,
+                "changed_slots": list(blk.get("slot_keys") or []),
+                "verdict": act,
+                "source": "plate_ai",
+                "model": self.fast_model,
+                "created_at": _now_iso(),
+            }
+            self.db.set_block_suggestion(project_id, block_id, suggestion)
+            updated_blk = self.db.get_block(project_id, block_id) or blk
+        elif mode == "commit":
+            if act == "simplify":
+                updated_blk = self.db.upsert_block(
+                    project_id,
+                    {**blk, "raw_summary_html": new_html, "is_collapsed": 1},
+                )
+            else:
+                extracted_slots = sorted(set(re.findall(r'data-slot-key="([^"]+)"', new_html)) | set(blk.get("slot_keys") or []))
+                extracted_refs = sorted(set(re.findall(r'data-ref-id="([^"]+)"', new_html)) | set(blk.get("ref_ids") or []))
+                new_stage = blk.get("stage") or "ready"
+                new_blank_meta = blk.get("blank_meta")
+                if act == "fill_blank":
+                    new_stage = "ready"
+                    new_blank_meta = None
+                updated_blk = self.db.upsert_block(
+                    project_id,
+                    {
+                        **blk,
+                        "stage": new_stage,
+                        "html_content": new_html,
+                        "raw_summary_html": "",
+                        "is_collapsed": 0,
+                        "slot_keys": extracted_slots,
+                        "ref_ids": extracted_refs,
+                        "blank_meta": new_blank_meta,
+                    },
+                )
+
+        self._safe_log_decision(
+            project_id,
+            f"rewrite_block_stream_{act}",
+            "block",
+            str(block_id),
+            {"chapter_id": cid, "model": self.fast_model, "apply_mode": mode, "elapsed_ms": elapsed_ms, "locked_protected": is_locked},
+            actor="ai",
+        )
+        yield {
+            "type": "done",
+            "ok": True,
+            "action": act,
+            "apply_mode": mode,
+            "block_id": block_id,
+            "chapter_id": cid,
+            "model": self.fast_model,
+            "elapsed_ms": elapsed_ms,
+            "locked_protected": is_locked,
+            "original_html": orig_html,
+            "proposed_html": new_html,
+            "plain_diff_summary": _trim_on_sentence(_strip_html(new_html), 140),
+            "block": updated_blk,
+            "suggestion": suggestion,
+        }
+
+    # ------------------------------------------------------------------
+    # Plate AI Integration: Official AI SDK v5/v6 Command Stream & Copilot GhostText
+    # ------------------------------------------------------------------
+
+    def _build_plate_grounding_context(
+        self,
+        project_id: str,
+        block_id: Optional[str] = None,
+        chapter_id: Optional[str] = None,
+        compact: bool = False,
+    ) -> Dict[str, Any]:
+        """Assemble live SSOT project vitals, slots, adopted standards & <2ms clause graph for Plate AI."""
+        proj = self.db.get_project(project_id) if hasattr(self.db, "get_project") else {}
+        pack_id = self._get_pack_id(project_id, proj=proj)
+        pack = self._safe_load_pack(project_id)
+        blk = self.db.get_block(project_id, block_id) if (block_id and hasattr(self.db, "get_block")) else None
+        cid = str(chapter_id or (blk.get("chapter_id") if blk else "") or "ch01")
+
+        slots = self.db.list_slots(project_id) if hasattr(self.db, "list_slots") else []
+        confirmed = [s for s in slots if s.get("status") in {"confirmed", "derived"} and s.get("value") is not None]
+        missing = [s for s in slots if s.get("status") == "missing" or s.get("value") is None]
+        slot_cap = 10 if compact else 35
+        slot_lines = "\n".join(
+            f"- {s['slot_key']} ({s.get('label')}): {s['value']}{_clean_unit(s.get('unit'))}"
+            for s in confirmed[:slot_cap]
+        ) or "（暂无已确认参数）"
+        missing_lines = ", ".join(f"{s['slot_key']}({s.get('label')})" for s in missing[:16]) or "无"
+
+        refs = [r for r in (self.db.list_refs(project_id) if hasattr(self.db, "list_refs") else []) if r.get("status") != "superseded"]
+        adopted_refs = [r for r in refs if r.get("adopted")] or refs[:12]
+        ref_cap = 6 if compact else 18
+        ref_lines = "\n".join(
+            f"- {r.get('code')} 《{r.get('title')}》"
+            for r in adopted_refs[:ref_cap]
+        ) or "（暂无已采纳规范）"
+
+        graph_digest = "" if compact else self._build_chapter_clause_graph_digest(
+            pack_id, cid, max_chars=1800, project_id=project_id
+        )
+
+        vitals_line = ""
+        calc_mod = _safe_import_sibling("calc")
+        if calc_mod is not None and hasattr(calc_mod, "compute_vitals"):
+            try:
+                vitals = calc_mod.compute_vitals(self.db, project_id) or {}
+                v_pairs = [
+                    f"{k}={v}"
+                    for k, v in list(vitals.items())[:10]
+                    if v is not None and not isinstance(v, (dict, list))
+                ]
+                if v_pairs:
+                    vitals_line = "、".join(v_pairs)
+            except Exception:
+                pass
+
+        return {
+            "proj": proj or {},
+            "pack_id": pack_id,
+            "pack": pack,
+            "blk": blk,
+            "chapter_id": cid,
+            "confirmed": confirmed,
+            "missing": missing,
+            "slot_lines": slot_lines,
+            "missing_lines": missing_lines,
+            "adopted_refs": adopted_refs,
+            "ref_lines": ref_lines,
+            "ref_lookup": self._build_ref_lookup(refs, pack=pack),
+            "forbidden_replacements": self._get_forbidden_terms_map(pack, pack_id=pack_id),
+            "superseded_map": self._get_superseded_map(pack),
+            "graph_digest": graph_digest,
+            "vitals_line": vitals_line,
+        }
+
+    @staticmethod
+    def _extract_plate_user_prompt(payload: Dict[str, Any]) -> Tuple[str, List[Dict[str, str]]]:
+        """Extract latest user prompt + compact prior history from @ai-sdk/react DefaultChatTransport payload."""
+        raw_msgs = payload.get("messages") if isinstance(payload.get("messages"), list) else []
+        history: List[Dict[str, str]] = []
+        for m in raw_msgs:
+            if not isinstance(m, dict):
+                continue
+            role = str(m.get("role") or "user").strip().lower()
+            if role not in {"user", "assistant", "system"}:
+                role = "user"
+            text_parts: List[str] = []
+            parts = m.get("parts")
+            if isinstance(parts, list):
+                for part in parts:
+                    if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str):
+                        text_parts.append(part["text"])
+            content = m.get("content")
+            if not text_parts and isinstance(content, str) and content.strip():
+                text_parts.append(content)
+            elif not text_parts and isinstance(content, list):
+                for item in content:
+                    if isinstance(item, dict) and isinstance(item.get("text"), str):
+                        text_parts.append(item["text"])
+            joined = "\n".join(p.strip() for p in text_parts if p and p.strip()).strip()
+            if joined:
+                history.append({"role": role, "content": joined})
+
+        latest_prompt = ""
+        for item in reversed(history):
+            if item["role"] == "user":
+                latest_prompt = item["content"]
+                break
+        if not latest_prompt:
+            ctx = payload.get("ctx") if isinstance(payload.get("ctx"), dict) else {}
+            latest_prompt = str(payload.get("prompt") or ctx.get("prompt") or "").strip()
+        return latest_prompt, history[-6:]
+
+    def stream_plate_command(
+        self,
+        project_id: str,
+        payload: Dict[str, Any],
+    ) -> Iterator[Dict[str, Any]]:
+        """Official AI SDK v5/v6 UI Message Stream generator for @platejs/ai (generate / edit / comment / table).
+
+        Grounded on live SSOT project vitals/slots + adopted standards + <2ms JSONL clause graph.
+        Enforces V7 locked=1 non-destructive PatchSuggestion on edit and ZERO mock/faker fallback.
+        """
+        t0 = time.monotonic()
+        body = payload if isinstance(payload, dict) else {}
+        ctx_in = body.get("ctx") if isinstance(body.get("ctx"), dict) else {}
+        block_id = str(ctx_in.get("blockId") or body.get("blockId") or body.get("block_id") or "").strip() or None
+        chapter_id = str(ctx_in.get("chapterId") or body.get("chapterId") or body.get("chapter_id") or "").strip() or None
+        block_html = str(ctx_in.get("blockHtml") or body.get("blockHtml") or "")
+        block_md = str(ctx_in.get("blockMarkdown") or ctx_in.get("markdown") or ctx_in.get("children") or body.get("blockMarkdown") or "")
+        selected_text = str(ctx_in.get("selectedText") or ctx_in.get("selection") or body.get("selectedText") or "").strip()
+        mode = str(ctx_in.get("mode") or body.get("mode") or "chat").strip().lower()
+        raw_tool = str(ctx_in.get("toolName") or body.get("toolName") or "auto").strip().lower()
+        cells = ctx_in.get("cells") or body.get("cells") or []
+
+        user_prompt, chat_history = self._extract_plate_user_prompt(body)
+        gctx = self._build_plate_grounding_context(project_id, block_id=block_id, chapter_id=chapter_id, compact=False)
+        blk = gctx["blk"]
+        cid = gctx["chapter_id"]
+        is_locked = bool(ctx_in.get("locked")) or bool(blk and blk.get("locked"))
+
+        # Smart tool routing when toolName == "auto"
+        if raw_tool in {"generate", "edit", "comment", "table"}:
+            tool_name = raw_tool
+        else:
+            p_low = user_prompt.lower()
+            if any(k in user_prompt for k in ("批注", "审校", "评审意见", "核查意见")) or "comment" in p_low:
+                tool_name = "comment"
+            elif cells or any(k in user_prompt for k in ("更新表格", "修改单元格", "表格列")):
+                tool_name = "table"
+            elif mode == "insert" or any(k in user_prompt for k in ("续写", "扩写", "起草", "生成一段", "补充一段")):
+                tool_name = "generate"
+            elif selected_text or any(k in user_prompt for k in ("润色", "改写", "精简", "合规", "修改", "优化", "替换", "缩短")):
+                tool_name = "edit"
+            else:
+                tool_name = "generate"
+
+        msg_id = f"plate-ai-{uuid.uuid4().hex[:10]}"
+        yield {"type": "start", "messageId": msg_id}
+        yield {"type": "data-toolName", "data": tool_name}
+
+        if not self._has_deepseek_key():
+            yield {"type": "error", "errorText": "未配置 DeepSeek API Key，无法执行 Plate AI 命令。"}
+            return
+
+        if not user_prompt:
+            user_prompt = {
+                "generate": "请紧承当前内容继续撰写一段严谨的政府投资可研专业正文。",
+                "edit": "请对当前选中或所在段落进行中咨报批级专业润色与合规优化，保持全部参数数字不变。",
+                "comment": "请以总工程师视角对当前段落提出一条具体、可落地的合规审校批注。",
+                "table": "请依据项目已确认参数核校并更新目标表格单元格内容。",
+            }.get(tool_name, "请优化当前可研正文。")
+
+        block_context = (
+            block_md.strip()
+            or _strip_html(block_html)
+            or (_strip_html(str(blk.get("html_content") or "")) if blk else "")
+        )[:3200]
+        proj_name = str(gctx["proj"].get("name") or project_id)
+        pack_id = gctx["pack_id"]
+        graph_sec = f"\n【权威标准条文图谱】\n{gctx['graph_digest']}" if gctx["graph_digest"] else ""
+        vitals_sec = f"\n【项目关键指标摘要】{gctx['vitals_line']}" if gctx["vitals_line"] else ""
+
+        grounding_header = (
+            f"【项目】{proj_name}（行业包：{pack_id}，当前章节：{cid}"
+            + (f"，段落：{blk.get('title', block_id)}" if blk else "")
+            + "）"
+            + vitals_sec
+            + f"\n【已确认单一真相源参数（严禁篡改）】\n{gctx['slot_lines']}"
+            + f"\n【缺失待补参数（严禁编造或写 XXXX）】\n{gctx['missing_lines']}"
+            + f"\n【已采纳规范依据】\n{gctx['ref_lines']}"
+            + graph_sec
+        )
+
+        # ---- Branch 1: comment ----
+        if tool_name == "comment":
+            yield {
+                "type": "data-comment",
+                "data": {
+                    "status": "streaming",
+                    "comment": {
+                        "blockId": block_id or "",
+                        "content": _trim_on_sentence(selected_text or block_context, 80),
+                        "comment": "正在依据单一真相源与强制性条文图谱生成专业审校批注…",
+                    },
+                },
+            }
+            use_model = self.strong_model if body.get("deepReview") else self.fast_model
+            comment_prompt = (
+                f"{grounding_header}\n\n"
+                f"【待审校段落内容】\n{block_context or '（当前段落为空）'}\n"
+                + (f"\n【重点划词片段】\n{selected_text[:600]}\n" if selected_text else "")
+                + f"\n【用户审校要求】\n{user_prompt}\n\n"
+                "请以资深总工程师视角提出 1 条精准、可落地的可研审校批注，必须引用真实参数或已采纳标准号，严禁杜撰。\n"
+                "只返回严格 JSON 对象，格式：{\"content\": \"从原文摘取的 10-40 字锚点短句\", \"comment\": \"具体审校意见与修改建议（40-160字）\"}"
+            )
+            try:
+                resp, used_model = self._call_deepseek(
+                    [
+                        {"role": "system", "content": self._get_pack_system_prompt("auditor", pack_id, gctx["pack"])},
+                        {"role": "user", "content": comment_prompt},
+                    ],
+                    model=use_model,
+                    temperature=0.15,
+                    max_tokens=1024,
+                    json_mode=True,
+                )
+                raw_parsed = _extract_json_blob(resp or "")
+                parsed = raw_parsed if isinstance(raw_parsed, dict) else {}
+                quote_content = str(parsed.get("content") or selected_text or _trim_on_sentence(block_context, 60)).strip()[:140]
+                review_comment = str(parsed.get("comment") or _strip_html(resp or "")).strip()[:500]
+                if not review_comment:
+                    raise RuntimeError("模型未返回有效批注内容")
+                yield {
+                    "type": "data-comment",
+                    "data": {
+                        "status": "finished",
+                        "comment": {
+                            "blockId": block_id or "",
+                            "content": quote_content,
+                            "comment": review_comment,
+                        },
+                    },
+                }
+                self._safe_log_decision(
+                    project_id,
+                    "plate_command_comment",
+                    "block",
+                    str(block_id or cid),
+                    {"model": used_model, "elapsed_ms": int((time.monotonic() - t0) * 1000)},
+                    actor="ai",
+                )
+                yield {"type": "finish", "finishReason": "stop"}
+            except Exception as exc:
+                yield {"type": "error", "errorText": self._redact(f"AI 批注生成失败：{exc}")[:220]}
+            return
+
+        # ---- Branch 2: table ----
+        if tool_name == "table":
+            cells_desc = json.dumps(cells[:24], ensure_ascii=False) if isinstance(cells, list) and cells else block_context[:1600]
+            table_prompt = (
+                f"{grounding_header}\n\n"
+                f"【目标表格 / 单元格上下文】\n{cells_desc}\n\n"
+                f"【用户表格更新指令】\n{user_prompt}\n\n"
+                "请基于已确认参数更新目标单元格内容，严禁编造缺失数值。\n"
+                "只返回严格 JSON：{\"cellUpdates\": [{\"id\": \"单元格ID\", \"content\": \"更新后的纯文本内容\"}]}"
+            )
+            try:
+                resp, used_model = self._call_deepseek(
+                    [
+                        {"role": "system", "content": self._get_pack_system_prompt("writer", pack_id, gctx["pack"])},
+                        {"role": "user", "content": table_prompt},
+                    ],
+                    model=self.fast_model,
+                    temperature=0.1,
+                    max_tokens=1536,
+                    json_mode=True,
+                )
+                raw_parsed = _extract_json_blob(resp or "")
+                parsed = raw_parsed if isinstance(raw_parsed, dict) else {}
+                updates = parsed.get("cellUpdates")
+                if not isinstance(updates, list) or not updates:
+                    single = parsed.get("cellUpdate")
+                    updates = [single] if isinstance(single, dict) else []
+                if not updates:
+                    first_id = str((cells[0].get("id") if (isinstance(cells, list) and cells and isinstance(cells[0], dict)) else "cell-0"))
+                    updates = [{"id": first_id, "content": _strip_html(resp or "").strip()[:300]}]
+                for idx_u, upd in enumerate(updates):
+                    if not isinstance(upd, dict):
+                        continue
+                    is_last = idx_u == len(updates) - 1
+                    yield {
+                        "type": "data-table",
+                        "data": {
+                            "status": "finished" if is_last else "streaming",
+                            "cellUpdate": {
+                                "id": str(upd.get("id") or f"cell-{idx_u}"),
+                                "content": str(upd.get("content") or "").strip(),
+                            },
+                        },
+                    }
+                self._safe_log_decision(
+                    project_id,
+                    "plate_command_table",
+                    "block",
+                    str(block_id or cid),
+                    {"model": used_model, "updates_count": len(updates), "elapsed_ms": int((time.monotonic() - t0) * 1000)},
+                    actor="ai",
+                )
+                yield {"type": "finish", "finishReason": "stop"}
+            except Exception as exc:
+                yield {"type": "error", "errorText": self._redact(f"AI 表格更新失败：{exc}")[:220]}
+            return
+
+        # ---- Branch 3: generate / edit (real DeepSeek token-by-token streaming) ----
+        if tool_name == "edit":
+            task_directive = (
+                "你是政府投资可行性研究报告总工程师编辑助手。请直接输出改写后的正文（支持简洁 Markdown 段落/加粗/列表），"
+                "不要输出寒暄、解释或 ``` 代码块包裹。\n"
+                "硬性约束：\n"
+                "1. 严格保持所有已确认参数数值一致，严禁编造缺失参数或输出 XXXX；\n"
+                "2. 如涉及规范引用，仅使用下方已采纳规范与条文图谱中的真实标准号与条款；\n"
+                "3. 优先围绕【用户划词片段】或【当前段落正文】按指令精准改写，保持可研报告正式公文语气。"
+            )
+            prompt_body = (
+                f"{grounding_header}\n\n"
+                f"【当前段落正文】\n{block_context or '（空段落）'}\n"
+                + (f"\n【用户划词片段（优先改写范围）】\n{selected_text[:1200]}\n" if selected_text else "")
+                + f"\n【编辑指令】\n{user_prompt}"
+            )
+        else:
+            task_directive = (
+                "你是政府投资可行性研究报告撰写专家。请直接输出待插入或续写的专业可研正文（支持简洁 Markdown 段落/小标题/列表/表格），"
+                "不要输出寒暄、开场白或 ``` 代码块包裹。\n"
+                "硬性约束：\n"
+                "1. 所有数字必须严格来自【已确认单一真相源参数】，严禁编造【缺失待补参数】或写 XXXX；\n"
+                "2. 仅引用【已采纳规范依据】与【权威标准条文图谱】中的现行有效标准号；\n"
+                "3. 逻辑严密、紧扣当前章节定位，可直接用于中咨/发改委报批稿。"
+            )
+            prompt_body = (
+                f"{grounding_header}\n\n"
+                f"【当前段落上下文】\n{block_context or '（新段落起点）'}\n"
+                + (f"\n【选中参考文本】\n{selected_text[:1200]}\n" if selected_text else "")
+                + f"\n【写作指令】\n{user_prompt}"
+            )
+
+        llm_messages: List[Dict[str, str]] = [
+            {"role": "system", "content": self._get_pack_system_prompt("writer", pack_id, gctx["pack"]) + "\n\n" + task_directive},
+        ]
+        # Include compact prior turns if multi-turn follow-up inside Plate AI menu
+        if len(chat_history) > 1:
+            for prev in chat_history[:-1]:
+                llm_messages.append({"role": prev["role"], "content": prev["content"][:800]})
+        llm_messages.append({"role": "user", "content": prompt_body})
+
+        text_part_id = f"txt-{uuid.uuid4().hex[:8]}"
+        yield {"type": "text-start", "id": text_part_id}
+
+        collected: List[str] = []
+        stream_failed = False
+        for evt in self._stream_deepseek_chunks(
+            llm_messages,
+            model=self.fast_model,
+            temperature=0.2,
+            max_tokens=2048,
+            reasoning_effort="low",
+        ):
+            kind = evt.get("kind")
+            if kind == "delta":
+                txt = evt.get("text", "")
+                if txt:
+                    collected.append(txt)
+                    yield {"type": "text-delta", "id": text_part_id, "delta": txt}
+            elif kind == "error":
+                stream_failed = True
+                yield {"type": "text-end", "id": text_part_id}
+                yield {"type": "error", "errorText": str(evt.get("message") or "DeepSeek 流式调用失败")}
+                return
+
+        yield {"type": "text-end", "id": text_part_id}
+        if stream_failed:
+            return
+
+        full_text = "".join(collected).strip()
+        if not full_text:
+            yield {"type": "error", "errorText": "模型未返回有效文本内容，请重试。"}
+            return
+
+        # Strict V7 invariant: if block is locked=1 and tool_name=="edit", attach non-destructive PatchSuggestion!
+        if is_locked and tool_name == "edit" and blk and block_id:
+            orig_plain = _strip_html(str(blk.get("html_content") or ""))
+            # Convert plain/markdown paragraphs into clean HTML for PatchSuggestion preview
+            paras = [p.strip() for p in re.split(r"\n{2,}", full_text) if p.strip()]
+            proposed_html = "\n".join(
+                p if p.startswith("<") else f"<p>{html_lib.escape(p)}</p>"
+                for p in paras
+            )
+            proposed_html = self._sanitize_generated_html(
+                proposed_html,
+                list(gctx["forbidden_replacements"].keys()),
+                gctx["superseded_map"],
+                pack_id=pack_id,
+                forbidden_replacements=gctx["forbidden_replacements"],
+            )
+            suggestion = {
+                "id": f"sug-pl-{uuid.uuid4().hex[:8]}",
+                "reason": f"Plate AI 改写建议（V7 锁保护）：{user_prompt[:60]}",
+                "old_excerpt": _trim_on_sentence(orig_plain, 180),
+                "new_excerpt": _trim_on_sentence(_strip_html(proposed_html), 220),
+                "proposed_html": proposed_html,
+                "changed_slots": list(blk.get("slot_keys") or []),
+                "verdict": "plate_edit",
+                "source": "plate_ai",
+                "model": self.fast_model,
+                "created_at": _now_iso(),
+            }
+            self.db.set_block_suggestion(project_id, block_id, suggestion)
+            yield {
+                "type": "data-lockedSuggestion",
+                "data": {
+                    "lockedProtected": True,
+                    "blockId": block_id,
+                    "suggestionId": suggestion["id"],
+                    "suggestion": suggestion,
+                    "message": "当前段落已人工锁定（V7 保护），AI 改写已自动存为红绿建议卡，未覆写原文。",
+                },
+            }
+
+        self._safe_log_decision(
+            project_id,
+            f"plate_command_{tool_name}",
+            "block",
+            str(block_id or cid),
+            {
+                "model": self.fast_model,
+                "chars": len(full_text),
+                "locked_protected": bool(is_locked and tool_name == "edit"),
+                "elapsed_ms": int((time.monotonic() - t0) * 1000),
+            },
+            actor="ai",
+        )
+        yield {"type": "finish", "finishReason": "stop"}
+
+    def complete_plate_copilot(
+        self,
+        project_id: str,
+        prompt: str,
+        system: str = "",
+        block_id: Optional[str] = None,
+        chapter_id: Optional[str] = None,
+    ) -> str:
+        """Ultra-fast DeepSeek GhostText inline continuation for @platejs/ai CopilotPlugin (ZERO mock/faker)."""
+        cursor_prompt = str(prompt or "").strip()
+        if not cursor_prompt or not self._has_deepseek_key():
+            return "0"
+
+        gctx = self._build_plate_grounding_context(
+            project_id, block_id=block_id, chapter_id=chapter_id, compact=True
+        )
+        proj_name = str(gctx["proj"].get("name") or project_id)
+        sys_msg = (
+            "你是政府投资可行性研究报告行内自动补全引擎（GhostText Copilot）。\n"
+            "任务：紧接用户输入末尾自然续写半句到 1 句专业、简洁的可研报告中文表述（控制在 12–45 个汉字）。\n"
+            "硬性规则：\n"
+            "1. 只输出紧接光标后的续写片段，绝不重复用户输入末尾已有的词句，绝不加引号、前缀或 Markdown 标记；\n"
+            "2. 所有提及的指标数字与标准号必须严格来自下方【已确认参数】与【已采纳规范】，绝不编造任何未知数字、日期或标准号；\n"
+            "3. 若当前语境已完整或缺少必要事实无法安全续写，只输出单个字符 0。"
+        )
+        if system and str(system).strip():
+            sys_msg += f"\n补充上下文约束：{str(system).strip()[:300]}"
+
+        user_msg = (
+            f"【项目】{proj_name}（章节：{gctx['chapter_id']}）\n"
+            + (f"【关键指标】{gctx['vitals_line']}\n" if gctx["vitals_line"] else "")
+            + f"【已确认参数】\n{gctx['slot_lines']}\n"
+            + f"【已采纳规范】\n{gctx['ref_lines']}\n\n"
+            + f"【光标前文本（请紧接末尾续写）】\n{cursor_prompt[-600:]}"
+        )
+
+        headers = {
+            "Authorization": f"Bearer {self._deepseek_key}",
+            "Content-Type": "application/json",
+        }
+        payload: Dict[str, Any] = {
+            "model": self.fast_model,
+            "messages": [
+                {"role": "system", "content": sys_msg},
+                {"role": "user", "content": user_msg},
+            ],
+            "temperature": 0.2,
+            "max_tokens": 512,
+        }
+        if "reasoner" not in self.fast_model.lower():
+            payload["reasoning_effort"] = "low"
+
+        try:
+            raw_text = ""
+            if httpx is not None:
+                timeout_cfg = httpx.Timeout(connect=6.0, read=15.0, write=10.0, pool=6.0)
+                with httpx.Client(timeout=timeout_cfg) as client:
+                    resp = client.post(self.deepseek_url, headers=headers, json=payload)
+                    if resp.status_code >= 400:
+                        return "0"
+                    data = resp.json()
+                    raw_text = str(((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
+            else:
+                req = urllib.request.Request(
+                    self.deepseek_url,
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers=headers,
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=15.0) as resp:
+                    data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                    raw_text = str(((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
+
+            cleaned = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", raw_text.strip())
+            cleaned = cleaned.strip().strip('"').strip("'").replace("\u200b", "").replace("\ufeff", "")
+            # Take first crisp line only so GhostText stays inline and clean
+            first_line = next((ln.strip() for ln in cleaned.splitlines() if ln.strip()), "")
+            if not first_line or first_line == "0" or "XXXX" in first_line:
+                return "0"
+            return first_line[:160]
+        except Exception:
+            return "0"
 
     # ------------------------------------------------------------------
     # Method 5: Grounded Chapter Writing with <=28K Context & 3-Round Self-Heal
