@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import html as html_lib
+import math
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import calc as calc_mod
@@ -145,7 +146,7 @@ def _sandbox_apply_overrides(
         new_cls = parse_numeric(clean_ov["class_count"])
         p_cur = parse_numeric((sim.get("primary_classes") or {}).get("value"))
         m_cur = parse_numeric((sim.get("middle_classes") or {}).get("value"))
-        if new_cls is not None and new_cls > 0 and (p_cur is not None or m_cur is not None):
+        if new_cls is not None and math.isfinite(new_cls) and 0 < new_cls <= 1e6 and (p_cur is not None or m_cur is not None):
             base_sum = (p_cur or 0.0) + (m_cur or 0.0)
             if base_sum > 0:
                 if p_cur is not None and m_cur is not None:

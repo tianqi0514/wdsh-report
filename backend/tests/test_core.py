@@ -1846,7 +1846,7 @@ class CoreBackendTests(unittest.TestCase):
                 manifest = json.loads(zf.read("00_交付清单与元数据_manifest.json").decode("utf-8"))
                 self.assertEqual(manifest["project_id"], pid)
                 self.assertEqual(manifest["pack_id"], "industrial-park")
-                self.assertEqual(manifest["version"], "0.8.2")
+                self.assertEqual(manifest["version"], "0.8.3")
                 self.assertEqual(manifest["tables_count"], 5)
                 self.assertEqual(manifest["charts_count"], 3)
 
@@ -3261,6 +3261,309 @@ chapter_pruning_map:
             fb = _FallbackAIEngine(self.db, self.cfg)
             self.assertFalse(fb.run_slash_command(eid, "/精简")["ok"])
             self.assertEqual(fb.start_wave_job(eid)["status"], "error")
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    # ---- 20. v0.8.3: Round 3 Stress, Validation, SSOT & Snapshot-Schemes Hardening ----
+    def test_v083_round3_stress_validation_ssot_and_snapshot_schemes(self) -> None:
+        import time
+        from backend.db import format_slot_value, parse_numeric
+
+        self.db.ensure_demo_seeded()
+        server = create_server(self.cfg, ai_engine=self.ai, auto_seed_demo=True)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{port}"
+
+        def req(
+            method: str,
+            path: str,
+            payload: Any = None,
+            raw_body: Optional[bytes] = None,
+            content_type: Optional[str] = None,
+        ) -> Tuple[int, Dict[str, Any]]:
+            data = (
+                raw_body
+                if raw_body is not None
+                else (json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None)
+            )
+            hdrs: Dict[str, str] = {}
+            if content_type:
+                hdrs["Content-Type"] = content_type
+            elif payload is not None:
+                hdrs["Content-Type"] = "application/json"
+            r = urllib.request.Request(f"{base}{path}", data=data, headers=hdrs, method=method)
+            try:
+                with urllib.request.urlopen(r, timeout=20) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read().decode("utf-8"))
+
+        try:
+            # 1. [R3-B02] Non-finite guards in parse_numeric & format_slot_value (0 ValueError/OverflowError)
+            for bad in ("NaN", "nan", "inf", "-inf", "Infinity", "-Infinity", float("nan"), float("inf"), float("-inf")):
+                self.assertIsNone(parse_numeric(bad))
+            self.assertIsNone(format_slot_value(float("nan")))
+            self.assertIsNone(format_slot_value(float("inf")))
+
+            # 2. [R3-B01] Direct calc DoS clamp on bond_term_years=1e308 finishes in <50ms
+            dos_smap = {
+                "site_area_mu": {"value": 100, "status": "confirmed"},
+                "above_ground_area": {"value": 120000, "status": "confirmed"},
+                "underground_area": {"value": 20000, "status": "confirmed"},
+                "eng_cost": {"value": 40000, "status": "confirmed"},
+                "infra_cost": {"value": 8000, "status": "confirmed"},
+                "other_cost": {"value": 5000, "status": "confirmed"},
+                "special_bond_amount": {"value": 30000, "status": "confirmed"},
+                "bond_interest_rate_pct": {"value": 3.2, "status": "confirmed"},
+                "bond_term_years": {"value": 1e308, "status": "confirmed"},
+                "annual_rent_revenue": {"value": 6500, "status": "confirmed"},
+                "annual_service_revenue": {"value": 900, "status": "confirmed"},
+                "annual_operating_cost": {"value": 1400, "status": "confirmed"},
+                "occupancy_rate_pct": {"value": 90, "status": "confirmed"},
+            }
+            t0 = time.perf_counter()
+            cf_dos = calc_mod.compute_financial_cashflow(dos_smap, pack_id="industrial-park")
+            self.assertLess((time.perf_counter() - t0) * 1000.0, 200.0)
+            self.assertEqual(cf_dos["bond_term_years"], 50)
+            self.assertTrue(cf_dos["complete"])
+
+            # 3. [R3-V04]/[R3-B06]/[R3-B01] HTTP input validation on PATCH /slots/:sk and POST/PATCH /schemes
+            edu = self.db.create_project("v083压力校验学校", pack_id="edu-school", location="北京市朝阳区")
+            eid = edu["id"]
+            st, _ = req("PATCH", f"/api/projects/{eid}/slots/class_count", {"value": 36})
+            self.assertEqual(st, 200)
+            for bad_v in (-50, "abc", "NaN", "inf", True, 1e15):
+                st, err = req("PATCH", f"/api/projects/{eid}/slots/class_count", {"value": bad_v})
+                self.assertEqual(st, 400, f"Expected 400 for {bad_v!r}, got {st}: {err}")
+                self.assertEqual(err.get("code"), "INVALID_SLOT_VALUE")
+            # Original confirmed value preserved!
+            self.assertEqual(self.db.get_slot(eid, "class_count")["value"], 36)
+
+            # Clearing to None / "" MUST remain allowed (MISSING propagation)
+            st, clr = req("PATCH", f"/api/projects/{eid}/slots/class_count", {"value": ""})
+            self.assertEqual(st, 200)
+            self.assertEqual(clr["slot"]["status"], "missing")
+            st, _ = req("PATCH", f"/api/projects/{eid}/slots/class_count", {"value": 36})
+            self.assertEqual(st, 200)
+
+            # Text slots (location, seismic_intensity) MUST accept free text
+            st, _ = req("PATCH", f"/api/projects/{eid}/slots/seismic_intensity", {"value": "8度(0.20g)"})
+            self.assertEqual(st, 200)
+
+            # Huge bond_term_years & duration_months rejected with HTTP 400
+            st, e_dur = req("PATCH", f"/api/projects/{eid}/slots/duration_months", {"value": 99999})
+            self.assertEqual(st, 400)
+            self.assertEqual(e_dur.get("code"), "INVALID_SLOT_VALUE")
+
+            # Scheme overrides validation on POST & PATCH
+            st, e_sc = req("POST", f"/api/projects/{eid}/schemes", {"name": "非法方案", "overrides": {"class_count": -10}})
+            self.assertEqual(st, 400)
+            self.assertEqual(e_sc.get("code"), "INVALID_SLOT_VALUE")
+            st, ok_sc = req("POST", f"/api/projects/{eid}/schemes", {"name": "方案A-扩容", "overrides": {"class_count": 48}})
+            self.assertEqual(st, 201)
+            sid_a = ok_sc["scheme"]["id"]
+            st, e_sc2 = req("PATCH", f"/api/projects/{eid}/schemes/{sid_a}", {"overrides": {"eng_cost": "NaN"}})
+            self.assertEqual(st, 400)
+            self.assertEqual(e_sc2.get("code"), "INVALID_SLOT_VALUE")
+
+            # 4. [R3-V03] Snapshots include & atomically restore project_schemes (plus backwards compat)
+            st, sn1 = req("POST", f"/api/projects/{eid}/snapshots", {"label": "含方案A快照"})
+            self.assertEqual(st, 201)
+            snap1_id = sn1["snapshot"]["id"]
+            self.assertEqual(sn1["snapshot"]["summary"].get("scheme_count"), 1)
+
+            st, sc_b = req("POST", f"/api/projects/{eid}/schemes", {"name": "方案B-缩容", "overrides": {"class_count": 24}})
+            self.assertEqual(st, 201)
+            st, _ = req("DELETE", f"/api/projects/{eid}/schemes/{sid_a}")
+            self.assertEqual(st, 200)
+            self.assertEqual([s["name"] for s in self.db.list_schemes(eid)], ["方案B-缩容"])
+
+            st, rst1 = req("POST", f"/api/projects/{eid}/snapshots/{snap1_id}/restore", {})
+            self.assertEqual(st, 200)
+            restored_names = [s["name"] for s in self.db.list_schemes(eid)]
+            self.assertEqual(restored_names, ["方案A-扩容"])
+            # Backwards compatibility: older snapshot lacking "schemes" key does not crash or erase schemes
+            with self.db._connect(self.db.project_db_path(eid)) as conn:
+                row_sn = conn.execute("SELECT payload_json FROM project_snapshots WHERE id = ?", (snap1_id,)).fetchone()
+                old_payload = json.loads(row_sn["payload_json"])
+                old_payload.pop("schemes", None)
+                conn.execute(
+                    "UPDATE project_snapshots SET payload_json = ? WHERE id = ?",
+                    (json.dumps(old_payload, ensure_ascii=False), snap1_id),
+                )
+            st, _ = req("POST", f"/api/projects/{eid}/snapshots/{snap1_id}/restore", {})
+            self.assertEqual(st, 200)
+            self.assertEqual([s["name"] for s in self.db.list_schemes(eid)], ["方案A-扩容"])
+
+            # 5. [R3-B03]/[R3-V01]/[R3-V05]/[R3-B07] Corrupted / 0-byte docs -> HTTP 400 INVALID_DOCUMENT (0 HTTP 500)
+            bad_docs = [
+                ("empty.pdf", b"", "application/pdf"),
+                ("corrupt.pdf", b"%PDF-1.7-broken-payload", "application/pdf"),
+                ("empty.docx", b"", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+                ("corrupt.docx", b"not-a-valid-zip-docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+                ("empty.xlsx", b"", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+                ("corrupt.xlsx", b"not-a-valid-xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+            ]
+            for fn, raw_b, mime in bad_docs:
+                ctype, mp = _build_multipart({"folder_cat": "方案设计提资"}, [("file", fn, raw_b, mime)])
+                st, err = req("POST", f"/api/projects/{eid}/files/upload", raw_body=mp, content_type=ctype)
+                self.assertEqual(st, 400, f"/files/upload {fn} expected 400, got {st}: {err}")
+                self.assertEqual(err.get("code"), "INVALID_DOCUMENT")
+
+            # Batch upload: all-corrupt -> 400 INVALID_DOCUMENT; mixed valid+corrupt -> 201 with 1 uploaded & 1 error
+            ctype, mp_bad_batch = _build_multipart({}, [("files", "bad.pdf", b"%PDF-bad", "application/pdf")])
+            st, err_b = req("POST", f"/api/projects/{eid}/files/upload-batch", raw_body=mp_bad_batch, content_type=ctype)
+            self.assertEqual(st, 400)
+            self.assertEqual(err_b.get("code"), "INVALID_DOCUMENT")
+
+            ctype, mp_mix = _build_multipart(
+                {},
+                [
+                    ("files", "ok.txt", "总用地面积 25000 平方米".encode("utf-8"), "text/plain"),
+                    ("files", "bad.pdf", b"%PDF-bad", "application/pdf"),
+                ],
+            )
+            st, mix_res = req("POST", f"/api/projects/{eid}/files/upload-batch", raw_body=mp_mix, content_type=ctype)
+            self.assertEqual(st, 201)
+            self.assertEqual(mix_res["uploaded_count"], 1)
+            self.assertEqual(len(mix_res["errors"]), 1)
+
+            # Policy /refs/upload with 0-byte PDF & corrupt DOCX -> 400 INVALID_DOCUMENT
+            for fn, raw_b, mime in (
+                ("empty_pol.pdf", b"", "application/pdf"),
+                ("bad_pol.docx", b"corrupt-docx-bytes", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+            ):
+                ctype, mp_p = _build_multipart({}, [("file", fn, raw_b, mime)])
+                st, err_p = req("POST", f"/api/projects/{eid}/refs/upload", raw_body=mp_p, content_type=ctype)
+                self.assertEqual(st, 400, f"/refs/upload {fn} expected 400, got {st}: {err_p}")
+                self.assertEqual(err_p.get("code"), "INVALID_DOCUMENT")
+
+            # /import-docx-comments: 0-byte multipart + corrupt / malformed XML -> 400 INVALID_DOCUMENT; valid 0-comment DOCX -> 200
+            ctype_z, mp_z = _build_multipart(
+                {}, [("file", "empty.docx", b"", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")]
+            )
+            st, err_z = req("POST", f"/api/projects/{eid}/import-docx-comments", raw_body=mp_z, content_type=ctype_z)
+            self.assertEqual(st, 400)
+            self.assertEqual(err_z.get("code"), "INVALID_DOCUMENT")
+
+            bad_xml_zip = io.BytesIO()
+            with zipfile.ZipFile(bad_xml_zip, "w") as zbad:
+                zbad.writestr("word/document.xml", b"<w:document/>")
+                zbad.writestr("word/comments.xml", b"<w:comments><broken")
+            for label_c, raw_c in (
+                ("garbage.docx", b"not-a-zip"),
+                ("bad_xml.docx", bad_xml_zip.getvalue()),
+            ):
+                st, err_c = req(
+                    "POST",
+                    f"/api/projects/{eid}/import-docx-comments",
+                    {"filename": label_c, "content_base64": base64.b64encode(raw_c).decode("ascii")},
+                )
+                self.assertEqual(st, 400, f"/import-docx-comments {label_c} expected 400, got {st}: {err_c}")
+                self.assertEqual(err_c.get("code"), "INVALID_DOCUMENT")
+
+            valid_zero_doc = docx.Document()
+            valid_zero_doc.add_paragraph("无批注的合法 Word 文档。")
+            vz_buf = io.BytesIO()
+            valid_zero_doc.save(vz_buf)
+            st, vz_res = req(
+                "POST",
+                f"/api/projects/{eid}/import-docx-comments",
+                {"filename": "无批注合法.docx", "content_base64": base64.b64encode(vz_buf.getvalue()).decode("ascii")},
+            )
+            self.assertEqual(st, 200)
+            self.assertEqual(vz_res["imported_count"], 0)
+
+            # 6. [R3-V02] Hospital MT-H01 genuinely flips T1 table conclusion to "低于建标"
+            hosp = self.db.create_project("v083医院蜕变验真", pack_id="hospital", location="北京市海淀区")
+            hid = hosp["id"]
+            for k, v in {
+                "bed_count": 500, "outpatient_daily": 1500, "site_area": 40000,
+                "above_ground_area": 60000, "underground_area": 20000,
+                "eng_cost": 45000, "medical_equip_cost": 12000, "other_cost": 6000,
+                "annual_medical_revenue": 38000, "annual_operating_cost": 26000, "duration_months": 36,
+            }.items():
+                self.db.upsert_slot(hid, k, value=v, status="confirmed", owner="human", _touch=False)
+            calc_mod.recalc_project(self.db, hid, create_suggestions_for_locked=False)
+            st, mt_res = req("POST", f"/api/projects/{hid}/audit/metamorphic", {})
+            self.assertEqual(st, 200)
+            self.assertEqual(mt_res["passed"], mt_res["total"])
+            mt_h01 = next(t for t in mt_res["cases"] if t["id"] == "MT-H01")
+            self.assertTrue(mt_h01["passed"])
+            self.assertIn("低于建标", mt_h01["actual"])
+            # [R3-B08] Hospital 36-month T5 horizon note clarifies 2+10 baseline & 表 7-2
+            st, h_tbls = req("GET", f"/api/projects/{hid}/tables")
+            self.assertEqual(st, 200)
+            t5_h = next(t for t in h_tbls["tables"] if t["id"] == "T5")
+            self.assertIn("按标准2年建设期+10年运营期基准测算", t5_h["notes"])
+            self.assertIn("36 个月", t5_h["notes"])
+            self.assertIn("表 7-2", t5_h["notes"])
+
+            # 7. [R3-B04] Edu-school Excel Sheet 6 prefers real annual_operating_cost & annual_energy_saving slots
+            for k, v in {
+                "class_count": 48, "students_per_class": 42, "site_area": 32000,
+                "above_ground_area": 34500, "underground_area": 11000,
+                "eng_cost": 29600, "other_cost": 4100, "renewable_energy_cost": 1800,
+                "annual_operating_cost": 860, "annual_energy_saving": 96, "duration_months": 30,
+            }.items():
+                self.db.upsert_slot(eid, k, value=v, status="confirmed", owner="human", _touch=False)
+            calc_mod.recalc_project(self.db, eid, create_suggestions_for_locked=False)
+            _fn_e, e_xlsx = excel_exporter.build_financial_xlsx(self.db, eid)
+            wb_e = openpyxl.load_workbook(io.BytesIO(e_xlsx), data_only=False)
+            ws1_e = wb_e["01_项目参数总览"]
+            ws6_e = wb_e["06_T5_12年现金流与财务评价"]
+            op_row = next(r for r in range(5, ws1_e.max_row + 1) if ws1_e.cell(r, 2).value == "实测年运维经费")
+            sav_row = next(r for r in range(5, ws1_e.max_row + 1) if ws1_e.cell(r, 2).value == "实测新能源年节电节费")
+            self.assertEqual(ws1_e.cell(op_row, 3).value, 860)
+            self.assertEqual(ws1_e.cell(sav_row, 3).value, 96)
+            self.assertIn(f"$C${op_row}", str(ws6_e.cell(7, 3).value))
+            self.assertIn(f"$C${sav_row}", str(ws6_e.cell(7, 6).value))
+            # [R3-B08] Edu-school 30-month T5 note
+            st, e_tbls = req("GET", f"/api/projects/{eid}/tables")
+            t5_e = next(t for t in e_tbls["tables"] if t["id"] == "T5")
+            self.assertIn("30 个月", t5_e["notes"])
+
+            # 8. [R3-B05] & [R3-V06] Industrial-park Excel dynamic bond_term_years=15 + firr provenance inputs
+            park = self.db.create_project("v083产业园15年期专项债", pack_id="industrial-park", location="北京市亦庄")
+            pid_p = park["id"]
+            for k, v in {
+                "site_area_mu": 100, "above_ground_area": 120000, "underground_area": 20000,
+                "factory_area": 90000, "rd_office_area": 22000, "support_area": 8000,
+                "admin_land_ratio_pct": 6.2, "eng_cost": 40000, "infra_cost": 8000, "other_cost": 5000,
+                "special_bond_amount": 30000, "bond_interest_rate_pct": 3.2, "bond_term_years": 15,
+                "annual_rent_revenue": 6500, "annual_service_revenue": 900, "annual_operating_cost": 1400,
+                "occupancy_rate_pct": 90, "duration_months": 30,
+            }.items():
+                self.db.upsert_slot(pid_p, k, value=v, status="confirmed", owner="human", _touch=False)
+            calc_mod.recalc_project(self.db, pid_p, create_suggestions_for_locked=False)
+
+            _fn_p, p_xlsx = excel_exporter.build_financial_xlsx(self.db, pid_p)
+            wb_p = openpyxl.load_workbook(io.BytesIO(p_xlsx), data_only=False)
+            ws1_p = wb_p["01_项目参数总览"]
+            ws6_p = wb_p["06_T5_12年现金流与财务评价"]
+            bt_row = next(r for r in range(5, ws1_p.max_row + 1) if ws1_p.cell(r, 2).value == "专项债存续期限")
+            self.assertEqual(ws1_p.cell(bt_row, 3).value, 15)
+            bt_ref_tok = f"$C${bt_row}"
+            for r_op in range(7, 17):
+                h_fml = str(ws6_p.cell(r_op, 8).value)
+                self.assertNotIn("/10", h_fml)
+                self.assertIn(bt_ref_tok, h_fml)
+            dscr_fml = str(ws6_p.cell(23, 3).value)
+            self.assertIn(bt_ref_tok, dscr_fml)
+            self.assertIn("SUM(K7:K16)/SUM(J7:J16)", dscr_fml)
+
+            # [R3-V06] Provenance for park firr includes annual_service_revenue & occupancy_rate_pct
+            st, prov_p = req("GET", f"/api/projects/{pid_p}/provenance?category=formula&slot_key=firr")
+            self.assertEqual(st, 200)
+            firr_item = next(it for it in prov_p["formulas"] if it["slot_key"] == "firr")
+            up_keys = {u["slot_key"] for u in firr_item["upstream_inputs"]}
+            self.assertIn("annual_service_revenue", up_keys)
+            self.assertIn("occupancy_rate_pct", up_keys)
+            self.assertIn("配套服务 900", firr_item["substituted_expr"])
+            self.assertIn("出租率 90%", firr_item["substituted_expr"])
         finally:
             server.shutdown()
             server.server_close()

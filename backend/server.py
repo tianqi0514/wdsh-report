@@ -5,6 +5,7 @@ import base64
 import email.parser
 import email.policy
 import json
+import math
 import mimetypes
 import os
 import re
@@ -45,6 +46,110 @@ except Exception:  # pragma: no cover
 
 MAX_BODY_BYTES = 64 * 1024 * 1024  # 64 MB
 
+# Slot input validation tables (v0.8.3 Round 3 Hardening)
+_TEXT_SLOT_KEYS = {
+    "project_name",
+    "location",
+    "site_location",
+    "school_type",
+    "green_star",
+    "seismic_intensity",
+    "seismic_category",
+    "renewable_energy_type",
+    "land_nature",
+    "funding_source",
+    "construction_nature",
+    "hospital_level",
+    "park_industry_type",
+    "owner_unit",
+    "design_unit",
+    "remarks",
+    "note",
+}
+
+_NUMERIC_SLOT_KEYS = {
+    "class_count",
+    "students_per_class",
+    "primary_classes",
+    "middle_classes",
+    "primary_per_class",
+    "middle_per_class",
+    "total_students",
+    "staff_count",
+    "bed_count",
+    "outpatient_daily",
+    "area_per_bed",
+    "site_area",
+    "site_area_mu",
+    "above_ground_area",
+    "underground_area",
+    "total_area",
+    "far",
+    "building_height",
+    "building_floors",
+    "building_density",
+    "green_ratio",
+    "land_per_student",
+    "area_per_student",
+    "civil_defense_area",
+    "air_defense_parking",
+    "parking_spaces",
+    "factory_area",
+    "rd_office_area",
+    "support_area",
+    "leasable_area",
+    "admin_land_ratio_pct",
+    "investment_intensity",
+    "eng_cost",
+    "construction_cost",
+    "medical_equip_cost",
+    "infra_cost",
+    "other_cost",
+    "contingency_cost",
+    "total_investment",
+    "renewable_energy_cost",
+    "renewable_subsidy",
+    "special_bond_amount",
+    "bond_interest_rate_pct",
+    "bond_term_years",
+    "annual_medical_revenue",
+    "annual_rent_revenue",
+    "annual_service_revenue",
+    "annual_operating_cost",
+    "annual_energy_saving",
+    "occupancy_rate_pct",
+    "dscr",
+    "duration_months",
+    "construction_period_months",
+    "construction_period",
+    "geotech_bearing",
+}
+
+_NUMERIC_UNITS = {
+    "班",
+    "人",
+    "人/班",
+    "m²",
+    "㎡",
+    "m²/人",
+    "m²/床",
+    "万元",
+    "万元/年",
+    "万元/亩",
+    "亩",
+    "床",
+    "人次/日",
+    "%",
+    "年",
+    "个月",
+    "个",
+    "层",
+    "m",
+    "kW",
+    "kPa",
+    "倍",
+}
+
 
 class APIError(Exception):
     def __init__(self, message: str, status: int = 400, code: str = "BAD_REQUEST"):
@@ -52,6 +157,70 @@ class APIError(Exception):
         self.message = message
         self.status = status
         self.code = code
+
+
+def _validate_slot_input_value(sk: str, cur_slot: Optional[Dict[str, Any]], raw_val: Any) -> None:
+    """Validate user-supplied slot/scheme values against NaN/Inf, unparseable text, negative numbers, and DoS ranges."""
+    # Allow explicit clearing to missing
+    if raw_val is None or (isinstance(raw_val, str) and raw_val.strip() == ""):
+        return
+
+    label = str((cur_slot or {}).get("label") or sk)
+    if isinstance(raw_val, float) and not math.isfinite(raw_val):
+        raise APIError(
+            f"参数「{label}」({sk}) 数值必须为有限实数，禁止 NaN/Infinity。",
+            status=400,
+            code="INVALID_SLOT_VALUE",
+        )
+
+    canon = calc_mod.SLOT_ALIASES.get(sk, sk)
+    unit = str((cur_slot or {}).get("unit") or "").strip()
+    is_numeric_slot = (
+        canon not in _TEXT_SLOT_KEYS
+        and sk not in _TEXT_SLOT_KEYS
+        and (canon in _NUMERIC_SLOT_KEYS or sk in _NUMERIC_SLOT_KEYS or unit in _NUMERIC_UNITS)
+    )
+    if not is_numeric_slot:
+        return
+
+    if isinstance(raw_val, bool):
+        raise APIError(
+            f"参数「{label}」({sk}) 必须为有效数值，不能为布尔值。",
+            status=400,
+            code="INVALID_SLOT_VALUE",
+        )
+
+    num = calc_mod.parse_numeric(raw_val)
+    if num is None or not math.isfinite(num):
+        raise APIError(
+            f"参数「{label}」({sk}) 必须为有效有限数值，当前输入「{raw_val}」无法解析。",
+            status=400,
+            code="INVALID_SLOT_VALUE",
+        )
+    if num < 0:
+        raise APIError(
+            f"参数「{label}」({sk}) 工程数值不能为负数（当前输入：{raw_val}）。",
+            status=400,
+            code="INVALID_SLOT_VALUE",
+        )
+    if abs(num) > 1e12:
+        raise APIError(
+            f"参数「{label}」({sk}) 数值超出合理工程上限（当前输入：{raw_val}）。",
+            status=400,
+            code="INVALID_SLOT_VALUE",
+        )
+    if canon == "bond_term_years" and (num < 1 or num > 50):
+        raise APIError(
+            f"专项债期限 ({sk}) 须在 1–50 年合理范围内（当前输入：{raw_val}）。",
+            status=400,
+            code="INVALID_SLOT_VALUE",
+        )
+    if canon == "duration_months" and num > 600:
+        raise APIError(
+            f"建设工期 ({sk}) 须在 0–600 个月合理范围内（当前输入：{raw_val}）。",
+            status=400,
+            code="INVALID_SLOT_VALUE",
+        )
 
 
 def _parse_multipart_list(content_type: str, body: bytes) -> Tuple[Dict[str, str], List[Tuple[str, str, bytes]]]:
@@ -211,14 +380,17 @@ class WorkbenchApp:
     ) -> Dict[str, Any]:
         self._require_project(project_id)
         scope = normalize_target_scope(target_scope)
+        ocr_cb = getattr(self.ai, "ocr_pdf_pages", None) if self.ai is not None else None
+        try:
+            pages, parse_meta = doc_parser.parse_document_bytes_with_meta(filename, file_bytes, ocr_callback=ocr_cb)
+        except ValueError as exc:
+            raise APIError(str(exc), status=400, code="INVALID_DOCUMENT")
+
         uploads_dir = self.db.project_uploads_dir(project_id)
         safe_name = re.sub(r"[^A-Za-z0-9._\-\u4e00-\u9fff]", "_", filename) or "uploaded_file"
         fid = make_id("file")
         stored_path = uploads_dir / f"{fid}_{safe_name}"
         stored_path.write_bytes(file_bytes)
-
-        ocr_cb = getattr(self.ai, "ocr_pdf_pages", None) if self.ai is not None else None
-        pages, parse_meta = doc_parser.parse_document_bytes_with_meta(filename, file_bytes, ocr_callback=ocr_cb)
         sha = doc_parser.compute_sha256(file_bytes)
         ext = Path(filename).suffix.lower() or ".txt"
 
@@ -535,7 +707,10 @@ class WorkbenchApp:
         generate_patches: bool = True,
     ) -> Dict[str, Any]:
         self._require_project(project_id)
-        raw_comments = doc_parser.extract_docx_comments(file_bytes)
+        try:
+            raw_comments = doc_parser.extract_docx_comments(file_bytes)
+        except ValueError as exc:
+            raise APIError(str(exc), status=400, code="INVALID_DOCUMENT")
         blocks = self.db.get_all_blocks(project_id)
         chapters = self.db.list_chapters(project_id)
 
@@ -915,6 +1090,10 @@ class WorkbenchApp:
                 raise APIError("比选方案名称不能为空", status=400, code="MISSING_SCHEME_NAME")
             desc = str(data.get("description") or "").strip()
             overrides = data.get("overrides") if isinstance(data.get("overrides"), dict) else {}
+            smap_cur = {s["slot_key"]: s for s in self.db.list_slots(pid)}
+            for ov_k, ov_v in overrides.items():
+                sk_clean = str(ov_k).strip()
+                _validate_slot_input_value(sk_clean, smap_cur.get(sk_clean), ov_v)
             is_rec = bool(data.get("is_recommended", False))
             created = self.db.create_scheme(pid, name=name, description=desc, overrides=overrides, is_recommended=is_rec)
             ev = schemes_mod.evaluate_schemes(self.db, pid)
@@ -945,6 +1124,11 @@ class WorkbenchApp:
             self._require_project(pid)
             sid = urllib.parse.unquote(m_scheme.group(1))
             data = _json_body()
+            if isinstance(data.get("overrides"), dict):
+                smap_cur = {s["slot_key"]: s for s in self.db.list_slots(pid)}
+                for ov_k, ov_v in data["overrides"].items():
+                    sk_clean = str(ov_k).strip()
+                    _validate_slot_input_value(sk_clean, smap_cur.get(sk_clean), ov_v)
             upd = self.db.update_scheme(pid, sid, **data)
             if not upd:
                 raise APIError(f"比选方案不存在: {sid}", status=404, code="SCHEME_NOT_FOUND")
@@ -1016,7 +1200,10 @@ class WorkbenchApp:
                     if not fname:
                         continue
                     if it.get("content_base64"):
-                        fbytes = base64.b64decode(it["content_base64"])
+                        try:
+                            fbytes = base64.b64decode(it["content_base64"])
+                        except Exception as exc:
+                            raise APIError(f"无效的 base64 文件内容 ({fname}): {exc}", status=400, code="INVALID_BASE64")
                     elif "text_content" in it:
                         fbytes = str(it["text_content"]).encode("utf-8")
                     else:
@@ -1062,8 +1249,13 @@ class WorkbenchApp:
                         d_enriched["filename"] = frec["filename"]
                         d_enriched["folder_cat"] = frec["folder_cat"]
                         combined_diffs.append(d_enriched)
+                except APIError as exc:
+                    errors.append({"filename": fname, "error": exc.message, "code": exc.code})
                 except Exception as exc:
-                    errors.append({"filename": fname, "error": f"{type(exc).__name__}: {exc}"})
+                    errors.append({"filename": fname, "error": f"{type(exc).__name__}: {exc}", "code": "INVALID_DOCUMENT"})
+
+            if not uploaded_files and errors:
+                raise APIError(errors[0]["error"], status=400, code=errors[0].get("code") or "INVALID_DOCUMENT")
 
             conflict_cnt = sum(1 for d in combined_diffs if d.get("diff_kind") == "CONFLICT")
             fill_cnt = sum(1 for d in combined_diffs if d.get("diff_kind") == "FILL_BLANK")
@@ -1117,7 +1309,10 @@ class WorkbenchApp:
                 folder_cat = str(data.get("folder_cat") or "方案设计提资")
                 scope = normalize_target_scope(data.get("target_scope"))
                 if data.get("content_base64"):
-                    fbytes = base64.b64decode(data["content_base64"])
+                    try:
+                        fbytes = base64.b64decode(data["content_base64"])
+                    except Exception as exc:
+                        raise APIError(f"无效的 base64 文件内容: {exc}", status=400, code="INVALID_BASE64")
                 elif "text_content" in data:
                     fbytes = str(data["text_content"]).encode("utf-8")
                 else:
@@ -1216,6 +1411,7 @@ class WorkbenchApp:
             explicit_changed: Dict[str, Tuple[Any, Any]] = {}
             if "value" in data:
                 new_val = data["value"]
+                _validate_slot_input_value(sk, cur, new_val)
                 update_fields["value"] = new_val
                 update_fields["owner"] = "human"
                 if "status" not in update_fields:
@@ -1796,15 +1992,18 @@ class WorkbenchApp:
                 if not files_dict:
                     raise APIError("未检测到上传的政策文件", status=400, code="NO_FILE")
                 _fk, (fname, fbytes) = next(iter(files_dict.items()))
-                ref = ref_engine.upload_policy_file(
-                    self.db,
-                    pid,
-                    fname,
-                    fbytes,
-                    code=fields.get("code", ""),
-                    title=fields.get("title", ""),
-                    publisher=fields.get("publisher", "用户上传红头文件"),
-                )
+                try:
+                    ref = ref_engine.upload_policy_file(
+                        self.db,
+                        pid,
+                        fname,
+                        fbytes,
+                        code=fields.get("code", ""),
+                        title=fields.get("title", ""),
+                        publisher=fields.get("publisher", "用户上传红头文件"),
+                    )
+                except ValueError as exc:
+                    raise APIError(str(exc), status=400, code="INVALID_DOCUMENT")
                 return _ok(
                     {
                         "ref": ref,
@@ -1819,20 +2018,26 @@ class WorkbenchApp:
                 data = _json_body()
                 fname = str(data.get("filename") or "用户上传政策.txt").strip()
                 if data.get("content_base64"):
-                    fbytes = base64.b64decode(data["content_base64"])
+                    try:
+                        fbytes = base64.b64decode(data["content_base64"])
+                    except Exception as exc:
+                        raise APIError(f"无效的 base64 政策文件内容: {exc}", status=400, code="INVALID_BASE64")
                 elif "text_content" in data:
                     fbytes = str(data["text_content"]).encode("utf-8")
                 else:
                     raise APIError("缺少上传政策文件内容", status=400, code="MISSING_CONTENT")
-                ref = ref_engine.upload_policy_file(
-                    self.db,
-                    pid,
-                    fname,
-                    fbytes,
-                    code=str(data.get("code") or ""),
-                    title=str(data.get("title") or ""),
-                    publisher=str(data.get("publisher") or "用户上传红头文件"),
-                )
+                try:
+                    ref = ref_engine.upload_policy_file(
+                        self.db,
+                        pid,
+                        fname,
+                        fbytes,
+                        code=str(data.get("code") or ""),
+                        title=str(data.get("title") or ""),
+                        publisher=str(data.get("publisher") or "用户上传红头文件"),
+                    )
+                except ValueError as exc:
+                    raise APIError(str(exc), status=400, code="INVALID_DOCUMENT")
                 return _ok(
                     {
                         "ref": ref,

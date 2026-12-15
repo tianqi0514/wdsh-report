@@ -1,12 +1,12 @@
 # 1212zz 可研智写工作台（`wdsh-report`）
 
-对标《国家发展改革委关于印发投资项目可行性研究报告编写大纲及说明的通知》（**发改投资规〔2023〕304号**）的工程可行性研究报告智能编审一体化工作台，面向 **WorkDSH** 插件生态（`workdsh-plugin-1212zz-writing`，当前版本 **v0.8.2**）。
+对标《国家发展改革委关于印发投资项目可行性研究报告编写大纲及说明的通知》（**发改投资规〔2023〕304号**）的工程可行性研究报告智能编审一体化工作台，面向 **WorkDSH** 插件生态（`workdsh-plugin-1212zz-writing`，当前版本 **v0.8.3**）。
 
 > **核心理念（「外重内轻 · 确定性内核 + 大模型编审」）**：所有工程指标计算、强制条文核查、专业附表闭合、财务模型（FIRR / FNPV / 专项债 DSCR）、高清统计图及版式排版均由确定性 Python 引擎 0 误差完成；大模型专注结构化提资抽取、深度工程论证、双核独立盲审与流式专业问答。
 
 ---
 
-## 核心能力（v0.8.2）
+## 核心能力（v0.8.3）
 
 - **三行业知识包零泄漏驱动（`packs/`）**：
   - `edu-school`（中小学及高校教育建筑可研）：GB 50099-2011、建标 109-2008、京教建〔2018〕11号、京人防发〔2020〕106号（9% 人防底线）、京发改〔2023〕1309号新能源 30% 补助，内置 **103 条**规范知识库及 **5 套** `STANDARD_JSONL_RUNTIME_V1` 条款图谱包。
@@ -59,7 +59,7 @@ wdsh-report/
 │   ├── verify.py            # V1–V10 门禁、专家改动率与内存蜕变测试
 │   ├── ai_engine.py         # DeepSeek 多波次写稿、SSE 流式副驾驶、盲审与 Tavily 政策检索
 │   ├── server.py            # REST + Chunked SSE API 服务
-│   └── tests/test_core.py   # 26 项全覆盖确定性与 HTTP 单元测试
+│   └── tests/test_core.py   # 27 项全覆盖确定性与 HTTP 单元测试
 ├── frontend/                # 无框架单页工作台（Apple Liquid Frosted Glass）
 ├── packs/                   # 三行业知识包（edu-school [含5套JSONL图谱] / hospital / industrial-park）
 ├── plugin/                  # WorkDSH 插件壳、反向代理（SSE 零缓冲）与前端入口

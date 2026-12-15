@@ -137,13 +137,14 @@ def upload_policy_file(
     publisher: str = "用户上传红头文件",
 ) -> Dict[str, Any]:
     """Parse uploaded PDF/DOCX/MD/TXT policy document and store as highest-priority ref_type='uploaded'."""
+    # Parse BEFORE persisting so corrupted/0-byte documents fail cleanly without leaving orphaned files
+    pages, parse_meta = doc_parser.parse_document_bytes_with_meta(filename, file_bytes)
+
     uploads_dir = db.project_uploads_dir(project_id) / "policies"
     uploads_dir.mkdir(parents=True, exist_ok=True)
     safe_name = re.sub(r"[^A-Za-z0-9._\-\u4e00-\u9fff]", "_", filename)
     stored_path = uploads_dir / f"{make_id('pol')}_{safe_name}"
     stored_path.write_bytes(file_bytes)
-
-    pages, parse_meta = doc_parser.parse_document_bytes_with_meta(filename, file_bytes)
     full_text = "\n\n".join(f"[{p['page']}]\n{p['text']}" for p in pages if p.get("text"))
     stem = Path(filename).stem
     inferred_code = code.strip() or stem

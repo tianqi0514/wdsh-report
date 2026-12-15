@@ -72,7 +72,9 @@ def _format_num(val: Any) -> str:
     if isinstance(val, int) and not isinstance(val, bool):
         return f"{val:,}" if abs(val) >= 1000 else str(val)
     if isinstance(val, float):
-        if abs(val - round(val)) < 1e-9:
+        if not math.isfinite(val):
+            return "待补充"
+        if abs(val) < 1e15 and abs(val - round(val)) < 1e-9:
             iv = int(round(val))
             return f"{iv:,}" if abs(iv) >= 1000 else str(iv)
         return f"{val:,.2f}".rstrip("0").rstrip(".") if abs(val) >= 1000 else f"{val:.2f}".rstrip("0").rstrip(".")
@@ -299,7 +301,11 @@ def _compute_special_bond_metrics(
     if rate_pct is None:
         rate_pct = 3.2
     term_raw = _num(slots_map, "bond_term_years")
-    term_years = max(1, int(round(term_raw))) if (term_raw is not None and term_raw > 0) else 10
+    term_years = (
+        max(1, min(50, int(round(min(50.0, term_raw)))))
+        if (term_raw is not None and math.isfinite(term_raw) and term_raw > 0)
+        else 10
+    )
     rent_rev = _num(slots_map, "annual_rent_revenue")
     svc_rev = _num(slots_map, "annual_service_revenue")
     op_cost = _num(slots_map, "annual_operating_cost")
@@ -1131,6 +1137,12 @@ def _build_t5_cashflow_table(
 ) -> Dict[str, Any]:
     """Build T5 表 7-3 项目全投资财务现金流量与效益测算表 (12-year 2+10 deterministic model)."""
     fin = compute_financial_cashflow(smap, pack_id=pack_id, bj1309_adopted=bj1309_adopted, discount_rate=0.05)
+    months_t5 = _num(smap, "duration_months") or _num(smap, "construction_period_months")
+    horizon_suffix = (
+        f"（按标准2年建设期+10年运营期基准测算；本项目建设工期为 {int(round(min(600.0, months_t5)))} 个月，实际分年资本支出详见表 7-2。）"
+        if (months_t5 is not None and math.isfinite(months_t5) and months_t5 > 24.0)
+        else ""
+    )
 
     if fin["mode"] == "special_bond_dscr":
         headers = ["计算期", "建设/运营阶段", "现金流入 (万元)", "现金流出 (万元)", "净现金流量 (万元)", "累计净现金流量 (万元)", "专项债当年还本付息 (万元)", "测算口径说明"]
@@ -1167,6 +1179,8 @@ def _build_t5_cashflow_table(
                 if dscr_val is not None
                 else "注：全投资 12 年期现金流测算完成；补充拟申请专项债额度后自动核算本息覆盖倍数 DSCR。"
             )
+            if horizon_suffix:
+                note_sb += f" {horizon_suffix}"
         else:
             rows_sb = [
                 ["第1–2年", "建设期", "待补充", "待补充", "待补充", "待补充", "—", "需先确认估算总投资"],
@@ -1232,6 +1246,8 @@ def _build_t5_cashflow_table(
                 note += f"，FNPV(5%) = {_fmt_money(fin['fnpv'])} 万元"
             if fin["payback_years"] is not None:
                 note += f"，静态投资回收期 = {fin['payback_years']:.2f} 年。"
+            if horizon_suffix:
+                note += f" {horizon_suffix}"
         else:
             rows = [
                 ["第1–2年", "建设期", "待补充", "待补充", "待补充", "待补充", "需先确认估算总投资"],
@@ -1283,6 +1299,7 @@ def _build_t5_cashflow_table(
             f"注：本项目为非营利公办教育基础设施，不虚构商业学费收入；建设期由市区财政与新能源30%专项补助平衡，"
             f"运营期按北京市生均公用经费基准（0.28 万元/生·年）测算财政托底支出，10 年期新能源节费与补助折现净效益（5%）为 "
             f"{_fmt_money(fin.get('energy_saving_pv'))} 万元。"
+            + (f" {horizon_suffix}" if horizon_suffix else "")
         )
     else:
         rows = [
@@ -1482,8 +1499,8 @@ def _build_hospital_tables(
 
     # T4: 表 7-2 分年资金使用计划与筹措平衡表
     year_weights_map = {1: [1.0], 2: [0.45, 0.55], 3: [0.25, 0.45, 0.30], 4: [0.15, 0.35, 0.35, 0.15], 5: [0.10, 0.25, 0.30, 0.25, 0.10]}
-    if months is not None and months > 0:
-        n_years = max(1, min(5, int(math.ceil(months / 12.0))))
+    if months is not None and math.isfinite(months) and months > 0:
+        n_years = max(1, min(5, int(math.ceil(min(600.0, months) / 12.0))))
         weights = year_weights_map[n_years]
         t4_headers = ["序号", "资金支出 / 筹措项", "合计 (万元)"] + [f"第{i}年 (万元)" for i in range(1, n_years + 1)] + ["占比 / 平衡说明"]
         if total_inv is not None:
@@ -1723,8 +1740,8 @@ def _build_industrial_park_tables(
 
     # T4: 表 7-2 分年资金使用计划与专项债平衡表
     year_weights_map = {1: [1.0], 2: [0.45, 0.55], 3: [0.25, 0.45, 0.30], 4: [0.15, 0.35, 0.35, 0.15], 5: [0.10, 0.25, 0.30, 0.25, 0.10]}
-    if months is not None and months > 0:
-        n_years = max(1, min(5, int(math.ceil(months / 12.0))))
+    if months is not None and math.isfinite(months) and months > 0:
+        n_years = max(1, min(5, int(math.ceil(min(600.0, months) / 12.0))))
         weights = year_weights_map[n_years]
         t4_headers = ["序号", "资金支出 / 筹措项", "合计 (万元)"] + [f"第{i}年 (万元)" for i in range(1, n_years + 1)] + ["占比 / 专项债合规说明"]
         if total_inv is not None:
@@ -2083,8 +2100,8 @@ def build_standard_tables(
         4: [0.15, 0.35, 0.35, 0.15],
         5: [0.10, 0.25, 0.30, 0.25, 0.10],
     }
-    if months is not None and months > 0:
-        n_years = max(1, min(5, int(math.ceil(months / 12.0))))
+    if months is not None and math.isfinite(months) and months > 0:
+        n_years = max(1, min(5, int(math.ceil(min(600.0, months) / 12.0))))
         weights = year_weights_map[n_years]
         t4_headers = ["序号", "资金支出 / 筹措项", "合计 (万元)"] + [f"第{i}年 (万元)" for i in range(1, n_years + 1)] + ["占比 / 平衡说明"]
 

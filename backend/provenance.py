@@ -576,6 +576,8 @@ def _build_pack_formulas(
         firr = fin.get("firr")
         fnpv = fin.get("fnpv")
         rent_r = _sv("annual_rent_revenue")
+        svc_r = _sv("annual_service_revenue")
+        occ_p = _sv("occupancy_rate_pct")
         op_c = _sv("annual_operating_cost")
 
         specs = [
@@ -745,11 +747,11 @@ def _build_pack_formulas(
                 "formula_expr": "IRR(CF_1..CF_12)",
                 "formula_display": "12年全周期净现金流 IRR（2年建设 + 10年运营 + 35%余值）",
                 "substituted_expr": (
-                    f"IRR(总投 {_fmt(tot_inv)}万, 年租金 {_fmt(rent_r)}万, 运营成本 {_fmt(op_c)}万) = {_fmt(firr)}%"
+                    f"IRR(总投 {_fmt(tot_inv)}万, 年租金 {_fmt(rent_r)}万, 配套服务 {_fmt(svc_r or 0)}万, 出租率 {_fmt(occ_p if occ_p is not None else 90)}%, 运营成本 {_fmt(op_c)}万) = {_fmt(firr)}%"
                     if (firr is not None and tot_inv is not None)
                     else "上游参数待补充（缺失传播）"
                 ),
-                "inputs": ["total_investment", "annual_rent_revenue", "annual_operating_cost"],
+                "inputs": ["total_investment", "annual_rent_revenue", "annual_service_revenue", "occupancy_rate_pct", "annual_operating_cost"],
                 "standard_ref": {"code": "发改投资规〔2023〕304号", "clause": "7.3", "title": "建设项目经济评价方法与参数"},
                 "compliance": (
                     {"status": "ok" if firr >= 5.0 else "warn", "benchmark": "≥ 5.0%", "note": f"FIRR = {_fmt(firr)}%"}
@@ -771,7 +773,7 @@ def _build_pack_formulas(
                     if fnpv is not None
                     else "上游参数待补充（缺失传播）"
                 ),
-                "inputs": ["total_investment", "annual_rent_revenue", "annual_operating_cost"],
+                "inputs": ["total_investment", "annual_rent_revenue", "annual_service_revenue", "occupancy_rate_pct", "annual_operating_cost"],
                 "standard_ref": {"code": "发改投资规〔2023〕304号", "clause": "7.3", "title": "建设项目经济评价方法与参数"},
                 "compliance": (
                     {"status": "ok" if fnpv >= 0 else "warn", "benchmark": "≥ 0 万元", "note": f"FNPV = {_fmt(fnpv)} 万元"}

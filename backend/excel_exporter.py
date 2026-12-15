@@ -415,6 +415,10 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
             eng_v, eng_ok = _slot_val(smap, "construction_cost", None)
         oth_v, oth_ok = _slot_val(smap, "other_cost", None)
         ren_v, ren_ok = _slot_val(smap, "renewable_energy_cost", None)
+        real_op_v, real_op_ok = _slot_val(smap, "annual_operating_cost", None)
+        real_sav_v, real_sav_ok = _slot_val(smap, "annual_energy_saving", None)
+        use_real_op = bool(real_op_ok and real_op_v is not None and real_op_v > 0)
+        use_real_sav = bool(real_sav_ok and real_sav_v is not None and real_sav_v >= 0)
 
         if is_nine_year_school:
             p_per_v, p_per_ok = _slot_val(smap, "primary_per_class", 40.0)
@@ -439,7 +443,11 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
         add_input("renewable_energy_cost", "新能源与财政", "新能源建设投资", ren_v, "万元", FMT_MONEY, ren_ok)
         add_input("renewable_subsidy_rate", "新能源与财政", "市级新能源补助比例", 0.30 if bj1309 else 0.0, "%", FMT_PCT, True, "京发改〔2023〕1309号（采纳后为 30%）")
         add_input("public_grant_per_student", "新能源与财政", "生均公用经费基准", 0.28, "万元/生·年", FMT_DEC2, True, "北京市公办中学财政运维基准")
+        if use_real_op:
+            add_input("annual_operating_cost", "新能源与财政", "实测年运维经费", real_op_v, "万元/年", FMT_MONEY, True, "优先采用项目实测年运维经费（对齐 calc.py T5/C3 口径）")
         add_input("energy_saving_rate", "新能源与财政", "新能源年综合节费率", 0.12, "%", FMT_PCT, True, "地源热泵/光伏年节电节费率 12%")
+        if use_real_sav:
+            add_input("annual_energy_saving", "新能源与财政", "实测新能源年节电节费", real_sav_v, "万元/年", FMT_MONEY, True, "优先采用项目实测年节电节费（对齐 calc.py T5/C3 口径）")
         add_input("discount_rate", "财务基准参数", "基准折现率 (ic)", 0.05, "%", FMT_PCT, True, "政府投资项目折现基准 5.00%")
 
         if is_nine_year_school:
@@ -896,6 +904,7 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
         occ_r = p_ref["occupancy_rate_pct"]
         bnd_r = p_ref["special_bond_amount"]
         br_r = p_ref["bond_interest_rate_pct"]
+        bt_r = p_ref["bond_term_years"]
         res_r = p_ref["residual_rate"]
 
         for yr in range(1, 13):
@@ -943,20 +952,25 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
                 ws6.cell(row=row_i, column=6, value=f"=D{row_i}-E{row_i}").number_format = FMT_MONEY
                 ws6.cell(row=row_i, column=7, value=f"=G{row_i - 1}+F{row_i}").number_format = FMT_MONEY
 
-                # Equal-principal repayment over 10 operational years (exact closure on year 12)
-                if yr < 12:
-                    prin_fml = f"=ROUND({bnd_r}/10,2)"
+                # Equal-principal repayment dynamically bound to Sheet 1 bond_term_years (exact closure at maturity)
+                if op_idx == 1:
+                    prin_fml = f"=IF({bt_r}>0,IF(1<{bt_r},ROUND({bnd_r}/{bt_r},2),{bnd_r}),0)"
+                    int_fml = f"=IF({bt_r}>0,ROUND({bnd_r}*{br_r},2),0)"
                 else:
-                    prin_fml = f"={bnd_r}-SUM(H7:H15)"
+                    prin_fml = (
+                        f"=IF({bt_r}>0,IF({op_idx}<{bt_r},ROUND({bnd_r}/{bt_r},2),"
+                        f"IF({op_idx}={bt_r},MAX(0,{bnd_r}-SUM($H$7:H{row_i - 1})),0)),0)"
+                    )
+                    int_fml = f"=IF(AND({bt_r}>0,{op_idx}<={bt_r}),ROUND(MAX(0,{bnd_r}-SUM($H$7:H{row_i - 1}))*{br_r},2),0)"
                 ws6.cell(row=row_i, column=8, value=prin_fml).number_format = FMT_MONEY
-                if yr == 3:
-                    int_fml = f"=ROUND({bnd_r}*{br_r},2)"
-                else:
-                    int_fml = f"=ROUND(MAX(0,{bnd_r}-SUM($H$7:H{row_i - 1}))*{br_r},2)"
                 ws6.cell(row=row_i, column=9, value=int_fml).number_format = FMT_MONEY
                 ws6.cell(row=row_i, column=10, value=f"=H{row_i}+I{row_i}").number_format = FMT_MONEY
-                # Pure operational net cash flow (excludes Year-12 asset residual value)
-                ws6.cell(row=row_i, column=11, value=f"={op_inflow_expr}-E{row_i}").number_format = FMT_MONEY
+                # Pure operational net cash flow during bond term (excludes Year-12 asset residual value)
+                ws6.cell(
+                    row=row_i,
+                    column=11,
+                    value=f"=IF({bt_r}>0,IF({op_idx}<={bt_r},{op_inflow_expr}-E{row_i},0),{op_inflow_expr}-E{row_i})",
+                ).number_format = FMT_MONEY
             _style_row(ws6, row_i, 11, kind="data", right_cols=set(range(3, 12)), center_cols={1, 2})
 
         # Row 17: 12-year totals
@@ -978,7 +992,17 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
             (20, "财务内部收益率 (FIRR)", "=IFERROR(IRR(F5:F16),0)", FMT_PCT, "全投资 12 年净现金流 =IRR(F5:F16)"),
             (21, "财务净现值 FNPV (5%) (万元)", f"=NPV({disc_ref},F5:F16)", FMT_MONEY, "全投资 12 年净现金流 =NPV(5%, F5:F16)"),
             (22, "静态投资回收期 (年)", '=IFERROR(IF(MAX(G5:G16)<0,12,IF(COUNTIF(G5:G16,"<0")=0,1,COUNTIF(G5:G16,"<0")+ABS(INDEX(G5:G16,COUNTIF(G5:G16,"<0")))/INDEX(F5:F16,COUNTIF(G5:G16,"<0")+1))),12)', FMT_DEC2, "含 2 年建设期累计现金流转正精确插值"),
-            (23, "专项债本息覆盖倍数 (DSCR)", "=IF(SUM(J7:J16)>0,SUM(K7:K16)/SUM(J7:J16),0)", FMT_DSCR, "运营期纯净收益合计 ÷ 专项债还本付息合计（不含资产余值）"),
+            (
+                23,
+                "专项债本息覆盖倍数 (DSCR)",
+                (
+                    f"=IF({bt_r}<=10,IF(SUM(J7:J16)>0,SUM(K7:K16)/SUM(J7:J16),0),"
+                    f"IF(({bnd_r}+ROUND({bnd_r}*{br_r}*({bt_r}+1)/2,2))>0,"
+                    f"(SUM(K7:K16)+({bt_r}-10)*K16)/({bnd_r}+ROUND({bnd_r}*{br_r}*({bt_r}+1)/2,2)),0))"
+                ),
+                FMT_DSCR,
+                "专项债存续期运营纯净收益合计 ÷ 专项债还本付息合计（不含资产余值，动态联动 bond_term_years）",
+            ),
             (24, "专项债自求平衡合规判定", '=IF(C23>=1.2,"达标 (≥1.20×，符合财预〔2020〕94号)","未达标 (<1.20× 预警)")', "@", "财政部 财预〔2020〕94号 专项债覆盖红线 ≥1.20×"),
         ]
         for kr, klbl, kfml, kfmt, knote in kpi_rows:
@@ -1083,6 +1107,19 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
         ren_r = p_ref["renewable_energy_cost"]
         sav_r = p_ref["energy_saving_rate"]
         sub_r = p_ref["renewable_subsidy"]
+        real_op_r = p_ref.get("annual_operating_cost")
+        real_sav_r = p_ref.get("annual_energy_saving")
+        op_grant_fml = f"={real_op_r}" if real_op_r else f"=ROUND({stu_r}*{gr_r},2)"
+        op_sav_fml = f"={real_sav_r}" if real_sav_r else f"=ROUND({ren_r}*{sav_r},2)"
+        op_note_txt = (
+            "项目实测年运维经费财政托底平衡"
+            if real_op_r
+            else "生均公用经费财政托底平衡"
+        ) + (
+            " + 项目实测新能源年节电节费"
+            if real_sav_r
+            else " + 地源热泵/光伏年节电节费（按12%参考）"
+        )
 
         for yr in range(1, 13):
             row_i = 4 + yr
@@ -1106,12 +1143,12 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
             else:
                 op_idx = yr - 2
                 ws6.cell(row=row_i, column=2, value=f"运营期第{op_idx}年")
-                ws6.cell(row=row_i, column=3, value=f"=ROUND({stu_r}*{gr_r},2)").number_format = FMT_MONEY
+                ws6.cell(row=row_i, column=3, value=op_grant_fml).number_format = FMT_MONEY
                 ws6.cell(row=row_i, column=4, value=f"=C{row_i}").number_format = FMT_MONEY
                 ws6.cell(row=row_i, column=5, value=f"=C{row_i}-D{row_i}").number_format = FMT_MONEY
-                ws6.cell(row=row_i, column=6, value=f"=ROUND({ren_r}*{sav_r},2)").number_format = FMT_MONEY
+                ws6.cell(row=row_i, column=6, value=op_sav_fml).number_format = FMT_MONEY
                 ws6.cell(row=row_i, column=7, value=f"=G{row_i - 1}+F{row_i}").number_format = FMT_MONEY
-                ws6.cell(row=row_i, column=8, value="生均公用经费财政托底平衡 + 地源热泵/光伏年节电节费")
+                ws6.cell(row=row_i, column=8, value=op_note_txt)
             _style_row(ws6, row_i, 8, kind="data", right_cols={3, 4, 5, 6, 7}, center_cols={1, 2})
 
         ws6.cell(row=17, column=1, value="合计")

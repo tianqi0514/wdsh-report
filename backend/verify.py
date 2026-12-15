@@ -1082,11 +1082,14 @@ def run_metamorphic_tests(db: WorkbenchDB, project_id: str) -> Dict[str, Any]:
         d_before = calc_mod.compute_hospital_derived(m1)
         _set_slot(m1, "bed_count", 1200)
         d_after = calc_mod.compute_hospital_derived(m1)
+        for dk, dv in d_after.items():
+            if dv is not None:
+                _set_slot(m1, dk, dv, status="derived")
         apb_before = d_before["area_per_bed"] or 0.0
         apb_after = d_after["area_per_bed"] or 0.0
         tables_after = calc_mod.build_standard_tables(m1, pack_id="hospital")
         t1_bed_row = next((r for r in tables_after[0]["rows"] if "床均建筑面积" in r[1]), [])
-        alert_triggered = bool(t1_bed_row and ("低于建标" in t1_bed_row[-1] or apb_after < 110.0))
+        alert_triggered = bool(t1_bed_row and ("低于建标" in t1_bed_row[-1]))
         ok1 = (apb_after < apb_before) and (apb_after < 110.0) and alert_triggered
         cases.append(
             {

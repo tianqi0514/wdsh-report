@@ -63,30 +63,38 @@ def parse_pdf(
     max_ocr_pages: int = 6,
 ) -> Tuple[List[Dict[str, str]], Dict[str, Any]]:
     """Parse PDF bytes with automatic scanned/image-only page detection & optional OCR recovery."""
+    if not data:
+        raise ValueError("无法解析空 PDF 文件（0 字节），请上传有效的 PDF 文档。")
+
     import fitz  # PyMuPDF
 
     pages: List[Dict[str, str]] = []
     scanned_pages: List[int] = []
     page_images: List[Tuple[int, bytes]] = []
 
-    with fitz.open(stream=data, filetype="pdf") as doc:
-        for idx, page in enumerate(doc, start=1):
-            txt = (page.get_text("text") or "").strip()
-            non_ws = len(re.sub(r"\s+", "", txt))
-            has_imgs = False
-            try:
-                has_imgs = len(page.get_images(full=True)) > 0
-            except Exception:
+    try:
+        with fitz.open(stream=data, filetype="pdf") as doc:
+            for idx, page in enumerate(doc, start=1):
+                txt = (page.get_text("text") or "").strip()
+                non_ws = len(re.sub(r"\s+", "", txt))
                 has_imgs = False
-            if non_ws < 30 and (has_imgs or non_ws == 0):
-                scanned_pages.append(idx)
-                if len(page_images) < max_ocr_pages:
-                    try:
-                        pix = page.get_pixmap(dpi=150)
-                        page_images.append((idx, pix.tobytes("png")))
-                    except Exception:
-                        pass
-            pages.append({"page": f"P{idx}", "text": txt})
+                try:
+                    has_imgs = len(page.get_images(full=True)) > 0
+                except Exception:
+                    has_imgs = False
+                if non_ws < 30 and (has_imgs or non_ws == 0):
+                    scanned_pages.append(idx)
+                    if len(page_images) < max_ocr_pages:
+                        try:
+                            pix = page.get_pixmap(dpi=150)
+                            page_images.append((idx, pix.tobytes("png")))
+                        except Exception:
+                            pass
+                pages.append({"page": f"P{idx}", "text": txt})
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError(f"无法解析损坏或格式不正确的 PDF 文档：{exc}") from exc
 
     if not pages:
         pages = [{"page": "P1", "text": ""}]
@@ -148,15 +156,29 @@ def parse_document_bytes_with_meta(
     if ext == ".pdf":
         return parse_pdf(data, ocr_callback=ocr_callback)
     if ext == ".docx":
+        if not data:
+            raise ValueError("无法解析空 DOCX 文件（0 字节），请上传有效的 Word 文档。")
         import docx
 
-        document = docx.Document(io.BytesIO(data))
-        pages = _extract_docx_pages(document)
+        try:
+            document = docx.Document(io.BytesIO(data))
+            pages = _extract_docx_pages(document)
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise ValueError(f"无法解析损坏或格式不正确的 DOCX 文档：{exc}") from exc
     elif ext in {".xlsx", ".xlsm"}:
+        if not data:
+            raise ValueError("无法解析空 XLSX 文件（0 字节），请上传有效的 Excel 表格。")
         import openpyxl
 
-        wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True)
-        pages = _extract_xlsx_pages(wb)
+        try:
+            wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True)
+            pages = _extract_xlsx_pages(wb)
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise ValueError(f"无法解析损坏或格式不正确的 XLSX 文档：{exc}") from exc
     else:
         text = _decode_bytes(data)
         pages = _split_text_pages(text)
@@ -676,20 +698,22 @@ def extract_docx_comments(file_bytes: bytes) -> List[Dict[str, Any]]:
         List of dicts: [{comment_id, author, date, comment_text, anchor_text, chapter_hint, section_hint}]
     """
     if not file_bytes:
-        return []
+        raise ValueError("无法解析空 DOCX 批注文件（0 字节），请上传有效的 .docx 文档。")
     try:
         zf = zipfile.ZipFile(io.BytesIO(file_bytes))
-    except zipfile.BadZipFile:
-        return []
+    except (zipfile.BadZipFile, OSError) as exc:
+        raise ValueError(f"无法解析损坏或非标准 OOXML 格式的 DOCX 文档：{exc}") from exc
 
     with zf:
         names = set(zf.namelist())
+        if "word/document.xml" not in names and "[Content_Types].xml" not in names:
+            raise ValueError("上传的压缩文件不是有效的 Word (.docx) 文档（缺少 word/document.xml）。")
         if "word/comments.xml" not in names:
             return []
         try:
             comments_root = ET.fromstring(zf.read("word/comments.xml"))
-        except ET.ParseError:
-            return []
+        except (ET.ParseError, KeyError, zipfile.BadZipFile) as exc:
+            raise ValueError(f"无法解析损坏的 DOCX 批注 XML（word/comments.xml）：{exc}") from exc
 
         comments_meta: List[Dict[str, Any]] = []
         for c_elem in comments_root.findall(f".//{_W}comment"):

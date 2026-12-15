@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import shutil
 import sqlite3
@@ -43,12 +44,14 @@ def parse_numeric(val: Any) -> Optional[float]:
     if val is None or isinstance(val, bool):
         return None
     if isinstance(val, (int, float)):
-        return float(val)
+        fval = float(val)
+        return fval if math.isfinite(fval) else None
     s = str(val).strip().replace(",", "")
-    if not s or s.upper() in {"MISSING", "NULL", "NONE", "N/A", "待补", "缺失"}:
+    if not s or s.upper() in {"MISSING", "NULL", "NONE", "N/A", "NAN", "INF", "+INF", "-INF", "INFINITY", "+INFINITY", "-INFINITY", "待补", "缺失"}:
         return None
     try:
-        return float(s)
+        fval = float(s)
+        return fval if math.isfinite(fval) else None
     except ValueError:
         return None
 
@@ -56,9 +59,13 @@ def parse_numeric(val: Any) -> Optional[float]:
 def format_slot_value(val: Any) -> Any:
     if val is None:
         return None
+    if isinstance(val, float) and not math.isfinite(val):
+        return None
+    if isinstance(val, str) and val.strip().upper() in {"NAN", "INF", "+INF", "-INF", "INFINITY", "+INFINITY", "-INFINITY"}:
+        return None
     num = parse_numeric(val)
-    if num is not None:
-        if abs(num - round(num)) < 1e-9:
+    if num is not None and math.isfinite(num):
+        if abs(num) < 1e15 and abs(num - round(num)) < 1e-9:
             return int(round(num))
         return round(num, 2)
     return str(val)
@@ -3187,6 +3194,7 @@ class WorkbenchDB:
         slots = self.list_slots(project_id)
         blocks = self.get_all_blocks(project_id)
         interfaces = self.list_interfaces(project_id)
+        schemes = self.list_schemes(project_id)
 
         if vitals is None:
             proj = self.get_project(project_id)
@@ -3220,6 +3228,7 @@ class WorkbenchDB:
             "locked_blocks": sum(1 for b in blocks if b.get("locked")),
             "total_chars": total_chars,
             "interface_count": len(interfaces),
+            "scheme_count": len(schemes),
             "primary_scale_label": vitals_obj.get("primary_scale_label") or "",
             "total_investment": vitals_obj.get("total_investment"),
         }
@@ -3227,6 +3236,7 @@ class WorkbenchDB:
             "slots": slots,
             "blocks": blocks,
             "interfaces": interfaces,
+            "schemes": schemes,
             "vitals": vitals_obj,
         }
 
@@ -3496,6 +3506,28 @@ class WorkbenchDB:
                             str(ifc.get("created_at") or now),
                         ),
                     )
+
+                if "schemes" in payload:
+                    saved_schemes = payload.get("schemes") or []
+                    conn.execute("DELETE FROM project_schemes")
+                    for sc in saved_schemes:
+                        conn.execute(
+                            """
+                            INSERT INTO project_schemes (
+                                id, project_id, name, description, overrides_json, is_recommended, created_at, updated_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                str(sc["id"]),
+                                str(sc.get("project_id") or project_id),
+                                str(sc.get("name") or ""),
+                                str(sc.get("description") or ""),
+                                _to_json(sc.get("overrides") if isinstance(sc.get("overrides"), dict) else {}),
+                                1 if sc.get("is_recommended") else 0,
+                                str(sc.get("created_at") or now),
+                                str(sc.get("updated_at") or now),
+                            ),
+                        )
 
         self.touch_project(project_id)
         self.log_decision(
