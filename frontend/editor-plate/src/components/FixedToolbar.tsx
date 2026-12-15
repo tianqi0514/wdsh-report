@@ -15,6 +15,7 @@ import {
   AlignJustify,
   List,
   ListOrdered,
+  CheckSquare,
   Table as TableIcon,
   MessageSquarePlus,
   GitCompareArrows,
@@ -245,6 +246,9 @@ export function FixedToolbar() {
         <button type="button" className="pft-btn" onMouseDown={run('ol')} title="有序列表 (ol)">
           <ListOrdered size={13} />
         </button>
+        <button type="button" className="pft-btn" id="btn-plate-todo" onMouseDown={run('todo')} title="待办清单 (TodoList)">
+          <CheckSquare size={13} />
+        </button>
       </div>
       <span className="pft-sep" />
 
@@ -287,7 +291,12 @@ export function FixedToolbar() {
             e.preventDefault();
             const next = !suggestionMode;
             setSuggestionMode(next);
-            handlesRef.current.forEach((h) => h.toggleSuggestionMode());
+            handlesRef.current.forEach((h) => {
+              try {
+                const isBlkLocked = Boolean(h.getFormatState().locked);
+                h.editor.setOption({ key: 'suggestion' } as any, 'isSuggesting', next && !isBlkLocked);
+              } catch (_) {}
+            });
             callbacks.onNotify?.(
               next ? '✎ 已开启 Track Changes 修订追踪模式（新增/删除均显示红绿标记）' : '已退出 Track Changes 修订追踪模式'
             );

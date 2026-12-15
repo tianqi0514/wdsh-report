@@ -18,6 +18,15 @@ import {
   X,
 } from 'lucide-react';
 import { usePlateWorkbench } from '../context';
+import {
+  escHtml,
+  NODE_TYPES,
+  sanitizeCssColor,
+  sanitizeCssFontFamily,
+  sanitizeCssFontSize,
+  sanitizeImageUrl,
+  sanitizeLinkUrl,
+} from '../htmlCodec';
 
 /* ==================== BLOCK WRAPPER WITH 6-DOT DND HANDLE ==================== */
 
@@ -182,24 +191,47 @@ export function CalloutElement(props: any) {
 }
 
 export function ToggleElement(props: any) {
+  const editor = useEditorRef();
+  const readOnly = useReadOnly();
   const [open, setOpen] = useState(Boolean(props.element?.open ?? true));
+
+  const handleToggle = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const next = !open;
+    setOpen(next);
+    if (!readOnly) {
+      try {
+        const path = editor.api.findPath(props.element);
+        if (path) editor.tf.setNodes({ open: next } as any, { at: path });
+      } catch (_) {}
+    }
+  };
+
   return (
     <DraggableBlockWrapper element={props.element}>
-      <PlateElement {...props} className="plate-toggle-el">
+      <PlateElement {...props} className={`plate-toggle-el ${open ? 'is-open' : 'is-closed'}`}>
         <button
           type="button"
           className="plate-toggle-btn"
           contentEditable={false}
-          onClick={(e) => {
-            e.preventDefault();
-            setOpen((v) => !v);
-          }}
+          data-editor-chrome="1"
+          onClick={handleToggle}
+          title={open ? '收起折叠详情' : '展开折叠详情'}
         >
           {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
         </button>
-        <div className={`plate-toggle-text ${open ? 'is-open' : 'is-closed'}`}>{props.children}</div>
+        <div className="plate-toggle-content">{props.children}</div>
       </PlateElement>
     </DraggableBlockWrapper>
+  );
+}
+
+export function ToggleSummaryElement(props: any) {
+  return (
+    <PlateElement {...props} as="div" className="plate-toggle-summary">
+      {props.children}
+    </PlateElement>
   );
 }
 
@@ -281,11 +313,207 @@ export function LicElement(props: any) {
   );
 }
 
+export function TodoListElement(props: any) {
+  return (
+    <DraggableBlockWrapper element={props.element}>
+      <PlateElement {...props} as="ul" className="plate-todo-list">
+        {props.children}
+      </PlateElement>
+    </DraggableBlockWrapper>
+  );
+}
+
+export function TodoItemElement(props: any) {
+  const editor = useEditorRef();
+  const readOnly = useReadOnly();
+  const checked = Boolean(props.element?.checked);
+
+  return (
+    <PlateElement
+      {...props}
+      as="li"
+      className={`plate-todo-item ${checked ? 'is-checked' : ''}`}
+      attributes={{
+        ...props.attributes,
+        'data-checked': checked ? 'true' : 'false',
+      }}
+    >
+      <span className="plate-todo-check-wrap" contentEditable={false}>
+        <input
+          type="checkbox"
+          className="plate-todo-checkbox"
+          checked={checked}
+          disabled={readOnly}
+          onChange={(e) => {
+            if (readOnly) return;
+            const next = e.target.checked;
+            try {
+              const path = editor.api.findPath(props.element);
+              if (path) editor.tf.setNodes({ checked: next } as any, { at: path });
+            } catch (_) {}
+          }}
+        />
+      </span>
+      <span className="plate-todo-label">{props.children}</span>
+    </PlateElement>
+  );
+}
+
 /* ==================== TABLES WITH MERGE / SPLIT / ROW / COL TOOLBAR ==================== */
+
+function countTableCellsAndMerged(tableNode: any): { total: number; merged: number } {
+  let total = 0;
+  let merged = 0;
+  for (const tr of tableNode?.children || []) {
+    for (const c of tr?.children || []) {
+      total += 1;
+      if (Number(c?.colSpan || 1) > 1 || Number(c?.rowSpan || 1) > 1) merged += 1;
+    }
+  }
+  return { total, merged };
+}
+
+export function splitTableCellRobust(editor: any, tableElement?: any): boolean {
+  if (!editor) return false;
+  const tf = editor.tf as any;
+
+  // Locate target table index in top-level children
+  const findTargetTableIdx = (): number => {
+    const kids = editor.children || [];
+    if (tableElement) {
+      const byRef = kids.findIndex((n: any) => n === tableElement || (tableElement.id && n?.id === tableElement.id));
+      if (byRef !== -1) return byRef;
+    }
+    if (editor.selection?.anchor?.path?.length) {
+      const topIdx = editor.selection.anchor.path[0];
+      if (kids[topIdx]?.type === NODE_TYPES.table) return topIdx;
+    }
+    return kids.findIndex((n: any) => n?.type === NODE_TYPES.table && countTableCellsAndMerged(n).merged > 0);
+  };
+
+  const tblIdx = findTargetTableIdx();
+  if (tblIdx === -1) return false;
+  const tblNode = editor.children[tblIdx];
+  const before = countTableCellsAndMerged(tblNode);
+  if (before.merged === 0) return false;
+
+  // 1. Try official @platejs/table v53 API: tf.table.split()
+  try {
+    if (typeof tf.table?.split === 'function') {
+      tf.table.split();
+      const afterNode = editor.children[tblIdx];
+      const after = countTableCellsAndMerged(afterNode);
+      if (after.total !== before.total || after.merged < before.merged) {
+        return true;
+      }
+    }
+  } catch (_) {}
+
+  // 2. Find focused merged cell OR first merged cell in this table, select it, and retry tf.table.split()
+  let targetRow = -1;
+  let targetCell = -1;
+  if (editor.selection?.anchor?.path && editor.selection.anchor.path[0] === tblIdx && editor.selection.anchor.path.length >= 3) {
+    const r = editor.selection.anchor.path[1];
+    const c = editor.selection.anchor.path[2];
+    const cand = tblNode.children?.[r]?.children?.[c];
+    if (cand && (Number(cand.colSpan || 1) > 1 || Number(cand.rowSpan || 1) > 1)) {
+      targetRow = r;
+      targetCell = c;
+    }
+  }
+  if (targetRow === -1) {
+    const rows = tblNode.children || [];
+    for (let r = 0; r < rows.length && targetRow === -1; r += 1) {
+      const cells = rows[r]?.children || [];
+      for (let c = 0; c < cells.length; c += 1) {
+        if (Number(cells[c]?.colSpan || 1) > 1 || Number(cells[c]?.rowSpan || 1) > 1) {
+          targetRow = r;
+          targetCell = c;
+          break;
+        }
+      }
+    }
+  }
+  if (targetRow === -1 || targetCell === -1) return false;
+
+  try {
+    const startPt = editor.api.start([tblIdx, targetRow, targetCell]);
+    if (startPt) {
+      tf.select(startPt);
+      if (typeof tf.table?.split === 'function') {
+        tf.table.split();
+        const afterNode = editor.children[tblIdx];
+        const after = countTableCellsAndMerged(afterNode);
+        if (after.total !== before.total || after.merged < before.merged) {
+          return true;
+        }
+      }
+    }
+  } catch (_) {}
+
+  // 3. Deterministic AST split fallback (handles colSpan >= 2 and rowSpan >= 2 reliably with Undo support!)
+  try {
+    const clonedTable = JSON.parse(JSON.stringify(editor.children[tblIdx]));
+    const rows: any[] = clonedTable.children || [];
+    const row = rows[targetRow];
+    if (!row || !Array.isArray(row.children) || !row.children[targetCell]) return false;
+    const cell = row.children[targetCell];
+    const cs = Math.max(1, Number(cell.colSpan || 1));
+    const rs = Math.max(1, Number(cell.rowSpan || 1));
+    if (cs <= 1 && rs <= 1) return false;
+
+    const cellType = cell.type === NODE_TYPES.th ? NODE_TYPES.th : NODE_TYPES.td;
+    let logicalCol = 0;
+    for (let i = 0; i < targetCell; i += 1) {
+      logicalCol += Math.max(1, Number(row.children[i]?.colSpan || 1));
+    }
+
+    delete cell.colSpan;
+    delete cell.rowSpan;
+    const makeEmptyCell = (t: string) => ({
+      type: t,
+      children: [{ type: NODE_TYPES.p, children: [{ text: '' }] }],
+    });
+
+    // Expand horizontally in the same row
+    if (cs > 1) {
+      const extra: any[] = [];
+      for (let k = 1; k < cs; k += 1) extra.push(makeEmptyCell(cellType));
+      row.children.splice(targetCell + 1, 0, ...extra);
+    }
+
+    // Expand vertically into subsequent rows spanned by rowSpan
+    for (let r = targetRow + 1; r < Math.min(rows.length, targetRow + rs); r += 1) {
+      const nextRow = rows[r];
+      if (!nextRow || !Array.isArray(nextRow.children)) continue;
+      let acc = 0;
+      let insertAt = nextRow.children.length;
+      for (let idx = 0; idx < nextRow.children.length; idx += 1) {
+        if (acc >= logicalCol) {
+          insertAt = idx;
+          break;
+        }
+        acc += Math.max(1, Number(nextRow.children[idx]?.colSpan || 1));
+      }
+      const extra: any[] = [];
+      for (let k = 0; k < cs; k += 1) extra.push(makeEmptyCell(NODE_TYPES.td));
+      nextRow.children.splice(insertAt, 0, ...extra);
+    }
+
+    tf.withoutNormalizing(() => {
+      tf.removeNodes({ at: [tblIdx] });
+      tf.insertNodes(clonedTable, { at: [tblIdx] });
+    });
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
 
 function TableActionToolbar({ element }: { element: any }) {
   const editor = useEditorRef();
   const readOnly = useReadOnly();
+  const { activeBlockId, handlesRef, callbacks } = usePlateWorkbench();
   let canMerge = false;
   let canSplit = false;
   try {
@@ -293,8 +521,23 @@ function TableActionToolbar({ element }: { element: any }) {
     canMerge = Boolean(ms?.canMerge);
     canSplit = Boolean(ms?.canSplit);
   } catch (_) {}
+  const hasMergedInTable = countTableCellsAndMerged(element).merged > 0;
+  const effectiveCanSplit = canSplit || hasMergedInTable;
 
   if (readOnly) return null;
+
+  const scheduleFlush = () => {
+    setTimeout(() => {
+      const h = (activeBlockId && handlesRef.current.get(activeBlockId)) || null;
+      if (h) {
+        h.flushSave();
+      } else {
+        handlesRef.current.forEach((handle) => {
+          if (handle.isDirty()) handle.flushSave();
+        });
+      }
+    }, 45);
+  };
 
   const runTableOp = (op: string) => (e: React.MouseEvent) => {
     e.preventDefault();
@@ -306,8 +549,14 @@ function TableActionToolbar({ element }: { element: any }) {
       else if (op === 'addCol') tf.insert?.tableColumn?.();
       else if (op === 'delCol') tf.remove?.tableColumn?.();
       else if (op === 'merge') tf.table?.merge?.();
-      else if (op === 'split') tf.table?.unmerge?.();
-      else if (op === 'delTable') tf.remove?.table?.();
+      else if (op === 'split') {
+        const ok = splitTableCellRobust(editor, element);
+        if (!ok) {
+          callbacks.onNotify?.('当前表格暂无已合并的单元格可拆分');
+          return;
+        }
+      } else if (op === 'delTable') tf.remove?.table?.();
+      scheduleFlush();
     } catch (_) {}
   };
 
@@ -337,7 +586,7 @@ function TableActionToolbar({ element }: { element: any }) {
       </button>
       <button
         type="button"
-        className={`ptb-btn ${canSplit ? 'ptb-accent' : ''}`}
+        className={`ptb-btn ${effectiveCanSplit ? 'ptb-accent' : ''}`}
         onMouseDown={runTableOp('split')}
         title="拆分已合并单元格"
       >
@@ -404,7 +653,7 @@ function renderKatexSafe(tex: string, displayMode: boolean): string {
       strict: false,
     });
   } catch {
-    return tex;
+    return escHtml(tex);
   }
 }
 
@@ -467,7 +716,18 @@ export function InlineEquationElement(props: any) {
   const editor = useEditorRef();
   const readOnly = useReadOnly();
   const tex = String(props.element?.texExpression || '');
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(tex);
   const rendered = useMemo(() => renderKatexSafe(tex || 'x', false), [tex]);
+
+  const commit = () => {
+    const cleaned = draft.trim();
+    if (cleaned) {
+      const path = editor.api.findPath(props.element);
+      if (path) editor.tf.setNodes({ texExpression: cleaned } as any, { at: path });
+    }
+    setEditing(false);
+  };
 
   return (
     <PlateElement
@@ -479,29 +739,59 @@ export function InlineEquationElement(props: any) {
       onClick={(e: React.MouseEvent) => {
         e.preventDefault();
         e.stopPropagation();
-        if (readOnly) return;
-        const next = window.prompt('编辑 LaTeX 行内公式：', tex);
-        if (next !== null && next.trim()) {
-          const path = editor.api.findPath(props.element);
-          if (path) editor.tf.setNodes({ texExpression: next.trim() } as any, { at: path });
-        }
+        if (readOnly || editing) return;
+        setDraft(tex);
+        setEditing(true);
       }}
     >
-      <span dangerouslySetInnerHTML={{ __html: rendered }} />
+      {editing && !readOnly ? (
+        <span
+          className="plate-inline-math-edit"
+          onClick={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <input
+            type="text"
+            className="plate-inline-math-input"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                commit();
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                setEditing(false);
+              }
+            }}
+            autoFocus
+          />
+          <button type="button" className="ptb-btn ptb-accent" onClick={commit}>确定</button>
+        </span>
+      ) : (
+        <span dangerouslySetInnerHTML={{ __html: rendered }} />
+      )}
       {props.children}
     </PlateElement>
   );
 }
 
 export function LinkElement(props: any) {
-  const url = String(props.element?.url || '#');
+  const safeUrl = sanitizeLinkUrl(props.element?.url);
+  if (!safeUrl) {
+    return (
+      <PlateElement {...props} as="span" className="plate-link-invalid">
+        {props.children}
+      </PlateElement>
+    );
+  }
   return (
     <PlateElement
       {...props}
       as="a"
       attributes={{
         ...props.attributes,
-        href: url,
+        href: safeUrl,
         target: '_blank',
         rel: 'noopener noreferrer',
       }}
@@ -543,12 +833,12 @@ export function MentionElement(props: any) {
 }
 
 export function ImageElement(props: any) {
-  const url = String(props.element?.url || '');
+  const safeUrl = sanitizeImageUrl(props.element?.url);
   return (
     <DraggableBlockWrapper element={props.element}>
       <PlateElement {...props} className="plate-img-wrap">
         <figure contentEditable={false} className="plate-figure-el">
-          {url ? <img src={url} alt="" className="plate-img" /> : <div className="plate-img-empty">图片占位</div>}
+          {safeUrl ? <img src={safeUrl} alt="" className="plate-img" /> : <div className="plate-img-empty">图片占位</div>}
         </figure>
         {props.children}
       </PlateElement>
@@ -574,11 +864,22 @@ export function SuggestionLeaf(props: any) {
   const editor = useEditorRef();
   const readOnly = useReadOnly();
 
-  // Detect Plate suggestion marks (both official suggestion_<id> and custom suggestionInsertion/Deletion)
-  const sugKey = Object.keys(leaf || {}).find((k) => k.startsWith('suggestion_'));
-  const sugObj = sugKey ? leaf[sugKey] : null;
-  const isDel = Boolean(leaf?.suggestionDeletion || sugObj?.type === 'remove');
-  const isIns = Boolean(leaf?.suggestionInsertion || sugObj?.type === 'insert' || (!isDel && leaf?.suggestion));
+  // Detect Plate suggestion marks (official suggestion_<id> + custom suggestionInsertion/Deletion)
+  const sugKeys = Object.keys(leaf || {}).filter((k) => k.startsWith('suggestion_'));
+  const isDel = Boolean(leaf?.suggestionDeletion || sugKeys.some((k) => leaf[k]?.type === 'remove'));
+  const isIns = Boolean(leaf?.suggestionInsertion || sugKeys.some((k) => leaf[k]?.type === 'insert') || (!isDel && leaf?.suggestion));
+
+  const runWithoutSuggestions = (fn: () => void) => {
+    const prev = editor.getOption?.({ key: 'suggestion' } as any, 'isSuggesting');
+    try {
+      editor.setOption?.({ key: 'suggestion' } as any, 'isSuggesting', false);
+      fn();
+    } finally {
+      try {
+        editor.setOption?.({ key: 'suggestion' } as any, 'isSuggesting', Boolean(prev));
+      } catch (_) {}
+    }
+  };
 
   const acceptOne = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -586,17 +887,14 @@ export function SuggestionLeaf(props: any) {
     if (readOnly) return;
     const path = editor.api.findPath(leaf);
     if (!path) return;
-    if (isDel) {
-      editor.tf.removeNodes({ at: path });
-    } else {
-      const unsetProps: Record<string, any> = {
-        suggestion: null,
-        suggestionInsertion: null,
-        suggestionDeletion: null,
-      };
-      if (sugKey) unsetProps[sugKey] = null;
-      editor.tf.unsetNodes(Object.keys(unsetProps), { at: path });
-    }
+    runWithoutSuggestions(() => {
+      if (isDel) {
+        editor.tf.removeNodes({ at: path });
+      } else {
+        const unsetKeys = ['suggestion', 'suggestionData', 'suggestionInsertion', 'suggestionDeletion', ...sugKeys];
+        editor.tf.unsetNodes(unsetKeys, { at: path });
+      }
+    });
   };
 
   const rejectOne = (e: React.MouseEvent) => {
@@ -605,23 +903,20 @@ export function SuggestionLeaf(props: any) {
     if (readOnly) return;
     const path = editor.api.findPath(leaf);
     if (!path) return;
-    if (isIns) {
-      editor.tf.removeNodes({ at: path });
-    } else {
-      const unsetProps: Record<string, any> = {
-        suggestion: null,
-        suggestionInsertion: null,
-        suggestionDeletion: null,
-      };
-      if (sugKey) unsetProps[sugKey] = null;
-      editor.tf.unsetNodes(Object.keys(unsetProps), { at: path });
-    }
+    runWithoutSuggestions(() => {
+      if (isIns) {
+        editor.tf.removeNodes({ at: path });
+      } else {
+        const unsetKeys = ['suggestion', 'suggestionData', 'suggestionInsertion', 'suggestionDeletion', ...sugKeys];
+        editor.tf.unsetNodes(unsetKeys, { at: path });
+      }
+    });
   };
 
   return (
     <PlateLeaf
       {...props}
-      className={`plate-sug-leaf ${isDel ? 'is-del' : 'is-ins'}`}
+      className={`plate-sug-leaf ${isDel ? 'is-del plate-sug-del' : 'is-ins plate-sug-ins'}`}
       title={isDel ? '修订建议（删除）— 悬停可接受/拒绝' : '修订建议（新增）— 悬停可接受/拒绝'}
     >
       {children}
@@ -666,10 +961,14 @@ export function CommentLeaf(props: any) {
 export function StyledLeaf(props: any) {
   const { leaf, children } = props;
   const st: React.CSSProperties = {};
-  if (leaf?.color) st.color = leaf.color;
-  if (leaf?.backgroundColor) st.backgroundColor = leaf.backgroundColor;
-  if (leaf?.fontSize) st.fontSize = leaf.fontSize;
-  if (leaf?.fontFamily) st.fontFamily = leaf.fontFamily;
+  const safeColor = sanitizeCssColor(leaf?.color);
+  const safeBg = sanitizeCssColor(leaf?.backgroundColor);
+  const safeFs = sanitizeCssFontSize(leaf?.fontSize);
+  const safeFf = sanitizeCssFontFamily(leaf?.fontFamily);
+  if (safeColor) st.color = safeColor;
+  if (safeBg) st.backgroundColor = safeBg;
+  if (safeFs) st.fontSize = safeFs;
+  if (safeFf) st.fontFamily = safeFf;
   const isFind = Boolean(leaf?.findReplace);
 
   let content = children;

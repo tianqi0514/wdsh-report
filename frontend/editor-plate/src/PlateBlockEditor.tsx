@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plate, PlateContent, usePlateEditor } from 'platejs/react';
 import { cleanDocx } from '@platejs/docx';
-import { Sparkles, Bold, Italic, Underline, MessageSquarePlus, Lock, Slash, Check, X } from 'lucide-react';
+import { Sparkles, Bold, Italic, Underline, MessageSquarePlus, Lock, Slash, Check, X, Link as LinkIcon } from 'lucide-react';
 import { buildFull34KitPlugins } from './plugins/editorKit';
-import { deserializeHtmlToPlate, NODE_TYPES, serializePlateToHtml } from './htmlCodec';
+import { deserializeHtmlToPlate, NODE_TYPES, sanitizeLinkUrl, serializePlateToHtml } from './htmlCodec';
+import { splitTableCellRobust } from './plugins/richElements';
 import { AIMenuOverlay, type PlateAiTool } from './components/AIMenuOverlay';
 import { BlockDiscussionsStrip } from './components/DiscussionPopover';
 import { usePlateWorkbench, type PlateBlockHandle } from './context';
@@ -67,34 +68,122 @@ function hasAnySuggestionMarks(nodes: any[]): boolean {
   return walk(nodes);
 }
 
+const VOID_BLOCK_TYPES = new Set<string>([
+  NODE_TYPES.equation,
+  NODE_TYPES.hr,
+  NODE_TYPES.img,
+  NODE_TYPES.toc,
+]);
+
+function replaceAllEditorNodesWithUndo(editor: any, newNodes: any[]): void {
+  const safeNodes =
+    Array.isArray(newNodes) && newNodes.length
+      ? newNodes
+      : [{ type: NODE_TYPES.p, children: [{ text: '' }] }];
+  try {
+    const tf = editor.tf as any;
+    const existingCount = Array.isArray(editor.children) ? editor.children.length : 0;
+    tf.withoutNormalizing(() => {
+      tf.insertNodes(safeNodes, { at: [existingCount] });
+      for (let i = existingCount - 1; i >= 0; i -= 1) {
+        tf.removeNodes({ at: [i] });
+      }
+    });
+    const startPt = editor.api?.start?.([0]);
+    if (startPt) tf.select(startPt);
+  } catch {
+    editor.tf.setValue(safeNodes);
+  }
+}
+
+function ensureEditableParagraphAfterVoid(editor: any): void {
+  const tf = editor.tf as any;
+  const kids = Array.isArray(editor.children) ? editor.children : [];
+  if (!kids.length) {
+    tf.insertNodes({ type: NODE_TYPES.p, id: `pn_${Date.now().toString(36)}`, children: [{ text: '' }] }, { at: [0] });
+    tf.select({ path: [0, 0], offset: 0 });
+    return;
+  }
+  if (!editor.selection) {
+    const lastIdx = kids.length - 1;
+    const lastNode = kids[lastIdx];
+    if (lastNode && VOID_BLOCK_TYPES.has(lastNode.type)) {
+      const nextIdx = lastIdx + 1;
+      tf.insertNodes({ type: NODE_TYPES.p, id: `pn_${Date.now().toString(36)}`, children: [{ text: '' }] }, { at: [nextIdx] });
+      tf.select({ path: [nextIdx, 0], offset: 0 });
+    } else {
+      const endPt = editor.api?.end?.([lastIdx]);
+      if (endPt) tf.select(endPt);
+    }
+    return;
+  }
+  const topIdx = editor.selection.anchor?.path?.[0];
+  if (typeof topIdx !== 'number' || !kids[topIdx]) return;
+  if (VOID_BLOCK_TYPES.has(kids[topIdx].type)) {
+    const nextIdx = topIdx + 1;
+    const nextNode = kids[nextIdx];
+    if (nextNode && !VOID_BLOCK_TYPES.has(nextNode.type) && ['p', 'h2', 'h3', 'h4', 'blockquote'].includes(nextNode.type)) {
+      const startPt = editor.api?.start?.([nextIdx]);
+      if (startPt) {
+        tf.select(startPt);
+        return;
+      }
+    }
+    tf.insertNodes({ type: NODE_TYPES.p, id: `pn_${Date.now().toString(36)}`, children: [{ text: '' }] }, { at: [nextIdx] });
+    tf.select({ path: [nextIdx, 0], offset: 0 });
+  }
+}
+
+function stripCommentMarkFromNodes(nodes: any[], discId: string): any[] {
+  const key = `comment_${discId}`;
+  return (nodes || []).map((n) => {
+    if (!n) return n;
+    if (typeof n.text === 'string') {
+      if (!n[key] && n.commentId !== discId) return n;
+      const next: any = { ...n };
+      delete next[key];
+      if (next.commentId === discId) delete next.commentId;
+      const hasOtherComment = Object.keys(next).some((k) => k.startsWith('comment_')) || Boolean(next.commentId);
+      if (!hasOtherComment) delete next.comment;
+      return next;
+    }
+    if (Array.isArray(n.children)) {
+      return { ...n, children: stripCommentMarkFromNodes(n.children, discId) };
+    }
+    return n;
+  });
+}
+
 function resolveAllSuggestionsInEditor(editor: any, accept: boolean): void {
   const walkAndTransform = (nodes: any[]): any[] => {
     const out: any[] = [];
     for (const n of nodes || []) {
       if (!n) continue;
       if (typeof n.text === 'string') {
-        const sugKey = Object.keys(n).find((k) => k.startsWith('suggestion_'));
-        const sugObj = sugKey ? n[sugKey] : null;
-        const isDel = Boolean(n.suggestionDeletion || sugObj?.type === 'remove');
-        const isIns = Boolean(n.suggestionInsertion || sugObj?.type === 'insert' || (!isDel && n.suggestion));
+        const sugKeys = Object.keys(n).filter((k) => k.startsWith('suggestion_'));
+        const isDel = Boolean(n.suggestionDeletion || sugKeys.some((k) => n[k]?.type === 'remove'));
+        const isIns = Boolean(n.suggestionInsertion || sugKeys.some((k) => n[k]?.type === 'insert') || (!isDel && n.suggestion));
         if (isDel || isIns) {
           const dropNode = (accept && isDel) || (!accept && isIns);
           if (dropNode) continue;
           const clean: any = { ...n };
           delete clean.suggestion;
+          delete clean.suggestionData;
           delete clean.suggestionInsertion;
           delete clean.suggestionDeletion;
-          if (sugKey) delete clean[sugKey];
+          for (const k of sugKeys) delete clean[k];
           out.push(clean);
         } else {
           out.push(n);
         }
       } else if (Array.isArray(n.children)) {
         const nextChildren = walkAndTransform(n.children);
-        out.push({
+        const cleanBlock: any = {
           ...n,
           children: nextChildren.length ? nextChildren : [{ text: '' }],
-        });
+        };
+        delete cleanBlock.suggestion;
+        out.push(cleanBlock);
       } else {
         out.push(n);
       }
@@ -103,7 +192,15 @@ function resolveAllSuggestionsInEditor(editor: any, accept: boolean): void {
   };
 
   const next = walkAndTransform(editor.children);
-  editor.tf.setValue(next.length ? next : [{ type: NODE_TYPES.p, children: [{ text: '' }] }]);
+  const prevSuggesting = Boolean(editor.getOption?.({ key: 'suggestion' } as any, 'isSuggesting'));
+  try {
+    editor.setOption?.({ key: 'suggestion' } as any, 'isSuggesting', false);
+    replaceAllEditorNodesWithUndo(editor, next.length ? next : [{ type: NODE_TYPES.p, children: [{ text: '' }] }]);
+  } finally {
+    try {
+      editor.setOption?.({ key: 'suggestion' } as any, 'isSuggesting', prevSuggesting);
+    } catch (_) {}
+  }
 }
 
 function replaceTextInNodes(
@@ -176,6 +273,13 @@ export function PlateBlockEditor({ block }: { block: BlockRecord }) {
   const commentSelectionRef = useRef<any>(null);
   const commentInputRef = useRef<HTMLInputElement>(null);
 
+  const [linkComposerOpen, setLinkComposerOpen] = useState(false);
+  const [linkUrlDraft, setLinkUrlDraft] = useState('https://');
+  const [linkTextDraft, setLinkTextDraft] = useState('');
+  const [linkErr, setLinkErr] = useState('');
+  const linkSelectionRef = useRef<any>(null);
+  const linkUrlInputRef = useRef<HTMLInputElement>(null);
+
   const plugins = useMemo(
     () =>
       buildFull34KitPlugins({
@@ -217,12 +321,12 @@ export function PlateBlockEditor({ block }: { block: BlockRecord }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [block.html_content]);
 
-  // Keep SuggestionPlugin option synced with global Track Changes toggle
+  // Sync official @platejs/suggestion isSuggesting with global Track Changes toggle
   useEffect(() => {
     try {
-      editor.setOption({ key: 'suggestion' } as any, 'isSuggesting', suggestionMode);
+      editor.setOption({ key: 'suggestion' } as any, 'isSuggesting', suggestionMode && !locked);
     } catch (_) {}
-  }, [editor, suggestionMode]);
+  }, [editor, suggestionMode, locked]);
 
   const flushSave = useCallback(async () => {
     if (!dirtyRef.current || locked) return;
@@ -288,11 +392,14 @@ export function PlateBlockEditor({ block }: { block: BlockRecord }) {
     const text = commentDraft.trim();
     if (!text) return;
     const discId = `disc_${Date.now()}`;
+    let marked = false;
     if (!locked && commentSelectionRef.current) {
       try {
         editor.tf.select(commentSelectionRef.current);
         editor.tf.addMark(`comment_${discId}`, true);
         editor.tf.addMark('comment', true);
+        editor.tf.addMark('commentId', discId);
+        marked = true;
       } catch (_) {}
     }
     addDiscussion({
@@ -309,11 +416,54 @@ export function PlateBlockEditor({ block }: { block: BlockRecord }) {
         },
       ],
     });
+    if (marked) {
+      dirtyRef.current = true;
+      markDirtyAndSync();
+      setTimeout(() => {
+        flushSave();
+      }, 30);
+    }
     setActiveDiscussionId(discId);
     setCommentDraft('');
     setCommentComposerOpen(false);
-    callbacks.onNotify?.('✓ 已添加行内批注');
-  }, [addDiscussion, block.id, block.title, callbacks, commentAnchor, commentDraft, editor, locked, setActiveDiscussionId]);
+    callbacks.onNotify?.('✓ 已添加行内批注并持久保存');
+  }, [addDiscussion, block.id, block.title, callbacks, commentAnchor, commentDraft, editor, flushSave, locked, markDirtyAndSync, setActiveDiscussionId]);
+
+  const submitInlineLink = useCallback(() => {
+    const safeUrl = sanitizeLinkUrl(linkUrlDraft);
+    if (!safeUrl) {
+      setLinkErr('仅允许 https://、http://、mailto:、tel: 或站内路径链接，已拦截不安全协议');
+      return;
+    }
+    try {
+      if (linkSelectionRef.current) {
+        try {
+          editor.tf.select(linkSelectionRef.current);
+        } catch (_) {}
+      }
+      ensureEditableParagraphAfterVoid(editor);
+      const labelText = linkTextDraft.trim() || safeUrl;
+      (editor.tf as any).insertNodes([
+        {
+          type: NODE_TYPES.a,
+          url: safeUrl,
+          children: [{ text: labelText }],
+        },
+        { text: ' ' },
+      ]);
+      setLinkComposerOpen(false);
+      setLinkErr('');
+      dirtyRef.current = true;
+      markDirtyAndSync();
+      setTimeout(() => {
+        flushSave();
+      }, 30);
+      callbacks.onNotify?.('✓ 已插入超链接');
+    } catch (err) {
+      console.warn('[PlateBlockEditor] insert link failed:', err);
+      setLinkErr('插入链接失败，请点击正文段落后重试');
+    }
+  }, [callbacks, editor, flushSave, linkTextDraft, linkUrlDraft, markDirtyAndSync]);
 
   const execCmd = useCallback(
     (cmd: string, payload?: any): boolean => {
@@ -380,6 +530,17 @@ export function PlateBlockEditor({ block }: { block: BlockRecord }) {
               children: [{ type: NODE_TYPES.li, children: [{ type: NODE_TYPES.lic, children: [{ text: '列表项' }] }] }],
             });
           }
+        } else if (cmd === 'todo') {
+          tf.insertNodes({
+            type: NODE_TYPES.todo_list,
+            children: [
+              {
+                type: NODE_TYPES.todo_item,
+                checked: false,
+                children: [{ text: '待核查事项' }],
+              },
+            ],
+          });
         } else if (cmd === 'table:insert') {
           if (tf.insert?.table) {
             tf.insert.table({ rowCount: 3, colCount: 3, header: true });
@@ -409,7 +570,11 @@ export function PlateBlockEditor({ block }: { block: BlockRecord }) {
         } else if (cmd === 'table:mergeCells') {
           tf.table?.merge?.();
         } else if (cmd === 'table:splitCell') {
-          tf.table?.unmerge?.();
+          const ok = splitTableCellRobust(editor);
+          if (!ok) {
+            callbacks.onNotify?.('当前表格暂无已合并的单元格可拆分');
+            return false;
+          }
         } else if (cmd === 'table:addRow') {
           tf.insert?.tableRow?.();
         } else if (cmd === 'table:delRow') {
@@ -428,7 +593,10 @@ export function PlateBlockEditor({ block }: { block: BlockRecord }) {
           tf.insertNodes({
             type: NODE_TYPES.toggle,
             open: true,
-            children: [{ text: '展开查看测算明细与补充说明' }],
+            children: [
+              { type: NODE_TYPES.toggle_summary, children: [{ text: '展开查看测算明细与补充说明' }] },
+              { type: NODE_TYPES.p, children: [{ text: '在此填写折叠区正文详情…' }] },
+            ],
           });
         } else if (cmd === 'insert:columns') {
           tf.insertNodes({
@@ -439,28 +607,71 @@ export function PlateBlockEditor({ block }: { block: BlockRecord }) {
             ],
           });
         } else if (cmd === 'insert:equation') {
-          tf.insertNodes({
-            type: NODE_TYPES.equation,
-            texExpression: 'FAR = \\frac{S_{\\text{地上}}}{A_{\\text{净用地}}} \\le 1.25',
-            children: [{ text: '' }],
-          });
+          tf.insertNodes([
+            {
+              type: NODE_TYPES.equation,
+              texExpression: 'FAR = \\frac{S_{\\text{地上}}}{A_{\\text{净用地}}} \\le 1.25',
+              children: [{ text: '' }],
+            },
+            {
+              type: NODE_TYPES.p,
+              id: `pn_eq_${Date.now().toString(36)}`,
+              children: [{ text: '' }],
+            },
+          ]);
         } else if (cmd === 'insert:link') {
-          const url = window.prompt('请输入外部参考链接 URL（https://...）：', 'https://');
-          if (!url || !url.trim()) return false;
-          tf.insertNodes({
-            type: NODE_TYPES.a,
-            url: url.trim(),
-            children: [{ text: url.trim() }],
-          });
+          if (payload && typeof payload.url === 'string') {
+            const safeUrl = sanitizeLinkUrl(payload.url);
+            if (!safeUrl) {
+              callbacks.onNotify?.('⚠ 已拦截不安全的链接协议（仅支持 https:// 等安全协议）');
+              return false;
+            }
+            ensureEditableParagraphAfterVoid(editor);
+            tf.insertNodes([
+              {
+                type: NODE_TYPES.a,
+                url: safeUrl,
+                children: [{ text: String(payload.text || '').trim() || safeUrl }],
+              },
+              { text: ' ' },
+            ]);
+          } else {
+            let selTxt = '';
+            try {
+              if (editor.selection) {
+                linkSelectionRef.current = editor.selection;
+                selTxt = (editor.api.string(editor.selection) || '').trim();
+              } else {
+                linkSelectionRef.current = null;
+              }
+            } catch (_) {
+              linkSelectionRef.current = null;
+            }
+            setLinkUrlDraft('https://');
+            setLinkTextDraft(selTxt);
+            setLinkErr('');
+            setFloatRect(null);
+            setLinkComposerOpen(true);
+            setTimeout(() => linkUrlInputRef.current?.focus(), 25);
+            return true;
+          }
         } else if (cmd === 'insert:date') {
-          tf.insertNodes({
-            type: NODE_TYPES.date,
-            date: new Date().toISOString().slice(0, 10),
-            children: [{ text: '' }],
-          });
+          ensureEditableParagraphAfterVoid(editor);
+          tf.insertNodes([
+            {
+              type: NODE_TYPES.date,
+              date: new Date().toISOString().slice(0, 10),
+              children: [{ text: '' }],
+            },
+            { text: ' ' },
+          ]);
         } else if (cmd === 'insert:hr') {
-          tf.insertNodes({ type: NODE_TYPES.hr, children: [{ text: '' }] });
+          tf.insertNodes([
+            { type: NODE_TYPES.hr, children: [{ text: '' }] },
+            { type: NODE_TYPES.p, id: `pn_hr_${Date.now().toString(36)}`, children: [{ text: '' }] },
+          ]);
         } else if (cmd === 'insertSlotChip' && payload?.slotKey) {
+          ensureEditableParagraphAfterVoid(editor);
           tf.insertNodes([
             {
               type: NODE_TYPES.slot_chip,
@@ -471,6 +682,7 @@ export function PlateBlockEditor({ block }: { block: BlockRecord }) {
             { text: ' ' },
           ]);
         } else if (cmd === 'insertCitePill' && (payload?.refId || payload?.refCode || payload?.label)) {
+          ensureEditableParagraphAfterVoid(editor);
           tf.insertNodes([
             {
               type: NODE_TYPES.cite_pill,
@@ -482,6 +694,9 @@ export function PlateBlockEditor({ block }: { block: BlockRecord }) {
             },
             { text: ' ' },
           ]);
+        } else if (cmd === 'comment:stripMark' && payload?.discId) {
+          const next = stripCommentMarkFromNodes(editor.children, String(payload.discId));
+          replaceAllEditorNodesWithUndo(editor, next);
         } else if (cmd === 'find:replaceOne' || cmd === 'find:replaceAll') {
           const { nodes, count } = replaceTextInNodes(
             editor.children,
@@ -490,7 +705,7 @@ export function PlateBlockEditor({ block }: { block: BlockRecord }) {
             cmd === 'find:replaceAll'
           );
           if (count === 0) return false;
-          tf.setValue(nodes);
+          replaceAllEditorNodesWithUndo(editor, nodes);
         } else {
           return false;
         }
@@ -500,6 +715,8 @@ export function PlateBlockEditor({ block }: { block: BlockRecord }) {
         if (
           cmd === 'insertSlotChip' ||
           cmd === 'insertCitePill' ||
+          cmd === 'todo' ||
+          cmd === 'comment:stripMark' ||
           cmd.startsWith('table:') ||
           cmd.startsWith('insert:') ||
           cmd.startsWith('find:') ||
@@ -537,7 +754,7 @@ export function PlateBlockEditor({ block }: { block: BlockRecord }) {
       toggleSuggestionMode: () => {
         const next = !suggestionModeRef.current;
         try {
-          editor.setOption({ key: 'suggestion' } as any, 'isSuggesting', next);
+          editor.setOption({ key: 'suggestion' } as any, 'isSuggesting', next && !locked);
         } catch (_) {}
         return next;
       },
@@ -618,26 +835,8 @@ export function PlateBlockEditor({ block }: { block: BlockRecord }) {
       callbacks.onSlashTrigger?.(block.id, rect);
       return;
     }
-    // Track Changes mode: intercept typing/backspace to emit green/red suggestion marks cleanly
-    if (suggestionModeRef.current && !locked && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      if (e.key === 'Backspace' && editor.selection) {
-        try {
-          const selTxt = editor.api.string(editor.selection);
-          if (selTxt && selTxt.length > 0) {
-            e.preventDefault();
-            editor.tf.addMark('suggestion', true);
-            editor.tf.addMark('suggestionDeletion', true);
-            markDirtyAndSync();
-            return;
-          }
-        } catch (_) {}
-      } else if (e.key.length === 1) {
-        try {
-          editor.tf.addMark('suggestion', true);
-          editor.tf.addMark('suggestionInsertion', true);
-        } catch (_) {}
-      }
-    }
+    // Official @platejs/suggestion handles collapsed/expanded Backspace, Delete, and insertText
+    // natively when isSuggesting=true (no manual mark collision!).
   };
 
   // Word (.docx) clean paste handler powered by @platejs/docx cleanDocx!
@@ -724,7 +923,9 @@ export function PlateBlockEditor({ block }: { block: BlockRecord }) {
           onBlur={() => {
             setTimeout(() => {
               setFloatRect(null);
-              flushSave();
+              if (!hasAnySuggestionMarks(editor.children)) {
+                flushSave();
+              }
             }, 120);
           }}
           onMouseUp={() => {
@@ -818,7 +1019,7 @@ export function PlateBlockEditor({ block }: { block: BlockRecord }) {
         onCommitEdit={(newNodes) => {
           if (locked) return;
           try {
-            editor.tf.setValue(newNodes);
+            replaceAllEditorNodesWithUndo(editor, newNodes);
             dirtyRef.current = true;
             markDirtyAndSync();
             flushSave();
@@ -879,6 +1080,73 @@ export function PlateBlockEditor({ block }: { block: BlockRecord }) {
               取消
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Inline Link Composer (replaces window.prompt for iframe-safe & XSS-validated UX!) */}
+      {linkComposerOpen && (
+        <div
+          className="plate-link-composer"
+          contentEditable={false}
+          data-editor-chrome="1"
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <div className="plate-link-composer-head">
+            <span><LinkIcon size={12} /> 插入超链接（仅允许安全协议）</span>
+            <button
+              type="button"
+              className="plate-ai-close"
+              onClick={() => setLinkComposerOpen(false)}
+              title="取消 (Esc)"
+            >
+              <X size={13} />
+            </button>
+          </div>
+          <div className="plate-link-composer-row">
+            <input
+              ref={linkUrlInputRef}
+              type="url"
+              className="plate-link-composer-input"
+              value={linkUrlDraft}
+              onChange={(e) => {
+                setLinkUrlDraft(e.target.value);
+                if (linkErr) setLinkErr('');
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  submitInlineLink();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setLinkComposerOpen(false);
+                }
+              }}
+              placeholder="输入链接地址（https://...）"
+            />
+            <input
+              type="text"
+              className="plate-link-composer-input plate-link-composer-text"
+              value={linkTextDraft}
+              onChange={(e) => setLinkTextDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  submitInlineLink();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setLinkComposerOpen(false);
+                }
+              }}
+              placeholder="显示文字（可选）"
+            />
+            <button type="button" className="ptb-btn ptb-accent" onClick={submitInlineLink}>
+              插入链接
+            </button>
+            <button type="button" className="ptb-btn" onClick={() => setLinkComposerOpen(false)}>
+              取消
+            </button>
+          </div>
+          {linkErr && <div className="plate-link-composer-err">⚠ {linkErr}</div>}
         </div>
       )}
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import email.parser
 import email.policy
+import html as html_lib
 import json
 import math
 import mimetypes
@@ -13,6 +14,7 @@ import signal
 import sys
 import time
 import urllib.parse
+from html.parser import HTMLParser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -278,6 +280,332 @@ def _classify_folder_cat(filename: str) -> str:
 def _build_content_disposition(filename: str, fallback_ascii: str) -> str:
     quoted = urllib.parse.quote(filename, safe="")
     return f'attachment; filename="{fallback_ascii}"; filename*=UTF-8\'\'{quoted}'
+
+
+# ==================== SERVER-SIDE BLOCK HTML SANITIZER (v0.9.0 P0 XSS HARDENING) ====================
+
+_SANITIZE_DROP_CONTENT_TAGS = {
+    "script",
+    "style",
+    "iframe",
+    "object",
+    "embed",
+    "applet",
+    "svg",
+    "math",
+    "form",
+    "textarea",
+    "button",
+    "select",
+    "option",
+    "meta",
+    "link",
+    "base",
+}
+
+_SANITIZE_ALLOWED_TAGS = {
+    "p",
+    "div",
+    "section",
+    "article",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "blockquote",
+    "pre",
+    "ul",
+    "ol",
+    "li",
+    "details",
+    "summary",
+    "hr",
+    "br",
+    "table",
+    "thead",
+    "tbody",
+    "tfoot",
+    "tr",
+    "th",
+    "td",
+    "caption",
+    "colgroup",
+    "col",
+    "span",
+    "strong",
+    "b",
+    "em",
+    "i",
+    "u",
+    "s",
+    "del",
+    "ins",
+    "strike",
+    "sup",
+    "sub",
+    "code",
+    "mark",
+    "font",
+    "a",
+    "img",
+    "input",
+}
+
+_SANITIZE_VOID_TAGS = {"br", "hr", "img", "input", "col"}
+
+_SANITIZE_SAFE_ATTRS = {
+    "class",
+    "id",
+    "title",
+    "colspan",
+    "rowspan",
+    "scope",
+    "align",
+    "valign",
+    "open",
+    "start",
+    "target",
+    "rel",
+    "alt",
+    "width",
+    "height",
+    "dir",
+    "lang",
+}
+
+_SANITIZE_SAFE_STYLE_PROPS = {
+    "color",
+    "background-color",
+    "background",
+    "font-family",
+    "font-size",
+    "font-weight",
+    "font-style",
+    "text-align",
+    "text-decoration",
+    "line-height",
+    "margin-left",
+    "padding-left",
+    "text-indent",
+    "width",
+    "min-width",
+    "max-width",
+    "vertical-align",
+}
+
+_SAFE_HREF_RE = re.compile(r"^(?:https?://|mailto:|tel:|#|/)", re.IGNORECASE)
+_SAFE_IMG_SRC_RE = re.compile(
+    r"^(?:https?://|/|data:image/(?:png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=\s]+$)",
+    re.IGNORECASE,
+)
+_SAFE_CSS_COLOR_RE = re.compile(
+    r"^(?:#[0-9a-fA-F]{3,8}|rgba?\(\s*[\d.,%\s/]+\)|hsla?\(\s*[\d.,%\s/a-zA-Z]+\)|transparent|inherit|currentColor|[a-zA-Z]{3,24})$"
+)
+_DANGEROUS_CSS_RE = re.compile(
+    r"(?:url\s*\(|expression\s*\(|javascript\s*:|vbscript\s*:|@import|-moz-binding|behavior\s*:|[<>\\])",
+    re.IGNORECASE,
+)
+_UNCLOSED_DANGEROUS_TAG_RE = re.compile(
+    r"<(?:script|style|iframe|object|embed|svg|img)\b[^>]*?(?:\bon[a-z]+\s*=[^>]*$|$)",
+    re.IGNORECASE,
+)
+_DATA_ATTR_NAME_RE = re.compile(r"^data-[a-z0-9_-]+$")
+
+
+def _sanitize_url(url: str, *, for_image: bool = False) -> Optional[str]:
+    if not url:
+        return None
+    cleaned = re.sub(r"[\x00-\x20\x7f]+", "", url).strip()
+    if not cleaned:
+        return None
+    rx = _SAFE_IMG_SRC_RE if for_image else _SAFE_HREF_RE
+    if rx.match(cleaned):
+        return url.strip()
+    return None
+
+
+def _sanitize_inline_style(style_val: str) -> str:
+    if not style_val:
+        return ""
+    safe_parts: List[str] = []
+    for decl in style_val.split(";"):
+        if ":" not in decl:
+            continue
+        prop, val = decl.split(":", 1)
+        p = prop.strip().lower()
+        v = val.strip()
+        if not p or not v or p not in _SANITIZE_SAFE_STYLE_PROPS:
+            continue
+        if _DANGEROUS_CSS_RE.search(v):
+            continue
+        if p in {"color", "background-color", "background"}:
+            if not _SAFE_CSS_COLOR_RE.match(v):
+                continue
+        safe_parts.append(f"{p}:{v}")
+    return "; ".join(safe_parts)
+
+
+class _BlockHTMLSanitizer(HTMLParser):
+    """Allowlist HTML sanitizer stripping all XSS vectors while preserving Plate + 可研 domain HTML losslessly."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=False)
+        self._out: List[str] = []
+        self._drop_stack: List[str] = []
+
+    def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
+        t = tag.lower()
+        if self._drop_stack:
+            if t not in _SANITIZE_VOID_TAGS:
+                self._drop_stack.append(t)
+            return
+        if t in _SANITIZE_DROP_CONTENT_TAGS:
+            if t not in _SANITIZE_VOID_TAGS:
+                self._drop_stack.append(t)
+            return
+        if t not in _SANITIZE_ALLOWED_TAGS:
+            return
+
+        attr_map = {k.lower(): v for k, v in attrs if k}
+        # Restrict <input> strictly to checklist checkboxes
+        if t == "input":
+            if str(attr_map.get("type") or "").strip().lower() != "checkbox":
+                return
+            clean_attrs: List[Tuple[str, Optional[str]]] = [("type", "checkbox")]
+            if "checked" in attr_map and str(attr_map.get("checked") or "").lower() != "false":
+                clean_attrs.append(("checked", "checked"))
+            if "disabled" in attr_map:
+                clean_attrs.append(("disabled", "disabled"))
+            if attr_map.get("class"):
+                clean_attrs.append(("class", str(attr_map["class"])))
+            for k, v in attrs:
+                kl = (k or "").lower()
+                if _DATA_ATTR_NAME_RE.match(kl):
+                    clean_attrs.append((kl, "" if v is None else str(v)))
+            self._emit_open(t, clean_attrs, void=True)
+            return
+
+        clean_attrs = []
+        has_valid_img_src = False
+        has_blank_target = False
+        has_rel = False
+
+        for raw_k, raw_v in attrs:
+            if not raw_k:
+                continue
+            k = raw_k.lower()
+            if k.startswith("on") or k in {"srcdoc", "formaction", "xlink:href", "xmlns"}:
+                continue
+            v = "" if raw_v is None else str(raw_v)
+
+            if k == "href":
+                if t == "a":
+                    safe_u = _sanitize_url(v, for_image=False)
+                    if safe_u:
+                        clean_attrs.append(("href", safe_u))
+                continue
+            if k == "src":
+                if t == "img":
+                    safe_u = _sanitize_url(v, for_image=True)
+                    if safe_u:
+                        clean_attrs.append(("src", safe_u))
+                        has_valid_img_src = True
+                continue
+            if k == "style":
+                safe_s = _sanitize_inline_style(v)
+                if safe_s:
+                    clean_attrs.append(("style", safe_s))
+                continue
+            if k == "target":
+                tv = v.strip().lower()
+                if tv in {"_blank", "_self"}:
+                    clean_attrs.append(("target", tv))
+                    if tv == "_blank":
+                        has_blank_target = True
+                continue
+            if k == "rel":
+                has_rel = True
+                clean_attrs.append(("rel", v))
+                continue
+            if k in {"colspan", "rowspan"}:
+                m_num = re.match(r"^\s*(\d{1,2})\s*$", v)
+                if m_num:
+                    clean_attrs.append((k, m_num.group(1)))
+                continue
+            if k in _SANITIZE_SAFE_ATTRS or _DATA_ATTR_NAME_RE.match(k):
+                clean_attrs.append((k, v))
+
+        if t == "img" and not has_valid_img_src:
+            return
+        if t == "a" and has_blank_target and not has_rel:
+            clean_attrs.append(("rel", "noopener noreferrer"))
+
+        self._emit_open(t, clean_attrs, void=(t in _SANITIZE_VOID_TAGS))
+
+    def _emit_open(self, tag: str, clean_attrs: List[Tuple[str, Optional[str]]], *, void: bool) -> None:
+        if clean_attrs:
+            parts = []
+            for k, v in clean_attrs:
+                if v is None:
+                    parts.append(k)
+                else:
+                    parts.append(f'{k}="{html_lib.escape(v, quote=True)}"')
+            attr_s = " " + " ".join(parts)
+        else:
+            attr_s = ""
+        self._out.append(f"<{tag}{attr_s}>")
+
+    def handle_startendtag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
+        self.handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if self._drop_stack:
+            if t == self._drop_stack[-1]:
+                self._drop_stack.pop()
+            elif t in self._drop_stack:
+                while self._drop_stack and self._drop_stack[-1] != t:
+                    self._drop_stack.pop()
+                if self._drop_stack:
+                    self._drop_stack.pop()
+            return
+        if t in _SANITIZE_ALLOWED_TAGS and t not in _SANITIZE_VOID_TAGS:
+            self._out.append(f"</{t}>")
+
+    def handle_data(self, data: str) -> None:
+        if self._drop_stack or not data:
+            return
+        self._out.append(html_lib.escape(data, quote=False))
+
+    def handle_entityref(self, name: str) -> None:
+        if self._drop_stack:
+            return
+        self._out.append(f"&{name};")
+
+    def handle_charref(self, name: str) -> None:
+        if self._drop_stack:
+            return
+        self._out.append(f"&#{name};")
+
+    def get_html(self) -> str:
+        return "".join(self._out)
+
+
+def sanitize_block_html(raw_html: Any) -> str:
+    """Sanitize block HTML on server writes against all XSS vectors while preserving Plate + domain tags."""
+    if raw_html is None:
+        return ""
+    s = str(raw_html)
+    if not s:
+        return ""
+    # Strip dangling unclosed dangerous tags at EOF (e.g. `<img src=x onerror="...`)
+    s = _UNCLOSED_DANGEROUS_TAG_RE.sub("", s)
+    parser = _BlockHTMLSanitizer()
+    parser.feed(s)
+    parser.close()
+    return parser.get_html()
 
 
 class _FallbackAIEngine:
@@ -964,9 +1292,11 @@ class WorkbenchApp:
                 return {}
             try:
                 parsed = json.loads(body.decode("utf-8"))
-                return parsed if isinstance(parsed, dict) else {}
             except Exception as exc:
                 raise APIError(f"无效的 JSON 请求体: {exc}", status=400, code="INVALID_JSON")
+            if not isinstance(parsed, dict):
+                raise APIError("JSON 请求体必须是对象", status=400, code="INVALID_JSON")
+            return parsed
 
         def _ok(data: Any, status: int = 200) -> Tuple[int, str, bytes, Dict[str, str]]:
             return (
@@ -1670,8 +2000,31 @@ class WorkbenchApp:
                     "stage": data.get("stage") or "ready",
                     "owner": data.get("owner") or "human",
                     "locked": data.get("locked", False),
-                    "html_content": data.get("html_content") or "",
-                    "raw_summary_html": data.get("raw_summary_html") or "",
+                    "html_content": sanitize_block_html(data.get("html_content") or ""),
+                    "raw_summary_html": sanitize_block_html(data.get("raw_summary_html") or ""),
+                    "slot_keys": data.get("slot_keys") or [],
+                    "ref_ids": data.get("ref_ids") or [],
+                    "blank_meta": data.get("blank_meta"),
+                },
+            )
+            return _ok({"block": blk, "vitals": calc_mod.compute_vitals(self.db, pid)}, status=201)
+
+        if sub == "/blocks" and method == "POST":
+            self._require_project(pid)
+            data = _json_body()
+            cid = str(data.get("chapter_id") or "ch01").strip() or "ch01"
+            blk = self.db.upsert_block(
+                pid,
+                {
+                    "id": data.get("id") or make_id(f"blk_{cid}"),
+                    "chapter_id": cid,
+                    "seq": data.get("seq"),
+                    "title": data.get("title") or "新增正文段",
+                    "stage": data.get("stage") or "ready",
+                    "owner": data.get("owner") or "human",
+                    "locked": data.get("locked", False),
+                    "html_content": sanitize_block_html(data.get("html_content") or ""),
+                    "raw_summary_html": sanitize_block_html(data.get("raw_summary_html") or ""),
                     "slot_keys": data.get("slot_keys") or [],
                     "ref_ids": data.get("ref_ids") or [],
                     "blank_meta": data.get("blank_meta"),
@@ -1727,7 +2080,10 @@ class WorkbenchApp:
                 "suggestion",
             ):
                 if k in data:
-                    upd[k] = data[k]
+                    if k in {"html_content", "raw_summary_html"}:
+                        upd[k] = sanitize_block_html(data[k])
+                    else:
+                        upd[k] = data[k]
             # Per design spec: human editing html_content auto-sets owner='human' & locked=1 unless explicitly specified
             if "html_content" in data:
                 if "owner" not in data or not data.get("owner"):
@@ -1918,6 +2274,36 @@ class WorkbenchApp:
             else:
                 blk = self.db.dismiss_block_suggestion(pid, bid)
             return _ok({"block": blk, "vitals": calc_mod.compute_vitals(self.db, pid)})
+
+        # ---- v0.9.0 PLATE INLINE DISCUSSIONS (COMMENTS PERSISTENCE) ----
+        if sub == "/discussions" and method == "GET":
+            self._require_project(pid)
+            cid_filter = (query.get("chapter_id", [""])[0] or "").strip() or None
+            return _ok({"discussions": self.db.list_discussions(pid, chapter_id=cid_filter)})
+
+        if sub == "/discussions" and method == "POST":
+            self._require_project(pid)
+            data = _json_body()
+            disc = self.db.create_discussion(pid, data)
+            return _ok({"discussion": disc}, status=201)
+
+        m_disc = re.match(r"^/discussions/([^/]+)$", sub)
+        if m_disc and method in {"PATCH", "PUT"}:
+            self._require_project(pid)
+            did = urllib.parse.unquote(m_disc.group(1))
+            data = _json_body()
+            upd_disc = self.db.update_discussion(pid, did, data)
+            if not upd_disc:
+                raise APIError(f"批注讨论线程不存在: {did}", status=404, code="DISCUSSION_NOT_FOUND")
+            return _ok({"discussion": upd_disc})
+
+        if m_disc and method == "DELETE":
+            self._require_project(pid)
+            did = urllib.parse.unquote(m_disc.group(1))
+            ok_del = self.db.delete_discussion(pid, did)
+            if not ok_del:
+                raise APIError(f"批注讨论线程不存在: {did}", status=404, code="DISCUSSION_NOT_FOUND")
+            return _ok({"deleted": True, "id": did})
 
         # ---- THREE-SOURCE REFERENCES & CLAUSE GRAPH ----
         if sub == "/refs/import-jsonl-pack" and method == "POST":
@@ -3045,6 +3431,34 @@ class WorkbenchRequestHandler(BaseHTTPRequestHandler):
             raise APIError(f"无效的 JSON 请求体: {exc}", status=400, code="INVALID_JSON")
         if not isinstance(data, dict):
             raise APIError("JSON 请求体必须是对象", status=400, code="INVALID_JSON")
+
+        # Validate non-empty prompt/messages BEFORE opening SSE stream
+        prompt_text = str(data.get("prompt") or "").strip()
+        if not prompt_text and isinstance(data.get("messages"), list):
+            for msg in reversed(data["messages"]):
+                if not isinstance(msg, dict):
+                    continue
+                if isinstance(msg.get("parts"), list):
+                    p_txt = "".join(
+                        str(pt.get("text") or "")
+                        for pt in msg["parts"]
+                        if isinstance(pt, dict) and pt.get("type") == "text"
+                    ).strip()
+                    if p_txt:
+                        prompt_text = p_txt
+                        break
+                c_txt = str(msg.get("content") or "").strip()
+                if c_txt:
+                    prompt_text = c_txt
+                    break
+        if not prompt_text:
+            raise APIError("Plate AI 指令内容不能为空", status=400, code="EMPTY_PROMPT")
+
+        # Validate blockId exists in project when provided
+        ctx_in = data.get("ctx") if isinstance(data.get("ctx"), dict) else {}
+        req_bid = str(ctx_in.get("blockId") or ctx_in.get("block_id") or data.get("blockId") or data.get("block_id") or "").strip()
+        if req_bid and not app.db.get_block(pid, req_bid):
+            raise APIError(f"正文块不存在: {req_bid}", status=404, code="BLOCK_NOT_FOUND")
 
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")

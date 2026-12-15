@@ -44,6 +44,7 @@ export function SlotChipElement(props: any) {
   const { slotMap, changedSlotKeys, callbacks } = usePlateWorkbench();
   const clickTimerRef = useRef<number | null>(null);
   const slotKey = String(element.slotKey || '');
+  const slotLocked = Boolean(element.slotLocked);
   const slot = slotMap[slotKey];
   const isUpdated = changedSlotKeys.has(slotKey);
   const { text, isMissing, tooltip } = formatSlotLiveValue(slot, String(element.fallbackText || ''), slotKey);
@@ -64,6 +65,7 @@ export function SlotChipElement(props: any) {
         ...props.attributes,
         contentEditable: false,
         'data-slot-key': slotKey,
+        'data-locked': slotLocked ? 'true' : undefined,
       }}
       className={cls}
       title={tooltip}
@@ -176,6 +178,30 @@ export function BlankInlineElement(props: any) {
   );
 }
 
+export function BlankBlockElement(props: any) {
+  const { element, children } = props;
+  const blankType = String(element.blankType || '');
+  const slotKey = String(element.slotKey || '');
+
+  return (
+    <PlateElement
+      {...props}
+      as="div"
+      attributes={{
+        ...props.attributes,
+        'data-blank-type': blankType || undefined,
+        'data-slot-key': slotKey || undefined,
+      }}
+      className="blank-block plate-blank-block"
+    >
+      <div className="plate-blank-block-tag" contentEditable={false} data-editor-chrome="1">
+        🟠 缺料留白区{slotKey ? ` · ${slotKey}` : ''}{blankType ? ` (${blankType})` : ''}
+      </div>
+      <div className="plate-blank-block-body">{children}</div>
+    </PlateElement>
+  );
+}
+
 export const SlotChipPlugin = createPlatePlugin({
   key: NODE_TYPES.slot_chip,
   node: {
@@ -206,4 +232,12 @@ export const BlankInlinePlugin = createPlatePlugin({
   },
 });
 
-export const DomainPlugins = [SlotChipPlugin, CitationPillPlugin, BlankInlinePlugin];
+export const BlankBlockPlugin = createPlatePlugin({
+  key: NODE_TYPES.blank_block,
+  node: {
+    isElement: true,
+    component: BlankBlockElement,
+  },
+});
+
+export const DomainPlugins = [SlotChipPlugin, CitationPillPlugin, BlankInlinePlugin, BlankBlockPlugin];

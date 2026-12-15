@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { MessageSquare, CheckCircle2, Send, Sparkles } from 'lucide-react';
+import { MessageSquare, CheckCircle2, Send, Sparkles, Trash2 } from 'lucide-react';
 import { usePlateWorkbench } from '../context';
 
 export function BlockDiscussionsStrip({ blockId }: { blockId: string }) {
@@ -7,6 +7,7 @@ export function BlockDiscussionsStrip({ blockId }: { blockId: string }) {
     discussions,
     replyDiscussion,
     resolveDiscussion,
+    deleteDiscussion,
     activeDiscussionId,
     setActiveDiscussionId,
   } = usePlateWorkbench();
@@ -30,17 +31,30 @@ export function BlockDiscussionsStrip({ blockId }: { blockId: string }) {
               <span className="plate-disc-anchor">
                 <MessageSquare size={11} /> 行内批注{d.anchorText ? ` · 「${d.anchorText.slice(0, 32)}」` : ''}
               </span>
-              <button
-                type="button"
-                className="ptb-btn"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  resolveDiscussion(d.id);
-                }}
-                title="标记该批注已解决"
-              >
-                <CheckCircle2 size={11} /> 解决
-              </button>
+              <div className="plate-disc-actions">
+                <button
+                  type="button"
+                  className="ptb-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    resolveDiscussion(d.id);
+                  }}
+                  title="标记该批注已解决"
+                >
+                  <CheckCircle2 size={11} /> 解决
+                </button>
+                <button
+                  type="button"
+                  className="ptb-btn ptb-danger"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    deleteDiscussion(d.id);
+                  }}
+                  title="永久删除该批注"
+                >
+                  <Trash2 size={11} /> 删除
+                </button>
+              </div>
             </div>
             <div className="plate-disc-msgs">
               {d.comments.map((cm) => (

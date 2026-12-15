@@ -884,6 +884,21 @@ class WorkbenchDB:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS block_discussions (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL DEFAULT '',
+                    chapter_id TEXT NOT NULL DEFAULT '',
+                    block_id TEXT NOT NULL DEFAULT '',
+                    anchor_text TEXT NOT NULL DEFAULT '',
+                    resolved INTEGER NOT NULL DEFAULT 0,
+                    comments_json TEXT NOT NULL DEFAULT '[]',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
             if cols and fcols:
                 _BLOCK_SCHEMA_MIGRATED.add(db_key)
         except sqlite3.OperationalError:
@@ -1182,6 +1197,18 @@ class WorkbenchDB:
                     suggestion_id TEXT NOT NULL DEFAULT '',
                     ai_fallback_reason TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS block_discussions (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL DEFAULT '',
+                    chapter_id TEXT NOT NULL DEFAULT '',
+                    block_id TEXT NOT NULL DEFAULT '',
+                    anchor_text TEXT NOT NULL DEFAULT '',
+                    resolved INTEGER NOT NULL DEFAULT 0,
+                    comments_json TEXT NOT NULL DEFAULT '[]',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
                 );
                 """
             )
@@ -4007,3 +4034,172 @@ class WorkbenchDB:
                         (status, block_id),
                     )
                 return int(cur.rowcount)
+
+    # ==================== v0.9.0 PLATE INLINE DISCUSSIONS (COMMENTS) ====================
+
+    @staticmethod
+    def _row_to_discussion(row: sqlite3.Row, project_id: str) -> Dict[str, Any]:
+        d = dict(row)
+        raw_cmts = _from_json(d.pop("comments_json", "[]"), [])
+        d["project_id"] = d.get("project_id") or project_id
+        d["resolved"] = bool(d.get("resolved"))
+        d["comments"] = raw_cmts if isinstance(raw_cmts, list) else []
+        return d
+
+    @staticmethod
+    def _normalize_discussion_comment(item: Any) -> Optional[Dict[str, Any]]:
+        now = utc_now()
+        if isinstance(item, str):
+            txt = item.strip()
+            if not txt:
+                return None
+            return {
+                "id": make_id("cmt"),
+                "author": "专家审校",
+                "text": txt,
+                "content": txt,
+                "created_at": now,
+                "createdAt": now,
+            }
+        if isinstance(item, dict):
+            txt = str(item.get("text") if item.get("text") is not None else (item.get("content") or "")).strip()
+            if not txt:
+                return None
+            ts = str(item.get("created_at") or item.get("createdAt") or now)
+            author = str(item.get("author") or item.get("userName") or "专家审校").strip() or "专家审校"
+            cid = str(item.get("id") or make_id("cmt")).strip() or make_id("cmt")
+            return {
+                **item,
+                "id": cid,
+                "author": author,
+                "text": txt,
+                "content": txt,
+                "created_at": ts,
+                "createdAt": ts,
+            }
+        return None
+
+    def list_discussions(self, project_id: str, chapter_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        with self._connect(self.project_db_path(project_id)) as conn:
+            if chapter_id:
+                rows = conn.execute(
+                    "SELECT * FROM block_discussions WHERE chapter_id = ? ORDER BY created_at ASC, rowid ASC",
+                    (str(chapter_id),),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM block_discussions ORDER BY created_at ASC, rowid ASC"
+                ).fetchall()
+        return [self._row_to_discussion(r, project_id) for r in rows]
+
+    def get_discussion(self, project_id: str, discussion_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect(self.project_db_path(project_id)) as conn:
+            row = conn.execute(
+                "SELECT * FROM block_discussions WHERE id = ?",
+                (str(discussion_id),),
+            ).fetchone()
+        return self._row_to_discussion(row, project_id) if row else None
+
+    def create_discussion(self, project_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
+        did = str(data.get("id") or make_id("disc")).strip() or make_id("disc")
+        now = utc_now()
+        chapter_id = str(data.get("chapter_id") or data.get("chapterId") or "").strip()
+        block_id = str(data.get("block_id") or data.get("blockId") or "").strip()
+        anchor_text = str(data.get("anchor_text") or data.get("anchorText") or "")[:600]
+        resolved = bool(data.get("resolved", False))
+        raw_comments = data.get("comments") if isinstance(data.get("comments"), list) else []
+        norm_comments = [c for c in (self._normalize_discussion_comment(x) for x in raw_comments) if c is not None]
+
+        db_path = self.project_db_path(project_id)
+        with self._get_lock(db_path):
+            with self._connect(db_path) as conn:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO block_discussions (
+                        id, project_id, chapter_id, block_id, anchor_text,
+                        resolved, comments_json, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        did,
+                        project_id,
+                        chapter_id,
+                        block_id,
+                        anchor_text,
+                        1 if resolved else 0,
+                        _to_json(norm_comments),
+                        now,
+                        now,
+                    ),
+                )
+        self.touch_project(project_id)
+        self.log_decision(
+            project_id,
+            "create_discussion",
+            "discussion",
+            did,
+            {"chapter_id": chapter_id, "block_id": block_id, "comments_count": len(norm_comments)},
+            actor="human",
+        )
+        return self.get_discussion(project_id, did) or {
+            "id": did,
+            "project_id": project_id,
+            "chapter_id": chapter_id,
+            "block_id": block_id,
+            "anchor_text": anchor_text,
+            "resolved": resolved,
+            "comments": norm_comments,
+            "created_at": now,
+            "updated_at": now,
+        }
+
+    def update_discussion(self, project_id: str, discussion_id: str, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        existing = self.get_discussion(project_id, discussion_id)
+        if not existing:
+            return None
+        now = utc_now()
+        resolved = bool(data["resolved"]) if "resolved" in data else bool(existing["resolved"])
+        anchor_text = (
+            str(data.get("anchor_text") if "anchor_text" in data else existing.get("anchor_text", ""))[:600]
+        )
+        if "comments" in data and isinstance(data["comments"], list):
+            comments = [c for c in (self._normalize_discussion_comment(x) for x in data["comments"]) if c is not None]
+        else:
+            comments = list(existing.get("comments") or [])
+        if "append_comment" in data and data["append_comment"] is not None:
+            new_c = self._normalize_discussion_comment(data["append_comment"])
+            if new_c is not None:
+                comments.append(new_c)
+
+        db_path = self.project_db_path(project_id)
+        with self._get_lock(db_path):
+            with self._connect(db_path) as conn:
+                conn.execute(
+                    """
+                    UPDATE block_discussions
+                    SET anchor_text = ?, resolved = ?, comments_json = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (anchor_text, 1 if resolved else 0, _to_json(comments), now, str(discussion_id)),
+                )
+        self.touch_project(project_id)
+        self.log_decision(
+            project_id,
+            "update_discussion",
+            "discussion",
+            str(discussion_id),
+            {"resolved": resolved, "comments_count": len(comments)},
+            actor="human",
+        )
+        return self.get_discussion(project_id, discussion_id)
+
+    def delete_discussion(self, project_id: str, discussion_id: str) -> bool:
+        db_path = self.project_db_path(project_id)
+        with self._get_lock(db_path):
+            with self._connect(db_path) as conn:
+                cur = conn.execute("DELETE FROM block_discussions WHERE id = ?", (str(discussion_id),))
+                deleted = cur.rowcount > 0
+        if deleted:
+            self.touch_project(project_id)
+            self.log_decision(project_id, "delete_discussion", "discussion", str(discussion_id), {}, actor="human")
+        return deleted

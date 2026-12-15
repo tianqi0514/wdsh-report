@@ -16,50 +16,50 @@
   box-sizing: border-box;
 }
 
-/* ==================== SHARED FIXED TOOLBAR ==================== */
+/* ==================== SHARED FIXED TOOLBAR (COMPACT <=3 ROWS @ 1280x800) ==================== */
 .plate-fixed-toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 3px 4px;
-  margin: 8px 14px 0;
-  padding: 5px 10px;
-  border-radius: 14px;
-  background: rgba(255, 255, 255, 0.86);
+  gap: 2px 3px;
+  margin: 6px 12px 0;
+  padding: 4px 7px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.88);
   backdrop-filter: blur(24px) saturate(180%);
   -webkit-backdrop-filter: blur(24px) saturate(180%);
   border: 1px solid rgba(255, 255, 255, 0.92);
-  box-shadow: 0 4px 18px rgba(15, 23, 30, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  box-shadow: 0 4px 16px rgba(15, 23, 30, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.85);
 }
 
 .plate-fixed-toolbar .pft-group {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 1.5px;
 }
 
 .plate-fixed-toolbar .pft-sep {
   width: 1px;
-  height: 16px;
+  height: 14px;
   background: rgba(20, 21, 21, 0.11);
-  margin: 0 3px;
+  margin: 0 2px;
 }
 
 .plate-fixed-toolbar .pft-btn {
   border: 1px solid transparent;
   background: transparent;
   color: #2f353b;
-  height: 26px;
-  min-width: 26px;
-  padding: 0 6px;
-  border-radius: 7px;
-  font-size: 11.5px;
+  height: 23px;
+  min-width: 23px;
+  padding: 0 4.5px;
+  border-radius: 6px;
+  font-size: 11px;
   font-weight: 600;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 3px;
   transition: all 0.14s ease;
   white-space: nowrap;
 }
@@ -84,8 +84,8 @@
 .plate-fixed-toolbar .pft-ai-cta {
   background: linear-gradient(135deg, #141515, #2e3840);
   color: #ffffff;
-  padding: 0 9px;
-  box-shadow: 0 2px 8px rgba(20, 21, 21, 0.22);
+  padding: 0 7px;
+  box-shadow: 0 2px 6px rgba(20, 21, 21, 0.2);
 }
 
 .plate-fixed-toolbar .pft-ai-cta:hover {
@@ -94,23 +94,24 @@
 }
 
 .plate-fixed-toolbar .pft-select {
-  height: 26px;
+  height: 23px;
   border: 1px solid rgba(20, 21, 21, 0.13);
-  border-radius: 7px;
+  border-radius: 6px;
   background: rgba(255, 255, 255, 0.92);
   color: #1c1e20;
-  font-size: 11.5px;
-  padding: 0 6px;
+  font-size: 11px;
+  padding: 0 4px;
   cursor: pointer;
   outline: none;
+  max-width: 72px;
 }
 
 .plate-fixed-toolbar .pft-select-sm {
-  max-width: 82px;
+  max-width: 66px;
 }
 
 .plate-fixed-toolbar .pft-select-xs {
-  max-width: 62px;
+  max-width: 50px;
 }
 
 /* ==================== FIND & REPLACE BAR ==================== */
@@ -142,9 +143,39 @@
   border: none;
   outline: none;
   font-size: 12px;
-  width: 148px;
+  width: 136px;
   background: transparent;
   color: #141515;
+}
+
+.plate-find-bar .pfb-count {
+  font-size: 11px;
+  font-weight: 700;
+  color: #3d5a68;
+  background: rgba(100, 134, 149, 0.13);
+  padding: 1px 6px;
+  border-radius: 99px;
+  white-space: nowrap;
+}
+
+.plate-find-bar .pfb-count.is-zero {
+  color: #b84b27;
+  background: rgba(216, 104, 67, 0.13);
+}
+
+.plate-find-bar .pfb-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.plate-find-bar .pfb-nav-btn {
+  padding: 2px 5px;
+}
+
+.plate-find-bar .pfb-nav-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
 }
 
 .plate-scope .plate-find-hit {
@@ -290,9 +321,10 @@
   align-items: flex-start;
   gap: 5px;
   margin: 5px 0;
-  padding: 5px 8px;
+  padding: 6px 9px;
   border-radius: 8px;
   background: rgba(20, 21, 21, 0.03);
+  border: 1px solid rgba(20, 21, 21, 0.06);
 }
 .plate-scope .plate-toggle-btn {
   border: none;
@@ -302,10 +334,18 @@
   padding: 3px;
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
 }
-.plate-scope .plate-toggle-text {
+.plate-scope .plate-toggle-content {
   flex: 1;
+  min-width: 0;
+}
+.plate-scope .plate-toggle-summary {
   font-weight: 600;
+  color: #141515;
+}
+.plate-scope .plate-toggle-el.is-closed .plate-toggle-content > :not(:first-child) {
+  display: none;
 }
 .plate-scope .plate-code-block {
   margin: 8px 0;
@@ -332,6 +372,53 @@
 }
 .plate-scope .plate-li {
   margin-bottom: 3px;
+}
+.plate-scope .plate-todo-list {
+  list-style: none;
+  margin: 5px 0 8px;
+  padding-left: 4px;
+}
+.plate-scope .plate-todo-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin-bottom: 4px;
+}
+.plate-scope .plate-todo-check-wrap {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 5px;
+  flex-shrink: 0;
+}
+.plate-scope .plate-todo-checkbox {
+  width: 14px;
+  height: 14px;
+  accent-color: #648695;
+  cursor: pointer;
+}
+.plate-scope .plate-todo-label {
+  flex: 1;
+  min-width: 0;
+}
+.plate-scope .plate-todo-item.is-checked .plate-todo-label {
+  color: #7b848d;
+  text-decoration: line-through;
+}
+.plate-scope .plate-blank-block {
+  margin: 8px 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(216, 104, 67, 0.07);
+  border: 1.5px dashed rgba(216, 104, 67, 0.55);
+}
+.plate-scope .plate-blank-block-tag {
+  font-size: 11px;
+  font-weight: 700;
+  color: #b84b27;
+  margin-bottom: 4px;
+}
+.plate-scope .plate-blank-block-body {
+  min-width: 0;
 }
 .plate-scope .plate-columns-el {
   display: flex;
@@ -514,6 +601,25 @@
   background: rgba(100, 134, 149, 0.08);
   cursor: pointer;
 }
+.plate-scope .plate-inline-math-edit {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.plate-scope .plate-inline-math-input {
+  width: 150px;
+  border: 1px solid #648695;
+  border-radius: 5px;
+  padding: 1px 5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  background: #ffffff;
+  outline: none;
+}
+.plate-scope .plate-link-invalid {
+  color: #6b7280;
+  text-decoration: none;
+}
 
 /* ==================== GHOST TEXT (COPILOTKIT) ==================== */
 .plate-ghost-text {
@@ -691,6 +797,7 @@
 }
 .plate-ai-modes {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
 }
@@ -706,6 +813,8 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .plate-ai-mode-btn.active {
   background: #141515;
@@ -898,6 +1007,12 @@
   gap: 6px;
   margin-bottom: 5px;
 }
+.plate-disc-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
 .plate-disc-anchor {
   display: inline-flex;
   align-items: center;
@@ -973,4 +1088,59 @@
 .plate-comment-composer-input:focus {
   border-color: #d97706;
   box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.16);
+}
+
+/* ==================== INLINE LINK COMPOSER (IFRAME-SAFE, XSS-VALIDATED) ==================== */
+.plate-link-composer {
+  margin-top: 8px;
+  padding: 9px 11px;
+  border-radius: 11px;
+  background: rgba(240, 246, 250, 0.96);
+  border: 1px solid rgba(100, 134, 149, 0.42);
+  box-shadow: 0 8px 24px rgba(15, 23, 30, 0.1);
+}
+.plate-link-composer-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #3d5a68;
+  margin-bottom: 6px;
+}
+.plate-link-composer-head > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.plate-link-composer-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.plate-link-composer-input {
+  flex: 1.4;
+  min-width: 170px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(100, 134, 149, 0.36);
+  background: #ffffff;
+  font-size: 12px;
+  color: #1c1e20;
+  outline: none;
+}
+.plate-link-composer-text {
+  flex: 1;
+  min-width: 120px;
+}
+.plate-link-composer-input:focus {
+  border-color: #648695;
+  box-shadow: 0 0 0 2px rgba(100, 134, 149, 0.16);
+}
+.plate-link-composer-err {
+  margin-top: 5px;
+  font-size: 11.5px;
+  color: #b84b27;
+  font-weight: 600;
 }

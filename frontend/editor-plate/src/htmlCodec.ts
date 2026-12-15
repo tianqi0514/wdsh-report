@@ -1,12 +1,17 @@
 /**
  * Lossless HTML <-> Plate v53 Slate AST Codec
- * Strictly enforces backend contract (#261 & #265):
- *  - Flat <span class="slot-chip" data-slot-key="...">text</span> (NO nested spans!)
+ * Strictly enforces backend contract (#261, #265, #291, #293):
+ *  - Inert DOMParser-only HTML parsing (ZERO live DOM innerHTML XSS vectors!)
+ *  - Strict URL allowlists (<a> href, <img> src) + strict CSS value sanitizers
+ *  - Flat <span class="slot-chip" data-slot-key="...">text</span> (supports legacy data-slot & data-locked)
  *  - Flat <span class="cite-pill" data-ref-id="..." ...>text</span>
  *  - Flat <span class="blank-inline" data-blank="true" ...>text</span>
- *  - True semantic <ul>/<ol>/<li> (classic lists)
+ *  - Block <div class="blank-block" data-blank-type="..." data-slot-key="...">...</div>
+ *  - Preserved <span class="plate-comment-leaf" data-comment-id="...">...</span>
+ *  - True nested <details class="plate-toggle"><summary>...</summary>...</details>
+ *  - True semantic <ul>/<ol>/<li> AND <ul class="plate-todo-list"><li data-checked="..."><input type="checkbox" /><span>...</span></li></ul>
  *  - Tables preserving class="scheme-compare-table", thead/tbody, colspan/rowspan (>= 2)
- *  - Callout, Toggle (<details>/<summary>), Math (plate-math / plate-equation), Code, Blockquote, Marks
+ *  - Callout, Math (plate-math / plate-equation), Code, Blockquote, Marks
  *  - Strips \u200B/\uFEFF, data-slate-*, data-plate-*, contenteditable, editable-cell, [data-editor-chrome="1"]
  */
 
@@ -20,12 +25,15 @@ export const NODE_TYPES = {
   blockquote: 'blockquote',
   callout: 'callout',
   toggle: 'toggle',
+  toggle_summary: 'toggle_summary',
   code_block: 'code_block',
   code_line: 'code_line',
   ul: 'ul',
   ol: 'ol',
   li: 'li',
   lic: 'lic',
+  todo_list: 'todo_list',
+  todo_item: 'todo_item',
   table: 'table',
   tr: 'tr',
   th: 'th',
@@ -40,11 +48,29 @@ export const NODE_TYPES = {
   date: 'date',
   mention: 'mention',
   toc: 'toc',
-  // 3 custom feasibility domain inline-void nodes
+  // Feasibility engineering domain nodes
   slot_chip: 'slot_chip',
   cite_pill: 'cite_pill',
   blank_inline: 'blank_inline',
+  blank_block: 'blank_block',
 } as const;
+
+const DANGEROUS_TAGS = new Set([
+  'script',
+  'style',
+  'iframe',
+  'object',
+  'embed',
+  'applet',
+  'svg',
+  'math',
+  'form',
+  'noscript',
+  'template',
+  'link',
+  'meta',
+  'base',
+]);
 
 export function escHtml(s: unknown): string {
   return String(s ?? '')
@@ -64,6 +90,75 @@ export function stripZeroWidth(s: string): string {
 
 function cleanInlineText(s: string): string {
   return stripZeroWidth(s);
+}
+
+/* ==================== STRICT URL & CSS SANITIZERS (P0 XSS DEFENSE) ==================== */
+
+function stripControlChars(raw: unknown): string {
+  return String(raw ?? '').replace(/[\u0000-\u001F\u007F]/g, '').trim();
+}
+
+export function sanitizeLinkUrl(raw: unknown): string {
+  const s = stripControlChars(raw);
+  if (!s) return '';
+  // Allow only https:, http:, mailto:, tel:, fragment #, or same-origin relative path /... (block //protocol-relative)
+  if (/^(?:https?:\/\/|mailto:|tel:|#|\/(?!\/))/i.test(s)) {
+    return s;
+  }
+  return '';
+}
+
+export function sanitizeImageUrl(raw: unknown): string {
+  const s = stripControlChars(raw);
+  if (!s) return '';
+  // Allow https://, http://, same-origin /..., or raster base64 data:image/(png|jpeg|jpg|gif|webp) ONLY (block svg, html, javascript)
+  if (/^(?:https?:\/\/|\/(?!\/)|data:image\/(?:png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=\s]+)$/i.test(s)) {
+    return s;
+  }
+  return '';
+}
+
+export function sanitizeCssColor(raw: unknown): string {
+  const s = stripControlChars(raw);
+  if (!s) return '';
+  if (/[;<>'"\\]|url\s*\(|expression\s*\(|javascript:/i.test(s)) return '';
+  if (/^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(s)) return s;
+  if (/^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/i.test(s)) return s;
+  if (/^hsla?\(\s*\d{1,3}(?:deg)?\s*,\s*\d{1,3}%\s*,\s*\d{1,3}%(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/i.test(s)) return s;
+  if (/^[a-z]{3,20}$/i.test(s)) return s;
+  return '';
+}
+
+export function sanitizeCssFontSize(raw: unknown): string {
+  const s = stripControlChars(raw);
+  if (!s) return '';
+  if (/^\d{1,3}(?:\.\d{1,2})?(?:px|pt|em|rem|%)$/i.test(s)) return s;
+  return '';
+}
+
+export function sanitizeCssFontFamily(raw: unknown): string {
+  const s = stripControlChars(raw);
+  if (!s || s.length > 120) return '';
+  if (/[;<>\\]|url\s*\(|expression\s*\(|javascript:/i.test(s)) return '';
+  if (/^[a-zA-Z0-9\u4e00-\u9fa5\s,'"-]+$/.test(s)) return s;
+  return '';
+}
+
+export function sanitizeCssLineHeight(raw: unknown): string {
+  const s = stripControlChars(raw);
+  if (!s) return '';
+  if (/^(?:normal|\d{1,2}(?:\.\d{1,2})?(?:px|em|rem|%)?)$/i.test(s)) return s;
+  return '';
+}
+
+export function parseHtmlInert(raw: string): Element | null {
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(`<div>${raw}</div>`, 'text/html');
+    return doc.body.firstElementChild;
+  } catch {
+    return null;
+  }
 }
 
 function formatSlotDisplay(slotKey: string, fallbackText: string, slotMap?: Record<string, SlotRecord>): string {
@@ -93,6 +188,8 @@ interface MarkContext {
   backgroundColor?: string;
   fontSize?: string;
   fontFamily?: string;
+  comment?: boolean;
+  commentId?: string;
 }
 
 function makeTextLeaf(text: string, marks: MarkContext): any {
@@ -108,6 +205,13 @@ function makeTextLeaf(text: string, marks: MarkContext): any {
   if (marks.backgroundColor) leaf.backgroundColor = marks.backgroundColor;
   if (marks.fontSize) leaf.fontSize = marks.fontSize;
   if (marks.fontFamily) leaf.fontFamily = marks.fontFamily;
+  if (marks.comment || marks.commentId) {
+    leaf.comment = true;
+    if (marks.commentId) {
+      leaf.commentId = marks.commentId;
+      leaf[`comment_${marks.commentId}`] = true;
+    }
+  }
   return leaf;
 }
 
@@ -148,118 +252,149 @@ function parseStyleProps(el: Element): Record<string, string> {
   return out;
 }
 
-function deserializeInlineNodes(parent: Node, marks: MarkContext): any[] {
-  const out: any[] = [];
-  parent.childNodes.forEach((child) => {
-    if (child.nodeType === 3) {
-      const txt = cleanInlineText(child.textContent || '');
-      if (txt) out.push(makeTextLeaf(txt, marks));
+function deserializeSingleInlineNode(child: Node, marks: MarkContext, out: any[]): void {
+  if (child.nodeType === 3) {
+    const txt = cleanInlineText(child.textContent || '');
+    if (txt) out.push(makeTextLeaf(txt, marks));
+    return;
+  }
+  if (child.nodeType !== 1) return;
+  const el = child as Element;
+  const tag = el.tagName.toLowerCase();
+
+  if (el.getAttribute('data-editor-chrome') === '1' || DANGEROUS_TAGS.has(tag)) {
+    return;
+  }
+
+  // 1. Custom Domain Void Nodes & Inline Comment Highlights
+  if (tag === 'span') {
+    const cls = el.className || '';
+    const slotKey = el.getAttribute('data-slot-key') || el.getAttribute('data-slot') || '';
+    if (cls.includes('slot-chip') || slotKey) {
+      const rawLocked = el.getAttribute('data-locked');
+      const slotLocked = el.hasAttribute('data-locked') && rawLocked !== 'false' && rawLocked !== '0';
+      const node: any = {
+        type: NODE_TYPES.slot_chip,
+        slotKey: slotKey || cleanInlineText(el.textContent || ''),
+        fallbackText: cleanInlineText(el.textContent || ''),
+        children: [{ text: '' }],
+      };
+      if (slotLocked) node.slotLocked = true;
+      out.push(node);
       return;
     }
-    if (child.nodeType !== 1) return;
-    const el = child as Element;
-    const tag = el.tagName.toLowerCase();
-
-    if (el.getAttribute('data-editor-chrome') === '1' || tag === 'script' || tag === 'style') {
-      return;
-    }
-
-    // 1. Custom Domain Void Nodes
-    if (tag === 'span') {
-      const cls = el.className || '';
-      const slotKey = el.getAttribute('data-slot-key') || '';
-      if (cls.includes('slot-chip') || slotKey) {
-        out.push({
-          type: NODE_TYPES.slot_chip,
-          slotKey: slotKey || cleanInlineText(el.textContent || ''),
-          fallbackText: cleanInlineText(el.textContent || ''),
-          children: [{ text: '' }],
-        });
-        return;
-      }
-      if (cls.includes('cite-pill') || el.hasAttribute('data-ref-id') || el.hasAttribute('data-ref-code')) {
-        out.push({
-          type: NODE_TYPES.cite_pill,
-          refId: el.getAttribute('data-ref-id') || '',
-          refCode: el.getAttribute('data-ref-code') || el.getAttribute('data-code') || '',
-          clauseNo: el.getAttribute('data-clause-no') || el.getAttribute('data-clause') || '',
-          label: cleanInlineText(el.textContent || ''),
-          children: [{ text: '' }],
-        });
-        return;
-      }
-      if (cls.includes('blank-inline') || el.getAttribute('data-blank') === 'true') {
-        out.push({
-          type: NODE_TYPES.blank_inline,
-          slotKey: el.getAttribute('data-missing-slot') || el.getAttribute('data-slot-key') || '',
-          label: cleanInlineText(el.textContent || '待补充'),
-          children: [{ text: '' }],
-        });
-        return;
-      }
-      if (cls.includes('plate-math') || el.hasAttribute('data-tex')) {
-        out.push({
-          type: NODE_TYPES.inline_equation,
-          texExpression: el.getAttribute('data-tex') || cleanInlineText(el.textContent || ''),
-          children: [{ text: '' }],
-        });
-        return;
-      }
-      if (cls.includes('plate-date') || el.hasAttribute('data-date')) {
-        out.push({
-          type: NODE_TYPES.date,
-          date: el.getAttribute('data-date') || cleanInlineText(el.textContent || ''),
-          children: [{ text: '' }],
-        });
-        return;
-      }
-      if (cls.includes('plate-mention') || el.hasAttribute('data-mention')) {
-        out.push({
-          type: NODE_TYPES.mention,
-          value: el.getAttribute('data-mention') || cleanInlineText(el.textContent || '').replace(/^@/, ''),
-          children: [{ text: '' }],
-        });
-        return;
-      }
-    }
-
-    if (tag === 'br') {
-      out.push(makeTextLeaf('\n', marks));
-      return;
-    }
-
-    if (tag === 'a') {
-      const href = el.getAttribute('href') || '';
-      const children = ensureInlineChildren(deserializeInlineNodes(el, marks));
+    if (cls.includes('cite-pill') || el.hasAttribute('data-ref-id') || el.hasAttribute('data-ref-code')) {
       out.push({
-        type: NODE_TYPES.a,
-        url: href,
-        children,
+        type: NODE_TYPES.cite_pill,
+        refId: el.getAttribute('data-ref-id') || '',
+        refCode: el.getAttribute('data-ref-code') || el.getAttribute('data-code') || '',
+        clauseNo: el.getAttribute('data-clause-no') || el.getAttribute('data-clause') || '',
+        label: cleanInlineText(el.textContent || ''),
+        children: [{ text: '' }],
       });
       return;
     }
+    if (cls.includes('blank-inline') || el.getAttribute('data-blank') === 'true') {
+      out.push({
+        type: NODE_TYPES.blank_inline,
+        slotKey: el.getAttribute('data-missing-slot') || el.getAttribute('data-slot-key') || el.getAttribute('data-slot') || '',
+        label: cleanInlineText(el.textContent || '待补充'),
+        children: [{ text: '' }],
+      });
+      return;
+    }
+    if (cls.includes('plate-math') || el.hasAttribute('data-tex')) {
+      out.push({
+        type: NODE_TYPES.inline_equation,
+        texExpression: el.getAttribute('data-tex') || cleanInlineText(el.textContent || ''),
+        children: [{ text: '' }],
+      });
+      return;
+    }
+    if (cls.includes('plate-date') || el.hasAttribute('data-date')) {
+      out.push({
+        type: NODE_TYPES.date,
+        date: el.getAttribute('data-date') || cleanInlineText(el.textContent || ''),
+        children: [{ text: '' }],
+      });
+      return;
+    }
+    if (cls.includes('plate-mention') || el.hasAttribute('data-mention')) {
+      out.push({
+        type: NODE_TYPES.mention,
+        value: el.getAttribute('data-mention') || cleanInlineText(el.textContent || '').replace(/^@/, ''),
+        children: [{ text: '' }],
+      });
+      return;
+    }
+    if (cls.includes('plate-comment-leaf') || el.hasAttribute('data-comment-id')) {
+      const nextMarks: MarkContext = {
+        ...marks,
+        comment: true,
+        commentId: el.getAttribute('data-comment-id') || marks.commentId || '',
+      };
+      out.push(...deserializeInlineNodes(el, nextMarks));
+      return;
+    }
+  }
 
-    const nextMarks: MarkContext = { ...marks };
-    if (tag === 'strong' || tag === 'b') nextMarks.bold = true;
-    if (tag === 'em' || tag === 'i') nextMarks.italic = true;
-    if (tag === 'u') nextMarks.underline = true;
-    if (tag === 's' || tag === 'del' || tag === 'strike') nextMarks.strikethrough = true;
-    if (tag === 'sup') nextMarks.superscript = true;
-    if (tag === 'sub') nextMarks.subscript = true;
-    if (tag === 'code') nextMarks.code = true;
-    if (tag === 'mark') nextMarks.backgroundColor = '#FEF08A';
+  if (tag === 'br') {
+    out.push(makeTextLeaf('\n', marks));
+    return;
+  }
 
-    const st = parseStyleProps(el);
-    if (st.color) nextMarks.color = st.color;
-    if (st['background-color']) nextMarks.backgroundColor = st['background-color'];
-    if (st['font-size']) nextMarks.fontSize = st['font-size'];
-    if (st['font-family']) nextMarks.fontFamily = st['font-family'];
-    if (st['font-weight'] === 'bold' || Number(st['font-weight']) >= 600) nextMarks.bold = true;
-    if (st['font-style'] === 'italic') nextMarks.italic = true;
-    if ((st['text-decoration'] || '').includes('underline')) nextMarks.underline = true;
-    if ((st['text-decoration'] || '').includes('line-through')) nextMarks.strikethrough = true;
+  if (tag === 'a') {
+    const safeUrl = sanitizeLinkUrl(el.getAttribute('href') || '');
+    const children = ensureInlineChildren(deserializeInlineNodes(el, marks));
+    if (!safeUrl) {
+      // Unwrap unsafe/javascript: links cleanly to plain inline children
+      out.push(...children);
+      return;
+    }
+    out.push({
+      type: NODE_TYPES.a,
+      url: safeUrl,
+      children,
+    });
+    return;
+  }
 
-    out.push(...deserializeInlineNodes(el, nextMarks));
+  // Strip raw inline <img> safely if unsafe src (or skip inline img)
+  if (tag === 'img' || tag === 'input') {
+    return;
+  }
+
+  const nextMarks: MarkContext = { ...marks };
+  if (tag === 'strong' || tag === 'b') nextMarks.bold = true;
+  if (tag === 'em' || tag === 'i') nextMarks.italic = true;
+  if (tag === 'u') nextMarks.underline = true;
+  if (tag === 's' || tag === 'del' || tag === 'strike') nextMarks.strikethrough = true;
+  if (tag === 'sup') nextMarks.superscript = true;
+  if (tag === 'sub') nextMarks.subscript = true;
+  if (tag === 'code') nextMarks.code = true;
+  if (tag === 'mark') nextMarks.backgroundColor = '#FEF08A';
+
+  const st = parseStyleProps(el);
+  const safeColor = sanitizeCssColor(st.color);
+  const safeBg = sanitizeCssColor(st['background-color']);
+  const safeFs = sanitizeCssFontSize(st['font-size']);
+  const safeFf = sanitizeCssFontFamily(st['font-family']);
+  if (safeColor) nextMarks.color = safeColor;
+  if (safeBg) nextMarks.backgroundColor = safeBg;
+  if (safeFs) nextMarks.fontSize = safeFs;
+  if (safeFf) nextMarks.fontFamily = safeFf;
+  if (st['font-weight'] === 'bold' || Number(st['font-weight']) >= 600) nextMarks.bold = true;
+  if (st['font-style'] === 'italic') nextMarks.italic = true;
+  if ((st['text-decoration'] || '').includes('underline')) nextMarks.underline = true;
+  if ((st['text-decoration'] || '').includes('line-through')) nextMarks.strikethrough = true;
+
+  out.push(...deserializeInlineNodes(el, nextMarks));
+}
+
+function deserializeInlineNodes(parent: Node, marks: MarkContext): any[] {
+  const out: any[] = [];
+  parent.childNodes.forEach((child) => {
+    deserializeSingleInlineNode(child, marks, out);
   });
   return out;
 }
@@ -269,8 +404,9 @@ function attachBlockStyleProps(node: any, el: Element): any {
   if (st['text-align'] && ['left', 'center', 'right', 'justify'].includes(st['text-align'])) {
     if (st['text-align'] !== 'left') node.align = st['text-align'];
   }
-  if (st['line-height']) {
-    node.lineHeight = st['line-height'];
+  const safeLh = sanitizeCssLineHeight(st['line-height']);
+  if (safeLh) {
+    node.lineHeight = safeLh;
   }
   return node;
 }
@@ -299,7 +435,6 @@ function deserializeTable(tblEl: Element): any {
       const colSpan = parseInt(cellEl.getAttribute('colspan') || '1', 10);
       const rowSpan = parseInt(cellEl.getAttribute('rowspan') || '1', 10);
 
-      // Parse cell block children or inline children wrapped in <p>
       const blockChildren = deserializeContainerChildren(cellEl);
       const cellNode: any = {
         type: isHeader ? NODE_TYPES.th : NODE_TYPES.td,
@@ -326,7 +461,59 @@ function deserializeTable(tblEl: Element): any {
   return node;
 }
 
+function isTodoListElement(listEl: Element): boolean {
+  if (listEl.classList.contains('plate-todo-list')) return true;
+  const lis = Array.from(listEl.children).filter((c) => c.tagName.toLowerCase() === 'li');
+  if (!lis.length) return false;
+  return lis.some(
+    (li) =>
+      li.hasAttribute('data-checked') ||
+      Boolean(li.querySelector(':scope > input[type="checkbox"]'))
+  );
+}
+
+function deserializeTodoList(listEl: Element): any {
+  const items: any[] = [];
+  Array.from(listEl.children).forEach((liEl) => {
+    if (liEl.tagName.toLowerCase() !== 'li') return;
+    const cb = liEl.querySelector(':scope > input[type="checkbox"]') as HTMLInputElement | null;
+    const attrChecked = liEl.getAttribute('data-checked');
+    const checked =
+      attrChecked === 'true' ||
+      (attrChecked === null && Boolean(cb && (cb.checked || cb.hasAttribute('checked'))));
+
+    const inlineParts: any[] = [];
+    liEl.childNodes.forEach((ch) => {
+      if (ch.nodeType === 1 && (ch as Element).tagName.toLowerCase() === 'input') {
+        return;
+      }
+      if (ch.nodeType === 1 && (ch as Element).tagName.toLowerCase() === 'p') {
+        inlineParts.push(...deserializeInlineNodes(ch, {}));
+        return;
+      }
+      deserializeSingleInlineNode(ch, {}, inlineParts);
+    });
+
+    items.push({
+      type: NODE_TYPES.todo_item,
+      checked,
+      children: ensureInlineChildren(inlineParts),
+    });
+  });
+
+  if (!items.length) {
+    items.push({ type: NODE_TYPES.todo_item, checked: false, children: [{ text: '' }] });
+  }
+  return {
+    type: NODE_TYPES.todo_list,
+    children: items,
+  };
+}
+
 function deserializeList(listEl: Element, ordered: boolean): any {
+  if (!ordered && isTodoListElement(listEl)) {
+    return deserializeTodoList(listEl);
+  }
   const items: any[] = [];
   Array.from(listEl.children).forEach((liEl) => {
     if (liEl.tagName.toLowerCase() !== 'li') return;
@@ -348,9 +535,7 @@ function deserializeList(listEl: Element, ordered: boolean): any {
         const txt = cleanInlineText(ch.textContent || '');
         if (txt.trim() || inlineParts.length) inlineParts.push(makeTextLeaf(txt, {}));
       } else if (ch.nodeType === 1) {
-        const tmp = document.createElement('span');
-        tmp.appendChild(ch.cloneNode(true));
-        inlineParts.push(...deserializeInlineNodes(tmp, {}));
+        deserializeSingleInlineNode(ch, {}, inlineParts);
       }
     });
     const lic = {
@@ -397,7 +582,7 @@ function deserializeContainerChildren(container: Element): any[] {
     const el = child as Element;
     const tag = el.tagName.toLowerCase();
 
-    if (el.getAttribute('data-editor-chrome') === '1' || tag === 'script' || tag === 'style') {
+    if (el.getAttribute('data-editor-chrome') === '1' || DANGEROUS_TAGS.has(tag)) {
       return;
     }
 
@@ -408,11 +593,9 @@ function deserializeContainerChildren(container: Element): any[] {
       return;
     }
 
-    // Inline element directly inside container -> accumulate into paragraph
+    // Inline element directly inside container -> accumulate into paragraph (ZERO live DOM createElement!)
     if (['span', 'strong', 'b', 'em', 'i', 'u', 's', 'del', 'sup', 'sub', 'code', 'a', 'br', 'mark'].includes(tag)) {
-      const tmp = document.createElement('div');
-      tmp.appendChild(el.cloneNode(true));
-      pendingInlines.push(...deserializeInlineNodes(tmp, {}));
+      deserializeSingleInlineNode(el, {}, pendingInlines);
       return;
     }
 
@@ -500,24 +683,27 @@ function deserializeContainerChildren(container: Element): any[] {
       const sumClone = bodyClone.querySelector(':scope > summary');
       if (sumClone) sumClone.remove();
       const bodyBlocks = deserializeContainerChildren(bodyClone);
+      const summaryNode = {
+        type: NODE_TYPES.toggle_summary,
+        children: sumChildren,
+      };
       blocks.push({
         type: NODE_TYPES.toggle,
         open: el.hasAttribute('open'),
-        summaryText: sumEl ? cleanInlineText(sumEl.textContent || '') : '折叠详情',
-        children: sumChildren,
+        children: [summaryNode, ...bodyBlocks],
       });
-      // Preserve body paragraphs cleanly right beneath toggle heading
-      if (bodyBlocks.length) blocks.push(...bodyBlocks);
       return;
     }
 
     if (tag === 'figure' || tag === 'img') {
       const imgEl = tag === 'img' ? el : el.querySelector('img');
       if (imgEl) {
+        const safeSrc = sanitizeImageUrl(imgEl.getAttribute('src') || '');
+        if (!safeSrc) return; // Strictly drop unsafe img src (XSS / javascript: / data:text/html)
         const capEl = tag === 'figure' ? el.querySelector('figcaption') : null;
         blocks.push({
           type: NODE_TYPES.img,
-          url: imgEl.getAttribute('src') || '',
+          url: safeSrc,
           caption: capEl ? [{ text: cleanInlineText(capEl.textContent || '') }] : undefined,
           children: [{ text: '' }],
         });
@@ -527,6 +713,18 @@ function deserializeContainerChildren(container: Element): any[] {
 
     if (tag === 'div') {
       const cls = el.className || '';
+      if (cls.includes('blank-block') || el.hasAttribute('data-blank-type')) {
+        const blankType = el.getAttribute('data-blank-type') || '';
+        const slotKey = el.getAttribute('data-slot-key') || el.getAttribute('data-slot') || el.getAttribute('data-missing-slot') || '';
+        const innerBlocks = deserializeContainerChildren(el);
+        blocks.push({
+          type: NODE_TYPES.blank_block,
+          blankType,
+          slotKey,
+          children: innerBlocks.length ? innerBlocks : [{ type: NODE_TYPES.p, children: [{ text: '' }] }],
+        });
+        return;
+      }
       if (cls.includes('plate-callout') || el.hasAttribute('data-plate-callout')) {
         const inner = deserializeInlineNodes(el, {});
         blocks.push({
@@ -586,8 +784,10 @@ export function deserializeHtmlToPlate(html: string): any[] {
   if (!raw) {
     return ensureIds([{ type: NODE_TYPES.p, children: [{ text: '' }] }]);
   }
-  const holder = document.createElement('div');
-  holder.innerHTML = raw;
+  const holder = parseHtmlInert(raw);
+  if (!holder) {
+    return ensureIds([{ type: NODE_TYPES.p, children: [{ text: cleanInlineText(raw) }] }]);
+  }
   const nodes = deserializeContainerChildren(holder);
   if (!nodes.length) {
     return ensureIds([{ type: NODE_TYPES.p, children: [{ text: '' }] }]);
@@ -598,9 +798,13 @@ export function deserializeHtmlToPlate(html: string): any[] {
 /* ==================== PLATE AST -> CANONICAL HTML SERIALIZER ==================== */
 
 function serializeLeaf(leaf: any): string {
-  // Skip rejected/deleted Track Changes suggestion text if marked as deletion
-  if (leaf.suggestion && leaf.suggestionDeletion) return '';
-  let txt = cleanInlineText(String(leaf.text || ''));
+  // Skip deleted Track Changes suggestion text on finalized HTML output
+  const isSugDel = Boolean(
+    leaf.suggestionDeletion ||
+      Object.keys(leaf || {}).some((k) => k.startsWith('suggestion_') && leaf[k]?.type === 'remove')
+  );
+  if (isSugDel) return '';
+  const txt = cleanInlineText(String(leaf.text || ''));
   if (!txt) return '';
   let html = escHtml(txt).replace(/\n/g, '<br />');
 
@@ -613,12 +817,24 @@ function serializeLeaf(leaf: any): string {
   if (leaf.bold) html = `<strong>${html}</strong>`;
 
   const styles: string[] = [];
-  if (leaf.color) styles.push(`color:${leaf.color}`);
-  if (leaf.backgroundColor) styles.push(`background-color:${leaf.backgroundColor}`);
-  if (leaf.fontSize) styles.push(`font-size:${leaf.fontSize}`);
-  if (leaf.fontFamily) styles.push(`font-family:${leaf.fontFamily}`);
+  const safeColor = sanitizeCssColor(leaf.color);
+  const safeBg = sanitizeCssColor(leaf.backgroundColor);
+  const safeFs = sanitizeCssFontSize(leaf.fontSize);
+  const safeFf = sanitizeCssFontFamily(leaf.fontFamily);
+  if (safeColor) styles.push(`color:${safeColor}`);
+  if (safeBg) styles.push(`background-color:${safeBg}`);
+  if (safeFs) styles.push(`font-size:${safeFs}`);
+  if (safeFf) styles.push(`font-family:${safeFf}`);
   if (styles.length) {
     html = `<span style="${escAttr(styles.join(';'))}">${html}</span>`;
+  }
+
+  // Preserve inline comment highlight spans across reload (DEEP-V03)
+  const commentKey = Object.keys(leaf || {}).find((k) => k.startsWith('comment_'));
+  const discId = commentKey ? commentKey.replace(/^comment_/, '') : String(leaf?.commentId || '');
+  if (leaf.comment || discId) {
+    const idAttr = discId ? ` data-comment-id="${escAttr(discId)}"` : '';
+    html = `<span class="plate-comment-leaf"${idAttr}>${html}</span>`;
   }
   return html;
 }
@@ -628,8 +844,9 @@ function blockStyleAttr(node: any): string {
   if (node.align && ['center', 'right', 'justify'].includes(node.align)) {
     styles.push(`text-align:${node.align}`);
   }
-  if (node.lineHeight && String(node.lineHeight) !== 'normal') {
-    styles.push(`line-height:${node.lineHeight}`);
+  const safeLh = sanitizeCssLineHeight(node.lineHeight);
+  if (safeLh && safeLh !== 'normal') {
+    styles.push(`line-height:${safeLh}`);
   }
   return styles.length ? ` style="${escAttr(styles.join(';'))}"` : '';
 }
@@ -703,7 +920,8 @@ function serializeNode(
       const sk = String(node.slotKey || '').trim();
       if (sk) meta.slotKeys.add(sk);
       const disp = formatSlotDisplay(sk, String(node.fallbackText || sk), slotMap);
-      return `<span class="slot-chip" data-slot-key="${escAttr(sk)}">${escHtml(disp)}</span>`;
+      const lockAttr = node.slotLocked ? ' data-locked="true"' : '';
+      return `<span class="slot-chip" data-slot-key="${escAttr(sk)}"${lockAttr}>${escHtml(disp)}</span>`;
     }
 
     case NODE_TYPES.cite_pill: {
@@ -727,6 +945,18 @@ function serializeNode(
       return `<span ${attrs.join(' ')}>${escHtml(label)}</span>`;
     }
 
+    case NODE_TYPES.blank_block: {
+      const attrs = ['class="blank-block"'];
+      const bt = String(node.blankType || '').trim();
+      const sk = String(node.slotKey || '').trim();
+      if (bt) attrs.push(`data-blank-type="${escAttr(bt)}"`);
+      if (sk) {
+        attrs.push(`data-slot-key="${escAttr(sk)}"`);
+        meta.slotKeys.add(sk);
+      }
+      return `<div ${attrs.join(' ')}>${serializeChildren(node.children, slotMap, meta)}</div>`;
+    }
+
     case NODE_TYPES.inline_equation: {
       const tex = cleanInlineText(String(node.texExpression || ''));
       return `<span class="plate-math" data-tex="${escAttr(tex)}">${escHtml(tex)}</span>`;
@@ -748,9 +978,10 @@ function serializeNode(
     }
 
     case NODE_TYPES.a: {
-      const url = String(node.url || '').trim();
+      const safeUrl = sanitizeLinkUrl(node.url);
       const inner = serializeChildren(node.children, slotMap, meta);
-      return `<a href="${escAttr(url)}" target="_blank" rel="noopener">${inner}</a>`;
+      if (!safeUrl) return inner;
+      return `<a href="${escAttr(safeUrl)}" target="_blank" rel="noopener">${inner}</a>`;
     }
 
     case NODE_TYPES.p: {
@@ -774,9 +1005,17 @@ function serializeNode(
     }
 
     case NODE_TYPES.toggle: {
-      const inner = serializeChildren(node.children, slotMap, meta);
-      return `<details class="plate-toggle"${node.open ? ' open' : ''}><summary>${inner}</summary></details>`;
+      const kids = Array.isArray(node.children) ? node.children : [];
+      const firstIsSummary = kids.length > 0 && kids[0]?.type === NODE_TYPES.toggle_summary;
+      const summaryHtml = firstIsSummary
+        ? serializeChildren(kids[0].children, slotMap, meta)
+        : serializeChildren(kids, slotMap, meta);
+      const bodyHtml = firstIsSummary ? serializeChildren(kids.slice(1), slotMap, meta) : '';
+      return `<details class="plate-toggle"${node.open ? ' open' : ''}><summary>${summaryHtml}</summary>${bodyHtml}</details>`;
     }
+
+    case NODE_TYPES.toggle_summary:
+      return serializeChildren(node.children, slotMap, meta);
 
     case NODE_TYPES.code_block: {
       const lang = String(node.lang || 'text');
@@ -795,6 +1034,15 @@ function serializeNode(
     case NODE_TYPES.lic:
       return serializeChildren(node.children, slotMap, meta);
 
+    case NODE_TYPES.todo_list:
+      return `<ul class="plate-todo-list">${serializeChildren(node.children, slotMap, meta)}</ul>`;
+    case NODE_TYPES.todo_item:
+    case 'action_item': {
+      const checked = Boolean(node.checked);
+      const inner = serializeChildren(node.children, slotMap, meta);
+      return `<li data-checked="${checked ? 'true' : 'false'}"><input type="checkbox"${checked ? ' checked' : ''} /><span>${inner}</span></li>`;
+    }
+
     case NODE_TYPES.table:
       return serializeTable(node, slotMap, meta);
 
@@ -806,13 +1054,14 @@ function serializeNode(
     }
 
     case NODE_TYPES.img: {
-      const url = String(node.url || '').trim();
+      const safeUrl = sanitizeImageUrl(node.url);
+      if (!safeUrl) return '';
       const cap = Array.isArray(node.caption)
         ? node.caption.map((x: any) => cleanInlineText(String(x.text || ''))).join('')
         : '';
       return cap
-        ? `<figure class="plate-figure"><img src="${escAttr(url)}" alt="${escAttr(cap)}" /><figcaption>${escHtml(cap)}</figcaption></figure>`
-        : `<figure class="plate-figure"><img src="${escAttr(url)}" alt="" /></figure>`;
+        ? `<figure class="plate-figure"><img src="${escAttr(safeUrl)}" alt="${escAttr(cap)}" /><figcaption>${escHtml(cap)}</figcaption></figure>`
+        : `<figure class="plate-figure"><img src="${escAttr(safeUrl)}" alt="" /></figure>`;
     }
 
     case NODE_TYPES.hr:

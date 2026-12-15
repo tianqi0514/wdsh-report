@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import docx
 from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.opc.constants import RELATIONSHIP_TYPE as DOCX_REL_TYPE
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
@@ -44,6 +45,50 @@ _CSS_HEX_COLOR_RE = re.compile(r"#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})\b")
 _CSS_RGB_COLOR_RE = re.compile(r"rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)", re.IGNORECASE)
 _CSS_ALIGN_RE = re.compile(r"text-align\s*:\s*(left|center|right|justify)\b", re.IGNORECASE)
 _CSS_FONT_SIZE_RE = re.compile(r"font-size\s*:\s*(\d+(?:\.\d+)?)\s*(pt|px)\b", re.IGNORECASE)
+_SAFE_EXPORT_HREF_RE = re.compile(r"^(?:https?://|mailto:|tel:)", re.IGNORECASE)
+_PAIRED_DANGEROUS_BLOCK_RE = re.compile(
+    r"<(script|style|iframe|object|embed|svg)\b[^>]*>[\s\S]*?(?:</\1\s*>|$)",
+    re.IGNORECASE,
+)
+_MALFORMED_EXPORT_TAG_RE = re.compile(
+    r"<(?:script|style|iframe|object|embed|svg|img)\b[^>]*?(?:>|$)|<[a-zA-Z][^>]*\bon[a-z]+\s*=[^>]*$",
+    re.IGNORECASE,
+)
+
+
+def _parse_css_bg_hex(style_str: str) -> Optional[str]:
+    """Safely parse CSS background-color / background into 6-char uppercase hex (ignoring url/transparent)."""
+    if not style_str:
+        return None
+    m_prop = re.search(r"(?:^|;)\s*background(?:-color)?\s*:\s*([^;]+)", style_str, flags=re.IGNORECASE)
+    if not m_prop:
+        return None
+    val = m_prop.group(1).strip()
+    if not val or "url(" in val.lower() or "transparent" in val.lower():
+        return None
+    m_hex = _CSS_HEX_COLOR_RE.search(val)
+    if m_hex:
+        hx = m_hex.group(1)
+        if len(hx) == 3:
+            hx = "".join(c * 2 for c in hx)
+        return hx.upper()
+    m_rgb = _CSS_RGB_COLOR_RE.search(val)
+    if m_rgb:
+        try:
+            r, g, b = (max(0, min(255, int(m_rgb.group(i)))) for i in (1, 2, 3))
+            return f"{r:02X}{g:02X}{b:02X}"
+        except ValueError:
+            return None
+    return None
+
+
+def _safe_export_href(raw_href: str) -> Optional[str]:
+    if not raw_href:
+        return None
+    cleaned = re.sub(r"[\x00-\x20\x7f]+", "", raw_href).strip()
+    if _SAFE_EXPORT_HREF_RE.match(cleaned):
+        return raw_href.strip()
+    return None
 
 
 def _parse_css_color(style_str: str) -> Optional[Tuple[int, int, int]]:
@@ -131,11 +176,13 @@ class _RichHTMLDocParser(HTMLParser):
         self._code_depth: int = 0
         self._math_depth: int = 0
         self._span_stack: List[Dict[str, Any]] = []
+        self._href_stack: List[Optional[str]] = []
 
-        # List nesting stack: list of {"ordered": bool, "count": int}
+        # List nesting stack: list of {"ordered": bool, "count": int, "todo": bool}
         self._list_stack: List[Dict[str, Any]] = []
+        self._li_checked: Optional[bool] = None
 
-        # Table parsing state (supports true 2D colspan + rowspan occupancy grid)
+        # Table parsing state (supports true 2D colspan + rowspan occupancy grid + rich cell runs)
         self._in_table: bool = False
         self._in_thead: bool = False
         self._in_caption: bool = False
@@ -146,9 +193,10 @@ class _RichHTMLDocParser(HTMLParser):
         self._cell_colspan: int = 1
         self._cell_rowspan: int = 1
         self._cell_buf: List[str] = []
-        self._current_row: List[Tuple[str, bool, int, int]] = []
-        self._header_rows: List[List[Tuple[str, bool, int, int]]] = []
-        self._body_rows: List[List[Tuple[str, bool, int, int]]] = []
+        self._cell_runs: List[Tuple[str, Dict[str, Any]]] = []
+        self._current_row: List[Tuple[str, List[Tuple[str, Dict[str, Any]]], bool, int, int]] = []
+        self._header_rows: List[List[Tuple[str, List[Tuple[str, Dict[str, Any]]], bool, int, int]]] = []
+        self._body_rows: List[List[Tuple[str, List[Tuple[str, Dict[str, Any]]], bool, int, int]]] = []
 
     def _current_style(self) -> Dict[str, Any]:
         is_chip = any(sp.get("kind") == "chip" for sp in self._span_stack)
@@ -157,11 +205,19 @@ class _RichHTMLDocParser(HTMLParser):
         is_math = self._math_depth > 0 or any(sp.get("kind") == "math" for sp in self._span_stack)
         color_rgb: Optional[Tuple[int, int, int]] = None
         font_size_pt: Optional[float] = None
+        bg_hex: Optional[str] = None
         for sp in reversed(self._span_stack):
             if color_rgb is None and sp.get("color"):
                 color_rgb = sp["color"]
             if font_size_pt is None and sp.get("font_size_pt"):
                 font_size_pt = sp["font_size_pt"]
+            if bg_hex is None and sp.get("bg_hex"):
+                bg_hex = sp["bg_hex"]
+        active_href: Optional[str] = None
+        for h in reversed(self._href_stack):
+            if h:
+                active_href = h
+                break
         st: Dict[str, Any] = {
             "bold": self._bold_depth > 0 or is_chip or is_blank,
             "italic": self._italic_depth > 0 or is_math,
@@ -179,6 +235,10 @@ class _RichHTMLDocParser(HTMLParser):
             st["color_rgb"] = color_rgb
         if font_size_pt is not None:
             st["font_size_pt"] = font_size_pt
+        if bg_hex is not None:
+            st["bg_hex"] = bg_hex
+        if active_href is not None:
+            st["href"] = active_href
         return st
 
     def _append_run(self, text: str, style_override: Optional[Dict[str, Any]] = None) -> None:
@@ -188,7 +248,14 @@ class _RichHTMLDocParser(HTMLParser):
             self._caption_buf.append(text)
             return
         if self._in_cell:
-            self._cell_buf.append(text)
+            cleaned = _sanitize_export_text(text)
+            self._cell_buf.append(cleaned)
+            style = style_override if style_override is not None else self._current_style()
+            if self._cell_runs and self._cell_runs[-1][1] == style:
+                prev_t, prev_s = self._cell_runs[-1]
+                self._cell_runs[-1] = (prev_t + cleaned, prev_s)
+            else:
+                self._cell_runs.append((cleaned, style))
             return
         if self._in_table:
             # Ignore stray whitespace between table structural tags
@@ -236,16 +303,20 @@ class _RichHTMLDocParser(HTMLParser):
         elif ctype == "list_item":
             compacted = self._compact_runs(self._runs)
             if compacted:
-                top_list = self._list_stack[-1] if self._list_stack else {"ordered": False, "count": 1}
+                top_list = self._list_stack[-1] if self._list_stack else {"ordered": False, "count": 1, "todo": False}
+                is_todo = (self._li_checked is not None) or bool(top_list.get("todo"))
                 self.nodes.append(
                     {
                         "type": "list_item",
                         "ordered": bool(top_list["ordered"]),
                         "index": int(top_list["count"]),
+                        "todo": is_todo,
+                        "checked": bool(self._li_checked) if self._li_checked is not None else False,
                         "runs": compacted,
                         "align": align,
                     }
                 )
+            self._li_checked = None
         else:
             box_kind = (
                 "callout"
@@ -286,11 +357,23 @@ class _RichHTMLDocParser(HTMLParser):
         raw = _sanitize_export_text(raw)
         lines = [re.sub(r"\s+", " ", ln).strip() for ln in raw.splitlines()]
         cell_text = "\n".join(ln for ln in lines if ln)
-        self._current_row.append((cell_text, self._cell_is_th, self._cell_colspan, self._cell_rowspan))
+        compacted_runs = self._compact_runs(self._cell_runs)
+        self._current_row.append((cell_text, compacted_runs, self._cell_is_th, self._cell_colspan, self._cell_rowspan))
         self._cell_buf = []
+        self._cell_runs = []
         self._cell_colspan = 1
         self._cell_rowspan = 1
         self._in_cell = False
+        # Guard against unclosed inline tags leaking across cells
+        self._bold_depth = 0
+        self._italic_depth = 0
+        self._underline_depth = 0
+        self._strike_depth = 0
+        self._sup_depth = 0
+        self._sub_depth = 0
+        self._code_depth = 0
+        self._span_stack = []
+        self._href_stack = []
 
     def _flush_row(self) -> None:
         if self._in_cell:
@@ -298,8 +381,8 @@ class _RichHTMLDocParser(HTMLParser):
         if not self._in_row:
             return
         if self._current_row:
-            all_th = all(c[1] for c in self._current_row)
-            has_content = any(c[0].strip() for c in self._current_row) or any(c[2] > 1 or c[3] > 1 for c in self._current_row)
+            all_th = all(c[2] for c in self._current_row)
+            has_content = any(c[0].strip() for c in self._current_row) or any(c[3] > 1 or c[4] > 1 for c in self._current_row)
             if has_content:
                 if self._in_thead or (not self._header_rows and not self._body_rows and all_th):
                     self._header_rows.append(list(self._current_row))
@@ -318,8 +401,9 @@ class _RichHTMLDocParser(HTMLParser):
         header_row_count = len(self._header_rows) if self._header_rows else (1 if raw_rows else 0)
 
         if raw_rows:
-            # Build exact 2D occupancy grid supporting arbitrary colspan & rowspan merges
+            # Build exact 2D occupancy grid supporting arbitrary colspan & rowspan merges + rich cell runs
             grid: Dict[Tuple[int, int], str] = {}
+            grid_runs: Dict[Tuple[int, int], List[Tuple[str, Dict[str, Any]]]] = {}
             occupied: set = set()
             raw_merges: List[Tuple[int, int, int, int]] = []
             max_col_seen = 0
@@ -327,17 +411,19 @@ class _RichHTMLDocParser(HTMLParser):
 
             for r_idx, r_cells in enumerate(raw_rows):
                 c_idx = 0
-                for text, _is_th, cs, rs in r_cells:
+                for text, c_runs, _is_th, cs, rs in r_cells:
                     while (r_idx, c_idx) in occupied:
                         c_idx += 1
                     cs_clamped = max(1, min(cs, 16))
                     rs_clamped = max(1, min(rs, 32))
                     grid[(r_idx, c_idx)] = text
+                    grid_runs[(r_idx, c_idx)] = c_runs
                     for rr in range(r_idx, r_idx + rs_clamped):
                         for cc in range(c_idx, c_idx + cs_clamped):
                             occupied.add((rr, cc))
                             if (rr, cc) != (r_idx, c_idx):
                                 grid.setdefault((rr, cc), "")
+                                grid_runs.setdefault((rr, cc), [])
                     if cs_clamped > 1 or rs_clamped > 1:
                         raw_merges.append((r_idx, c_idx, r_idx + rs_clamped - 1, c_idx + cs_clamped - 1))
                     if c_idx + cs_clamped > max_col_seen:
@@ -354,6 +440,10 @@ class _RichHTMLDocParser(HTMLParser):
                     [grid.get((r, c), "") for c in range(max_col_seen)]
                     for r in range(max_row_seen)
                 ]
+                runs_matrix = [
+                    [grid_runs.get((r, c), []) for c in range(max_col_seen)]
+                    for r in range(max_row_seen)
+                ]
                 clamped_merges = [
                     (r0, c0, min(r1, max_row_seen - 1), min(c1, max_col_seen - 1))
                     for (r0, c0, r1, c1) in raw_merges
@@ -366,6 +456,7 @@ class _RichHTMLDocParser(HTMLParser):
                         "rows": matrix[1:],
                         "merges": clamped_merges,
                         "header_row_count": max(1, min(header_row_count, max_row_seen)),
+                        "cell_runs_matrix": runs_matrix,
                     }
                 )
 
@@ -435,14 +526,55 @@ class _RichHTMLDocParser(HTMLParser):
                 self._cell_colspan = max(1, min(cs, 16))
                 self._cell_rowspan = max(1, min(rs, 32))
                 self._cell_buf = []
-            elif t == "br" and self._in_cell:
-                self._cell_buf.append("\n")
-            elif t == "span" and ("plate-math" in cls or attr_map.get("data-tex")) and self._in_cell:
-                tex = (attr_map.get("data-tex") or "").strip()
-                if tex:
-                    self._cell_buf.append(tex)
-                    self._skip_depth = 1
-                    self._skip_tag_stack.append(t)
+                self._cell_runs = []
+            elif self._in_cell:
+                if t == "br":
+                    self._append_run("\n", style_override={})
+                elif t in {"strong", "b"}:
+                    self._bold_depth += 1
+                elif t in {"em", "i"}:
+                    self._italic_depth += 1
+                elif t == "u":
+                    self._underline_depth += 1
+                elif t in {"s", "del", "strike"}:
+                    self._strike_depth += 1
+                elif t == "sup":
+                    self._sup_depth += 1
+                elif t == "sub":
+                    self._sub_depth += 1
+                elif t == "code":
+                    self._code_depth += 1
+                elif t == "a":
+                    self._href_stack.append(_safe_export_href(attr_map.get("href") or ""))
+                elif t in {"span", "mark", "font"}:
+                    if "plate-math" in cls or attr_map.get("data-tex"):
+                        tex = (attr_map.get("data-tex") or "").strip()
+                        if tex:
+                            st = self._current_style()
+                            st["math"] = True
+                            st["italic"] = True
+                            self._append_run(tex, style_override=st)
+                            self._skip_depth = 1
+                            self._skip_tag_stack.append(t)
+                            return
+                    style_s = attr_map.get("style") or ""
+                    sp_info: Dict[str, Any] = {"kind": ""}
+                    if "slot-chip" in cls:
+                        sp_info["kind"] = "chip"
+                    elif "cite-pill" in cls:
+                        sp_info["kind"] = "cite"
+                    elif "blank-inline" in cls or attr_map.get("data-blank"):
+                        sp_info["kind"] = "blank"
+                    col_rgb = _parse_css_color(style_s)
+                    if col_rgb is not None:
+                        sp_info["color"] = col_rgb
+                    bg_h = _parse_css_bg_hex(style_s) or ("FEF08A" if t == "mark" else None)
+                    if bg_h:
+                        sp_info["bg_hex"] = bg_h
+                    fs_pt = _parse_css_font_size_pt(style_s)
+                    if fs_pt is not None:
+                        sp_info["font_size_pt"] = fs_pt
+                    self._span_stack.append(sp_info)
             return
 
         # Plate block equation: <div class="plate-equation" data-tex="...">
@@ -501,19 +633,36 @@ class _RichHTMLDocParser(HTMLParser):
             al = _parse_css_align(attr_map)
             if al:
                 self._container_align = al
+        elif t == "hr":
+            self._flush_inline()
+            self.nodes.append({"type": "hr"})
         elif t == "ul":
             self._flush_inline()
-            self._list_stack.append({"ordered": False, "count": 0})
+            is_todo_ul = ("plate-todo-list" in cls) or ("todo" in cls) or ("task-list" in cls)
+            self._list_stack.append({"ordered": False, "count": 0, "todo": is_todo_ul})
         elif t == "ol":
             self._flush_inline()
-            self._list_stack.append({"ordered": True, "count": 0})
+            self._list_stack.append({"ordered": True, "count": 0, "todo": False})
         elif t == "li":
             self._flush_inline()
             if not self._list_stack:
-                self._list_stack.append({"ordered": False, "count": 0})
+                self._list_stack.append({"ordered": False, "count": 0, "todo": False})
             self._list_stack[-1]["count"] += 1
             self._container_type = "list_item"
             self._container_align = _parse_css_align(attr_map)
+            dc = attr_map.get("data-checked")
+            if dc is not None and dc != "":
+                self._li_checked = dc.strip().lower() in {"true", "1", "yes", "checked"}
+            elif self._list_stack[-1].get("todo"):
+                self._li_checked = False
+            else:
+                self._li_checked = None
+        elif t == "input":
+            if (attr_map.get("type") or "").strip().lower() == "checkbox":
+                is_chk = ("checked" in attr_map) and (attr_map["checked"].strip().lower() != "false")
+                self._li_checked = is_chk
+        elif t == "a":
+            self._href_stack.append(_safe_export_href(attr_map.get("href") or ""))
         elif t in {"strong", "b"}:
             self._bold_depth += 1
         elif t in {"em", "i"}:
@@ -553,6 +702,9 @@ class _RichHTMLDocParser(HTMLParser):
             col_rgb = _parse_css_color(style_s)
             if col_rgb is not None:
                 sp_info["color"] = col_rgb
+            bg_h = _parse_css_bg_hex(style_s) or ("FEF08A" if t == "mark" else None)
+            if bg_h:
+                sp_info["bg_hex"] = bg_h
             fs_pt = _parse_css_font_size_pt(style_s)
             if fs_pt is not None:
                 sp_info["font_size_pt"] = fs_pt
@@ -587,8 +739,27 @@ class _RichHTMLDocParser(HTMLParser):
                 self._flush_row()
             elif t in {"td", "th"}:
                 self._flush_cell()
-            elif t in {"p", "div", "li"} and self._in_cell:
-                self._cell_buf.append("\n")
+            elif self._in_cell:
+                if t in {"p", "div", "li"}:
+                    self._append_run("\n", style_override={})
+                elif t in {"strong", "b"} and self._bold_depth > 0:
+                    self._bold_depth -= 1
+                elif t in {"em", "i"} and self._italic_depth > 0:
+                    self._italic_depth -= 1
+                elif t == "u" and self._underline_depth > 0:
+                    self._underline_depth -= 1
+                elif t in {"s", "del", "strike"} and self._strike_depth > 0:
+                    self._strike_depth -= 1
+                elif t == "sup" and self._sup_depth > 0:
+                    self._sup_depth -= 1
+                elif t == "sub" and self._sub_depth > 0:
+                    self._sub_depth -= 1
+                elif t == "code" and self._code_depth > 0:
+                    self._code_depth -= 1
+                elif t == "a" and self._href_stack:
+                    self._href_stack.pop()
+                elif t in {"span", "mark", "font"} and self._span_stack:
+                    self._span_stack.pop()
             return
 
         if t == "blockquote":
@@ -636,6 +807,9 @@ class _RichHTMLDocParser(HTMLParser):
         elif t == "code":
             if self._code_depth > 0:
                 self._code_depth -= 1
+        elif t == "a":
+            if self._href_stack:
+                self._href_stack.pop()
         elif t in {"span", "mark", "font"}:
             if self._span_stack:
                 self._span_stack.pop()
@@ -655,8 +829,11 @@ class _RichHTMLDocParser(HTMLParser):
 def _parse_block_html_to_nodes(html_str: str, slots_map: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Render live slot-chip values and parse block HTML into structured Word nodes."""
     rendered, _ = calc_mod.render_slot_chips_in_html(html_str or "", slots_map)
+    # Strip paired/unclosed dangerous blocks (including inner text) BEFORE standalone/malformed tags
+    cleaned = _PAIRED_DANGEROUS_BLOCK_RE.sub("", rendered)
+    cleaned = _MALFORMED_EXPORT_TAG_RE.sub("", cleaned)
     parser = _RichHTMLDocParser()
-    parser.feed(rendered)
+    parser.feed(cleaned)
     parser.close()
     return parser.finalize()
 
@@ -700,12 +877,105 @@ def _style_box_paragraph(paragraph: Any, box_kind: str) -> None:
     pPr.append(shd)
 
 
-def _apply_styled_runs(paragraph: Any, runs: List[Tuple[str, Dict[str, Any]]]) -> None:
+def _set_run_shading(run: Any, fill_hex: str) -> None:
+    rpr = run._r.get_or_add_rPr()
+    shd = OxmlElement("w:shd")
+    shd.set(qn("w:val"), "clear")
+    shd.set(qn("w:color"), "auto")
+    shd.set(qn("w:fill"), fill_hex)
+    rpr.append(shd)
+
+
+def _add_hyperlink_run(
+    paragraph: Any,
+    text: str,
+    href: str,
+    st: Dict[str, Any],
+    default_size_pt: Optional[float] = None,
+    default_bold: bool = False,
+    force_white: bool = False,
+) -> None:
+    """Append a real OOXML <w:hyperlink> with external HYPERLINK relationship to paragraph."""
+    try:
+        r_id = paragraph.part.relate_to(href, DOCX_REL_TYPE.HYPERLINK, is_external=True)
+    except Exception:
+        r = paragraph.add_run(f"{text} ({href})")
+        r.underline = True
+        r.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF) if force_white else RGBColor(0x1D, 0x4E, 0xD8)
+        if default_size_pt:
+            r.font.size = Pt(default_size_pt)
+        return
+
+    hl = OxmlElement("w:hyperlink")
+    hl.set(qn("r:id"), r_id)
+    w_r = OxmlElement("w:r")
+    rpr = OxmlElement("w:rPr")
+
+    if st.get("bold") or default_bold:
+        rpr.append(OxmlElement("w:b"))
+    if st.get("italic"):
+        rpr.append(OxmlElement("w:i"))
+    u_el = OxmlElement("w:u")
+    u_el.set(qn("w:val"), "single")
+    rpr.append(u_el)
+    if st.get("strike"):
+        rpr.append(OxmlElement("w:strike"))
+
+    col_el = OxmlElement("w:color")
+    col_el.set(qn("w:val"), "FFFFFF" if force_white else "1D4ED8")
+    rpr.append(col_el)
+
+    sz_pt = float(st["font_size_pt"]) if st.get("font_size_pt") else default_size_pt
+    if sz_pt:
+        sz_half = str(int(round(sz_pt * 2)))
+        sz_el = OxmlElement("w:sz")
+        sz_el.set(qn("w:val"), sz_half)
+        rpr.append(sz_el)
+        szcs_el = OxmlElement("w:szCs")
+        szcs_el.set(qn("w:val"), sz_half)
+        rpr.append(szcs_el)
+
+    if st.get("bg_hex"):
+        shd = OxmlElement("w:shd")
+        shd.set(qn("w:val"), "clear")
+        shd.set(qn("w:color"), "auto")
+        shd.set(qn("w:fill"), str(st["bg_hex"]))
+        rpr.append(shd)
+
+    w_r.append(rpr)
+    w_t = OxmlElement("w:t")
+    w_t.set(qn("xml:space"), "preserve")
+    w_t.text = text
+    w_r.append(w_t)
+    hl.append(w_r)
+    paragraph._p.append(hl)
+
+
+def _apply_styled_runs(
+    paragraph: Any,
+    runs: List[Tuple[str, Dict[str, Any]]],
+    *,
+    default_size_pt: Optional[float] = None,
+    default_bold: bool = False,
+    default_color_rgb: Optional[Tuple[int, int, int]] = None,
+    force_white: bool = False,
+) -> None:
     for txt, st in runs:
         if not txt:
             continue
+        if st.get("href"):
+            _add_hyperlink_run(
+                paragraph,
+                txt,
+                str(st["href"]),
+                st,
+                default_size_pt=default_size_pt,
+                default_bold=default_bold,
+                force_white=force_white,
+            )
+            continue
         r = paragraph.add_run(txt)
-        if st.get("bold"):
+        if st.get("bold") or default_bold:
             r.bold = True
         if st.get("italic"):
             r.italic = True
@@ -719,12 +989,16 @@ def _apply_styled_runs(paragraph: Any, runs: List[Tuple[str, Dict[str, Any]]]) -
             r.font.subscript = True
         if st.get("code"):
             r.font.name = "Consolas"
-            r.font.color.rgb = RGBColor(0x1E, 0x3A, 0x5F)
+            if not force_white:
+                r.font.color.rgb = RGBColor(0x1E, 0x3A, 0x5F)
         elif st.get("math"):
             r.font.name = "Cambria Math"
             r.italic = True
-            r.font.color.rgb = RGBColor(0x1D, 0x35, 0x57)
-        if st.get("chip"):
+            if not force_white:
+                r.font.color.rgb = RGBColor(0x1D, 0x35, 0x57)
+        if force_white:
+            r.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+        elif st.get("chip"):
             r.font.color.rgb = RGBColor(0x29, 0x46, 0x54)
         elif st.get("blank"):
             r.font.color.rgb = RGBColor(0x9E, 0x3D, 0x1C)
@@ -733,8 +1007,14 @@ def _apply_styled_runs(paragraph: Any, runs: List[Tuple[str, Dict[str, Any]]]) -
         elif st.get("color_rgb") and not st.get("code") and not st.get("math"):
             cr, cg, cb = st["color_rgb"]
             r.font.color.rgb = RGBColor(cr, cg, cb)
+        elif default_color_rgb is not None:
+            r.font.color.rgb = RGBColor(*default_color_rgb)
+        if st.get("bg_hex"):
+            _set_run_shading(r, str(st["bg_hex"]))
         if st.get("font_size_pt"):
             r.font.size = Pt(float(st["font_size_pt"]))
+        elif default_size_pt is not None:
+            r.font.size = Pt(default_size_pt)
 
 
 def _render_html_block_to_docx(
@@ -776,11 +1056,27 @@ def _render_html_block_to_docx(
             r_eq.font.name = "Cambria Math"
             r_eq.font.color.rgb = RGBColor(0x1D, 0x35, 0x57)
             last_was_table_caption = False
+        elif ntype == "hr":
+            p_hr = doc.add_paragraph()
+            p_hr.paragraph_format.first_line_indent = Cm(0)
+            p_hr.paragraph_format.space_before = Pt(4)
+            p_hr.paragraph_format.space_after = Pt(6)
+            pPr = p_hr._p.get_or_add_pPr()
+            pBdr = OxmlElement("w:pBdr")
+            bottom = OxmlElement("w:bottom")
+            bottom.set(qn("w:val"), "single")
+            bottom.set(qn("w:sz"), "6")
+            bottom.set(qn("w:space"), "1")
+            bottom.set(qn("w:color"), "CBD5E1")
+            pBdr.append(bottom)
+            pPr.append(pBdr)
+            last_was_table_caption = False
         elif ntype == "table":
             headers = node.get("headers") or []
             rows = node.get("rows") or []
             merges = node.get("merges") or []
             hdr_cnt = int(node.get("header_row_count") or 1)
+            cell_runs_matrix = node.get("cell_runs_matrix")
             if headers:
                 if chapter_num is not None and table_counter is not None:
                     table_counter[chapter_num] = table_counter.get(chapter_num, 0) + 1
@@ -795,18 +1091,34 @@ def _render_html_block_to_docx(
                         r_cap.bold = True
                         r_cap.font.size = Pt(10)
                         _set_run_east_asia_font(r_cap, "黑体")
-                _add_styled_table(doc, headers, rows, merges=merges, header_row_count=hdr_cnt)
+                _add_styled_table(
+                    doc,
+                    headers,
+                    rows,
+                    merges=merges,
+                    header_row_count=hdr_cnt,
+                    cell_runs_matrix=cell_runs_matrix,
+                )
                 sp = doc.add_paragraph("")
                 sp.paragraph_format.space_after = Pt(4)
             last_was_table_caption = False
         elif ntype == "list_item":
-            style_name = "List Number" if node.get("ordered") else "List Bullet"
-            try:
-                p = doc.add_paragraph(style=style_name)
-            except Exception:
+            if node.get("todo"):
                 p = doc.add_paragraph()
-                prefix = f"{node.get('index', 1)}. " if node.get("ordered") else "• "
-                p.add_run(prefix)
+                p.paragraph_format.left_indent = Cm(0.74)
+                p.paragraph_format.first_line_indent = Cm(0)
+                chk_mark = "☑ " if node.get("checked") else "☐ "
+                r_chk = p.add_run(chk_mark)
+                r_chk.bold = True
+                r_chk.font.color.rgb = RGBColor(0x29, 0x46, 0x54)
+            else:
+                style_name = "List Number" if node.get("ordered") else "List Bullet"
+                try:
+                    p = doc.add_paragraph(style=style_name)
+                except Exception:
+                    p = doc.add_paragraph()
+                    prefix = f"{node.get('index', 1)}. " if node.get("ordered") else "• "
+                    p.add_run(prefix)
             _apply_styled_runs(p, node.get("runs") or [])
             _apply_paragraph_align(p, node.get("align"))
             p.paragraph_format.space_after = Pt(3)
@@ -1149,12 +1461,43 @@ def _render_standard_schedule(doc: Any, schedule: Dict[str, Any]) -> None:
         _set_run_east_asia_font(r_note, "仿宋")
 
 
+def _populate_table_cell(
+    cell: Any,
+    plain_text: str,
+    cell_runs: Optional[List[Tuple[str, Dict[str, Any]]]],
+    *,
+    is_hdr: bool,
+    bg_hex: str,
+) -> None:
+    """Populate a Word table cell preserving rich inline runs (bold/italic/underline/color/hyperlink/SlotChip)."""
+    _set_cell_shading(cell, bg_hex)
+    if cell_runs:
+        cell.text = ""
+        p0 = cell.paragraphs[0]
+        _apply_styled_runs(
+            p0,
+            cell_runs,
+            default_size_pt=9.5,
+            default_bold=is_hdr,
+            force_white=is_hdr,
+        )
+    else:
+        cell.text = _sanitize_export_text(str(plain_text))
+        for p in cell.paragraphs:
+            for r in p.runs:
+                r.font.size = Pt(9.5)
+                if is_hdr:
+                    r.bold = True
+                    r.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+
+
 def _add_styled_table(
     doc: Any,
     headers: List[str],
     rows: List[List[str]],
     merges: Optional[List[Tuple[int, int, int, int]]] = None,
     header_row_count: int = 1,
+    cell_runs_matrix: Optional[List[List[List[Tuple[str, Dict[str, Any]]]]]] = None,
 ) -> Any:
     ncols = max([len(headers)] + [len(r) for r in rows]) if (headers or rows) else 0
     if ncols <= 0:
@@ -1168,19 +1511,26 @@ def _add_styled_table(
     table.style = "Table Grid"
     table.alignment = WD_TABLE_ALIGNMENT.CENTER
 
+    def _get_cell_runs(r_i: int, c_i: int) -> Optional[List[Tuple[str, Dict[str, Any]]]]:
+        if not cell_runs_matrix or r_i >= len(cell_runs_matrix):
+            return None
+        row_r = cell_runs_matrix[r_i]
+        if c_i >= len(row_r):
+            return None
+        return row_r[c_i] or None
+
     for r_idx in range(total_rows):
         is_hdr = r_idx < hdr_cnt
         bg = "294654" if is_hdr else ("F5F7F9" if (r_idx - hdr_cnt) % 2 == 1 else "FFFFFF")
         rcells = table.rows[r_idx].cells
         for c_idx in range(ncols):
-            rcells[c_idx].text = _sanitize_export_text(str(all_matrix[r_idx][c_idx]))
-            _set_cell_shading(rcells[c_idx], bg)
-            for p in rcells[c_idx].paragraphs:
-                for r in p.runs:
-                    r.font.size = Pt(9.5)
-                    if is_hdr:
-                        r.bold = True
-                        r.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+            _populate_table_cell(
+                rcells[c_idx],
+                str(all_matrix[r_idx][c_idx]),
+                _get_cell_runs(r_idx, c_idx),
+                is_hdr=is_hdr,
+                bg_hex=bg,
+            )
 
     if merges:
         for r0, c0, r1, c1 in merges:
@@ -1188,19 +1538,19 @@ def _add_styled_table(
                 continue
             if r0 == r1 and c0 == c1:
                 continue
-            origin_txt = _sanitize_export_text(str(all_matrix[r0][c0]))
+            origin_txt = str(all_matrix[r0][c0])
+            origin_runs = _get_cell_runs(r0, c0)
             is_hdr = r0 < hdr_cnt
             bg = "294654" if is_hdr else ("F5F7F9" if (r0 - hdr_cnt) % 2 == 1 else "FFFFFF")
             try:
                 merged_cell = table.cell(r0, c0).merge(table.cell(r1, c1))
-                merged_cell.text = origin_txt
-                _set_cell_shading(merged_cell, bg)
-                for p in merged_cell.paragraphs:
-                    for r in p.runs:
-                        r.font.size = Pt(9.5)
-                        if is_hdr:
-                            r.bold = True
-                            r.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+                _populate_table_cell(
+                    merged_cell,
+                    origin_txt,
+                    origin_runs,
+                    is_hdr=is_hdr,
+                    bg_hex=bg,
+                )
             except Exception:
                 continue
     return table

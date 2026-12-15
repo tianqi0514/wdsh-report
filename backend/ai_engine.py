@@ -3775,7 +3775,8 @@ class AIEngine:
         elif act == "compliance_rewrite":
             user_prompt = (
                 "请严格依据下方权威标准条文图谱（遵循「地方严于国标优先」与最新强条替代规则），对目标可研正文段进行合规改写，彻底清除废止标准号、过时口径或禁用词，并补充规范符合性结论。\n"
-                "硬性约束：保留并正确封装 `<span class=\"slot-chip\" data-slot-key=\"...\">` 与 `<span class=\"cite-pill\" data-ref-id=\"...\">`，严禁编造缺失参数。\n"
+                "硬性约束：保留并正确封装 `<span class=\"slot-chip\" data-slot-key=\"...\">` 与 `<span class=\"cite-pill\" data-ref-id=\"...\">`，严禁编造缺失参数；"
+                "若原文数值与【已确认参数】存在口径冲突，直接采用【已确认参数】完成改写，避免冗长反复推导。\n"
                 + (f"合规重点：{extra_instr}\n" if extra_instr else "")
                 + sel_sec
                 + f"\n【原文 HTML（{cid} | {blk.get('title', '')}）】\n{orig_html}\n\n"
@@ -3784,7 +3785,7 @@ class AIEngine:
                 f"【已采纳规范】\n{ref_lines}{graph_sec}\n\n"
                 "请只输出合规改写后的完整正文 HTML（`<p>`/`<ul>`/`<table>`），不要 Markdown 代码块。"
             )
-            max_toks = 3072
+            max_toks = 4096
         elif act == "strengthen_clause":
             user_prompt = (
                 "请基于下方权威标准条文图谱中的强制性/控制性条款，对目标正文段进行「基于强条补强」：在关键建设指标与技术方案处嵌入精准的 `<span class=\"cite-pill\" data-ref-id=\"...\">标准号 §条款</span>` 依据标签及定量达标校核句。\n"
@@ -3797,7 +3798,7 @@ class AIEngine:
                 f"【已采纳规范】\n{ref_lines}{graph_sec}\n\n"
                 "请只输出补强后的完整正文 HTML（`<p>`/`<ul>`/`<table>`），不要 Markdown 代码块。"
             )
-            max_toks = 3072
+            max_toks = 4096
         else:
             user_prompt = (
                 f"请严格按以下修订指令改写目标可研正文块：{extra_instr or '提升专业可研表述规范性与数据严谨度'}\n"
@@ -3926,26 +3927,9 @@ class AIEngine:
             "custom": "AI 定向改写",
         }.get(act, "AI 改写")
 
-        # Preview mode: never overwrite html_content; on locked blocks attach V7 suggestion card too
+        # Preview mode: strictly READ-ONLY on SQLite (NEVER mutate html_content, raw_summary_html, is_collapsed, or suggestion!)
         if mode == "preview":
-            suggestion = None
-            refreshed = blk
-            if is_locked and act != "simplify":
-                suggestion = {
-                    "id": f"sug-rw-{uuid.uuid4().hex[:8]}",
-                    "reason": f"{act_lbl}建议{('：' + extra_instr[:60]) if extra_instr else ''}",
-                    "old_excerpt": _trim_on_sentence(orig_plain, 180),
-                    "new_excerpt": _trim_on_sentence(_strip_html(new_html), 220),
-                    "proposed_html": new_html,
-                    "changed_slots": list(blk.get("slot_keys") or []),
-                    "verdict": act,
-                    "source": "plate_ai",
-                    "model": used_model,
-                    "created_at": _now_iso(),
-                }
-                self.db.set_block_suggestion(project_id, block_id, suggestion)
-                refreshed = self.db.get_block(project_id, block_id) or blk
-            msg = f"✨ 已由 {used_model} 生成「{act_lbl}」预览（未直接覆写原文）。"
+            msg = f"✨ 已由 {used_model} 生成「{act_lbl}」只读预览（未改动数据库与原文）。"
             return {
                 "ok": True,
                 "action": act,
@@ -3955,13 +3939,48 @@ class AIEngine:
                 "locked_protected": is_locked,
                 "original_html": orig_html,
                 "proposed_html": new_html,
+                "block": blk,
+                "suggestion": None,
+                "reply": msg,
+                "message": msg,
+            }
+
+        # Strict V7 invariant for ALL commit actions (including simplify!) on locked=1 blocks:
+        # NEVER overwrite html_content OR silently mutate raw_summary_html / is_collapsed!
+        if is_locked:
+            reason_suffix = "（V7 锁保护，采纳后将替换为精炼版本）" if act == "simplify" else ""
+            suggestion = {
+                "id": f"sug-rw-{uuid.uuid4().hex[:8]}",
+                "reason": f"{act_lbl}建议{reason_suffix}{('：' + extra_instr[:60]) if extra_instr else ''}",
+                "old_excerpt": _trim_on_sentence(orig_plain, 180),
+                "new_excerpt": _trim_on_sentence(_strip_html(new_html), 220),
+                "proposed_html": new_html,
+                "changed_slots": list(blk.get("slot_keys") or []),
+                "verdict": act,
+                "source": "plate_ai",
+                "model": used_model,
+                "created_at": _now_iso(),
+            }
+            self.db.set_block_suggestion(project_id, block_id, suggestion)
+            refreshed = self.db.get_block(project_id, block_id) or blk
+            msg = f"🔒 块「{blk.get('title')}」已人工锁定，已遵守 V7 保护锁生成红绿改写建议卡供您审定（未改动原文与折叠态）。"
+            return {
+                "ok": True,
+                "action": act,
+                "apply_mode": "commit",
+                "block_id": block_id,
+                "model": used_model,
+                "locked_protected": True,
+                "original_html": orig_html,
+                "proposed_html": new_html,
+                "summary_html": new_html if act == "simplify" else None,
                 "block": refreshed,
                 "suggestion": suggestion,
                 "reply": msg,
                 "message": msg,
             }
 
-        # Action: simplify -> store crisp AI summary in raw_summary_html & collapse (V7-safe: never touches html_content!)
+        # Action: simplify on unlocked block -> store crisp AI summary in raw_summary_html & collapse
         if act == "simplify":
             updated_blk = self.db.upsert_block(
                 project_id,
@@ -3985,44 +4004,12 @@ class AIEngine:
                 "action": act,
                 "block_id": block_id,
                 "model": used_model,
-                "locked_protected": is_locked,
+                "locked_protected": False,
                 "block": updated_blk,
                 "summary_html": new_html,
                 "proposed_html": new_html,
                 "original_html": orig_html,
                 "suggestion": None,
-                "reply": msg,
-                "message": msg,
-            }
-
-        # Actions: expand / fill_blank / continue / polish / compliance_rewrite / strengthen_clause / custom
-        if is_locked:
-            # STRICT V7 INVARIANT: NEVER overwrite locked html_content — attach non-destructive suggestion_json!
-            suggestion = {
-                "id": f"sug-rw-{uuid.uuid4().hex[:8]}",
-                "reason": f"{act_lbl}建议{('：' + extra_instr[:60]) if extra_instr else ''}",
-                "old_excerpt": _trim_on_sentence(orig_plain, 180),
-                "new_excerpt": _trim_on_sentence(_strip_html(new_html), 220),
-                "proposed_html": new_html,
-                "changed_slots": list(blk.get("slot_keys") or []),
-                "verdict": act,
-                "source": "plate_ai",
-                "model": used_model,
-                "created_at": _now_iso(),
-            }
-            self.db.set_block_suggestion(project_id, block_id, suggestion)
-            refreshed = self.db.get_block(project_id, block_id) or blk
-            msg = f"🔒 块「{blk.get('title')}」已人工锁定，已遵守 V7 保护锁生成红绿改写建议卡供您审定。"
-            return {
-                "ok": True,
-                "action": act,
-                "block_id": block_id,
-                "model": used_model,
-                "locked_protected": True,
-                "original_html": orig_html,
-                "proposed_html": new_html,
-                "block": refreshed,
-                "suggestion": suggestion,
                 "reply": msg,
                 "message": msg,
             }
@@ -4135,6 +4122,7 @@ class AIEngine:
             "clause_refs_count": clause_refs_count,
         }
 
+        stream_max_tokens = max(4096, int(ctx["max_tokens"])) if act != "simplify" else max(1536, int(ctx["max_tokens"]))
         chunks: List[str] = []
         for evt in self._stream_deepseek_chunks(
             [
@@ -4143,7 +4131,7 @@ class AIEngine:
             ],
             model=self.fast_model,
             temperature=0.2,
-            max_tokens=ctx["max_tokens"],
+            max_tokens=stream_max_tokens,
             reasoning_effort="low",
         ):
             kind = evt.get("kind")
@@ -4160,6 +4148,32 @@ class AIEngine:
 
         raw_out = "".join(chunks).strip()
         new_html = self._postprocess_block_html(raw_out, ctx)
+
+        # Edge-case guard: if thinking stream exhausted budget with 0 content delta chunks,
+        # automatically recover once with a concise direct-output non-streaming call.
+        if not _strip_html(new_html):
+            try:
+                retry_resp, _ = self._call_deepseek(
+                    [
+                        {"role": "system", "content": ctx["system_prompt"]},
+                        {
+                            "role": "user",
+                            "content": ctx["user_prompt"]
+                            + "\n\n【重要】请大幅精简内部思考，直接输出改写后的完整纯 HTML 正文（`<p>`/`<ul>`/`<table>`）；若原文数值与已确认参数存在冲突，直接采用已确认参数即可，不要长篇推导。",
+                        },
+                    ],
+                    model=self.fast_model,
+                    temperature=0.15,
+                    max_tokens=max(6144, stream_max_tokens),
+                    reasoning_effort="low",
+                )
+                recovered = self._postprocess_block_html(retry_resp or "", ctx)
+                if _strip_html(recovered):
+                    new_html = recovered
+                    yield {"type": "delta", "text": new_html}
+            except Exception:
+                pass
+
         if not _strip_html(new_html):
             yield {"type": "error", "ok": False, "llm_error": "模型未返回有效正文内容", "message": "模型未返回有效正文内容"}
             return
@@ -4182,24 +4196,27 @@ class AIEngine:
         suggestion = None
         updated_blk = blk
 
-        # Strict V7 protection: locked blocks NEVER mutate html_content — attach non-destructive suggestion card!
-        if is_locked and act != "simplify":
-            suggestion = {
-                "id": f"sug-rw-{uuid.uuid4().hex[:8]}",
-                "reason": f"{act_lbl}建议{('：' + extra_instr[:60]) if extra_instr else ''}",
-                "old_excerpt": _trim_on_sentence(orig_plain, 180),
-                "new_excerpt": _trim_on_sentence(_strip_html(new_html), 220),
-                "proposed_html": new_html,
-                "changed_slots": list(blk.get("slot_keys") or []),
-                "verdict": act,
-                "source": "plate_ai",
-                "model": self.fast_model,
-                "created_at": _now_iso(),
-            }
-            self.db.set_block_suggestion(project_id, block_id, suggestion)
-            updated_blk = self.db.get_block(project_id, block_id) or blk
-        elif mode == "commit":
-            if act == "simplify":
+        # Preview mode MUST be strictly read-only on SQLite (ZERO set_block_suggestion / upsert_block calls!)
+        if mode == "commit":
+            if is_locked:
+                # Strict V7 protection for ALL commit actions (including simplify) on locked blocks:
+                # NEVER mutate html_content, raw_summary_html, or is_collapsed!
+                reason_suffix = "（V7 锁保护，采纳后将替换为精炼版本）" if act == "simplify" else ""
+                suggestion = {
+                    "id": f"sug-rw-{uuid.uuid4().hex[:8]}",
+                    "reason": f"{act_lbl}建议{reason_suffix}{('：' + extra_instr[:60]) if extra_instr else ''}",
+                    "old_excerpt": _trim_on_sentence(orig_plain, 180),
+                    "new_excerpt": _trim_on_sentence(_strip_html(new_html), 220),
+                    "proposed_html": new_html,
+                    "changed_slots": list(blk.get("slot_keys") or []),
+                    "verdict": act,
+                    "source": "plate_ai",
+                    "model": self.fast_model,
+                    "created_at": _now_iso(),
+                }
+                self.db.set_block_suggestion(project_id, block_id, suggestion)
+                updated_blk = self.db.get_block(project_id, block_id) or blk
+            elif act == "simplify":
                 updated_blk = self.db.upsert_block(
                     project_id,
                     {**blk, "raw_summary_html": new_html, "is_collapsed": 1},
@@ -4475,7 +4492,7 @@ class AIEngine:
                     model=use_model,
                     temperature=0.15,
                     max_tokens=1024,
-                    json_mode=True,
+                    expect_json=True,
                 )
                 raw_parsed = _extract_json_blob(resp or "")
                 parsed = raw_parsed if isinstance(raw_parsed, dict) else {}
@@ -4509,13 +4526,18 @@ class AIEngine:
 
         # ---- Branch 2: table ----
         if tool_name == "table":
+            src_html = block_html or (str(blk.get("html_content") or "") if blk else "")
+            tbl_match = re.search(r"<table\b[^>]*>.*?</table>", src_html, flags=re.IGNORECASE | re.DOTALL)
+            tbl_html_ctx = tbl_match.group(0)[:2400] if tbl_match else ""
             cells_desc = json.dumps(cells[:24], ensure_ascii=False) if isinstance(cells, list) and cells else block_context[:1600]
             table_prompt = (
                 f"{grounding_header}\n\n"
-                f"【目标表格 / 单元格上下文】\n{cells_desc}\n\n"
-                f"【用户表格更新指令】\n{user_prompt}\n\n"
-                "请基于已确认参数更新目标单元格内容，严禁编造缺失数值。\n"
-                "只返回严格 JSON：{\"cellUpdates\": [{\"id\": \"单元格ID\", \"content\": \"更新后的纯文本内容\"}]}"
+                + (f"【当前段落 HTML 表格】\n{tbl_html_ctx}\n\n" if tbl_html_ctx else "")
+                + f"【目标表格 / 单元格上下文】\n{cells_desc}\n\n"
+                + f"【用户表格更新指令】\n{user_prompt}\n\n"
+                "请基于已确认参数更新目标单元格内容或输出完整更新后的 HTML 表格，严禁编造缺失数值。\n"
+                "只返回严格 JSON：{\"cellUpdates\": [{\"id\": \"cell-0-1\", \"row\": 0, \"col\": 1, \"content\": \"更新后的纯文本内容\"}], "
+                "\"tableHtml\": \"<table>...更新后的完整安全HTML表格（可选）...</table>\"}"
             )
             try:
                 resp, used_model = self._call_deepseek(
@@ -4526,37 +4548,117 @@ class AIEngine:
                     model=self.fast_model,
                     temperature=0.1,
                     max_tokens=1536,
-                    json_mode=True,
+                    expect_json=True,
                 )
                 raw_parsed = _extract_json_blob(resp or "")
                 parsed = raw_parsed if isinstance(raw_parsed, dict) else {}
+                raw_table_html = str(parsed.get("tableHtml") or "").strip()
+                clean_table_html = ""
+                if raw_table_html and "<table" in raw_table_html.lower():
+                    clean_table_html = re.sub(r"<script\b[^>]*>.*?</script>", "", raw_table_html, flags=re.IGNORECASE | re.DOTALL)
+                    clean_table_html = re.sub(r"\s+on[a-z]+\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+)", "", clean_table_html, flags=re.IGNORECASE)
+                    clean_table_html = self._sanitize_generated_html(
+                        clean_table_html,
+                        list(gctx["forbidden_replacements"].keys()),
+                        gctx["superseded_map"],
+                        pack_id=pack_id,
+                        forbidden_replacements=gctx["forbidden_replacements"],
+                    )
+
                 updates = parsed.get("cellUpdates")
                 if not isinstance(updates, list) or not updates:
                     single = parsed.get("cellUpdate")
                     updates = [single] if isinstance(single, dict) else []
                 if not updates:
-                    first_id = str((cells[0].get("id") if (isinstance(cells, list) and cells and isinstance(cells[0], dict)) else "cell-0"))
-                    updates = [{"id": first_id, "content": _strip_html(resp or "").strip()[:300]}]
+                    first_id = str((cells[0].get("id") if (isinstance(cells, list) and cells and isinstance(cells[0], dict)) else "cell-0-0"))
+                    updates = [{"id": first_id, "row": 0, "col": 0, "content": _strip_html(clean_table_html or resp or "").strip()[:300]}]
+
+                norm_updates: List[Dict[str, Any]] = []
                 for idx_u, upd in enumerate(updates):
                     if not isinstance(upd, dict):
                         continue
-                    is_last = idx_u == len(updates) - 1
+                    try:
+                        row_i = max(0, int(upd.get("row", 0)))
+                    except Exception:
+                        row_i = 0
+                    try:
+                        col_i = max(0, int(upd.get("col", idx_u)))
+                    except Exception:
+                        col_i = idx_u
+                    item_u: Dict[str, Any] = {
+                        "id": str(upd.get("id") or f"cell-{row_i}-{col_i}"),
+                        "row": row_i,
+                        "col": col_i,
+                        "content": str(upd.get("content") or "").strip(),
+                    }
+                    norm_updates.append(item_u)
+                if not norm_updates:
+                    norm_updates = [{"id": "cell-0-0", "row": 0, "col": 0, "content": _strip_html(resp or "").strip()[:300]}]
+
+                for idx_u, item_u in enumerate(norm_updates):
+                    is_last = idx_u == len(norm_updates) - 1
+                    cell_payload = dict(item_u)
+                    if is_last and clean_table_html:
+                        cell_payload["tableHtml"] = clean_table_html
+                    data_obj: Dict[str, Any] = {
+                        "status": "finished" if is_last else "streaming",
+                        "cellUpdate": cell_payload,
+                    }
+                    if is_last:
+                        data_obj["cellUpdates"] = norm_updates
+                        if clean_table_html:
+                            data_obj["tableHtml"] = clean_table_html
+                    yield {"type": "data-table", "data": data_obj}
+
+                # Strict V7 lock protection on table mode too!
+                if is_locked and blk and block_id:
+                    orig_blk_html = str(blk.get("html_content") or "")
+                    orig_plain = _strip_html(orig_blk_html)
+                    if clean_table_html:
+                        if re.search(r"<table\b[^>]*>.*?</table>", orig_blk_html, flags=re.IGNORECASE | re.DOTALL):
+                            proposed_tbl_html = re.sub(
+                                r"<table\b[^>]*>.*?</table>",
+                                lambda _m: clean_table_html,
+                                orig_blk_html,
+                                count=1,
+                                flags=re.IGNORECASE | re.DOTALL,
+                            )
+                        else:
+                            proposed_tbl_html = (orig_blk_html + "\n" + clean_table_html) if orig_blk_html else clean_table_html
+                    else:
+                        upd_desc = "；".join(f"R{u['row']+1}C{u['col']+1}: {u['content']}" for u in norm_updates[:8])
+                        note_p = f"<p>【AI 表格更新建议】{html_lib.escape(upd_desc)}</p>"
+                        proposed_tbl_html = (orig_blk_html + "\n" + note_p) if orig_blk_html else note_p
+                    suggestion = {
+                        "id": f"sug-pl-{uuid.uuid4().hex[:8]}",
+                        "reason": f"Plate AI 表格更新建议（V7 锁保护）：{user_prompt[:60]}",
+                        "old_excerpt": _trim_on_sentence(orig_plain, 180),
+                        "new_excerpt": _trim_on_sentence(_strip_html(proposed_tbl_html), 220),
+                        "proposed_html": proposed_tbl_html,
+                        "changed_slots": list(blk.get("slot_keys") or []),
+                        "verdict": "plate_table",
+                        "source": "plate_ai",
+                        "model": used_model,
+                        "created_at": _now_iso(),
+                    }
+                    self.db.set_block_suggestion(project_id, block_id, suggestion)
                     yield {
-                        "type": "data-table",
+                        "type": "data-lockedSuggestion",
                         "data": {
-                            "status": "finished" if is_last else "streaming",
-                            "cellUpdate": {
-                                "id": str(upd.get("id") or f"cell-{idx_u}"),
-                                "content": str(upd.get("content") or "").strip(),
-                            },
+                            "lockedProtected": True,
+                            "blockId": block_id,
+                            "suggestionId": suggestion["id"],
+                            "suggestion": suggestion,
+                            "message": "当前段落已人工锁定（V7 保护），AI 表格更新已自动存为红绿建议卡，未覆写原文。",
                         },
                     }
+
                 self._safe_log_decision(
                     project_id,
                     "plate_command_table",
                     "block",
                     str(block_id or cid),
-                    {"model": used_model, "updates_count": len(updates), "elapsed_ms": int((time.monotonic() - t0) * 1000)},
+                    {"model": used_model, "updates_count": len(norm_updates), "locked_protected": is_locked, "elapsed_ms": int((time.monotonic() - t0) * 1000)},
                     actor="ai",
                 )
                 yield {"type": "finish", "finishReason": "stop"}
@@ -4638,30 +4740,37 @@ class AIEngine:
             yield {"type": "error", "errorText": "模型未返回有效文本内容，请重试。"}
             return
 
-        # Strict V7 invariant: if block is locked=1 and tool_name=="edit", attach non-destructive PatchSuggestion!
-        if is_locked and tool_name == "edit" and blk and block_id:
-            orig_plain = _strip_html(str(blk.get("html_content") or ""))
+        # Strict V7 invariant: if block is locked=1 for edit OR generate, attach non-destructive PatchSuggestion!
+        if is_locked and tool_name in {"edit", "generate"} and blk and block_id:
+            orig_blk_html = str(blk.get("html_content") or "")
+            orig_plain = _strip_html(orig_blk_html)
             # Convert plain/markdown paragraphs into clean HTML for PatchSuggestion preview
             paras = [p.strip() for p in re.split(r"\n{2,}", full_text) if p.strip()]
-            proposed_html = "\n".join(
+            gen_html = "\n".join(
                 p if p.startswith("<") else f"<p>{html_lib.escape(p)}</p>"
                 for p in paras
             )
-            proposed_html = self._sanitize_generated_html(
-                proposed_html,
+            gen_html = self._sanitize_generated_html(
+                gen_html,
                 list(gctx["forbidden_replacements"].keys()),
                 gctx["superseded_map"],
                 pack_id=pack_id,
                 forbidden_replacements=gctx["forbidden_replacements"],
             )
+            proposed_html = (
+                ((orig_blk_html + "\n" + gen_html) if orig_blk_html else gen_html)
+                if tool_name == "generate"
+                else gen_html
+            )
+            act_cn = "续写生成" if tool_name == "generate" else "改写"
             suggestion = {
                 "id": f"sug-pl-{uuid.uuid4().hex[:8]}",
-                "reason": f"Plate AI 改写建议（V7 锁保护）：{user_prompt[:60]}",
+                "reason": f"Plate AI {act_cn}建议（V7 锁保护）：{user_prompt[:60]}",
                 "old_excerpt": _trim_on_sentence(orig_plain, 180),
                 "new_excerpt": _trim_on_sentence(_strip_html(proposed_html), 220),
                 "proposed_html": proposed_html,
                 "changed_slots": list(blk.get("slot_keys") or []),
-                "verdict": "plate_edit",
+                "verdict": f"plate_{tool_name}",
                 "source": "plate_ai",
                 "model": self.fast_model,
                 "created_at": _now_iso(),
@@ -4674,7 +4783,7 @@ class AIEngine:
                     "blockId": block_id,
                     "suggestionId": suggestion["id"],
                     "suggestion": suggestion,
-                    "message": "当前段落已人工锁定（V7 保护），AI 改写已自动存为红绿建议卡，未覆写原文。",
+                    "message": f"当前段落已人工锁定（V7 保护），AI {act_cn}已自动存为红绿建议卡，未覆写原文。",
                 },
             }
 
@@ -4686,7 +4795,7 @@ class AIEngine:
             {
                 "model": self.fast_model,
                 "chars": len(full_text),
-                "locked_protected": bool(is_locked and tool_name == "edit"),
+                "locked_protected": bool(is_locked and tool_name in {"edit", "generate"}),
                 "elapsed_ms": int((time.monotonic() - t0) * 1000),
             },
             actor="ai",

@@ -2197,13 +2197,55 @@
       </div>`;
   }
 
+  function sanitizeUntrustedHtml(rawHtml) {
+    const raw = String(rawHtml || '');
+    if (!raw) return '';
+    try {
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(`<div>${raw}</div>`, 'text/html');
+      const root = doc.body.firstElementChild;
+      if (!root) return '';
+      const stripTags = 'script,style,iframe,object,embed,applet,svg,math,form,noscript,template,link,meta,base';
+      root.querySelectorAll(stripTags).forEach((el) => el.remove());
+      const safeLinkRe = /^(?:https?:\/\/|mailto:|tel:|#|\/(?!\/))/i;
+      const safeImgRe = /^(?:https?:\/\/|\/(?!\/)|data:image\/(?:png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=\s]+)$/i;
+      root.querySelectorAll('*').forEach((el) => {
+        Array.from(el.attributes).forEach((attr) => {
+          const name = attr.name.toLowerCase();
+          const val = String(attr.value || '').replace(/[\u0000-\u001F\u007F]/g, '').trim();
+          if (name.startsWith('on') || name === 'srcdoc' || name === 'formaction') {
+            el.removeAttribute(attr.name);
+            return;
+          }
+          if (name === 'href' || name === 'xlink:href' || name === 'action') {
+            if (!safeLinkRe.test(val)) el.removeAttribute(attr.name);
+            return;
+          }
+          if (name === 'src') {
+            if (!safeImgRe.test(val)) el.removeAttribute(attr.name);
+            return;
+          }
+          if (name === 'style') {
+            if (/url\s*\(|expression\s*\(|javascript:|@import|-moz-binding/i.test(val)) {
+              el.removeAttribute(attr.name);
+            }
+          }
+        });
+      });
+      return root.innerHTML;
+    } catch (_) {
+      return escHtml(raw);
+    }
+  }
+
   function hydrateBlockHtml(rawHtml, blockId = '') {
-    const wrap = document.createElement('div');
-    wrap.innerHTML = rawHtml || '';
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(`<div>${sanitizeUntrustedHtml(rawHtml || '')}</div>`, 'text/html');
+    const wrap = doc.body.firstElementChild || doc.createElement('div');
 
     wrap.querySelectorAll('.slot-chip').forEach((el) => {
       el.setAttribute('contenteditable', 'false');
-      const key = el.getAttribute('data-slot-key');
+      const key = el.getAttribute('data-slot-key') || el.getAttribute('data-slot');
       if (key && STATE.slotMap[key]) {
         const s = STATE.slotMap[key];
         const isMissing = s.value === null || s.value === undefined || s.status === 'missing';
@@ -2233,10 +2275,10 @@
           cell.classList.add('editable-cell');
           cell.setAttribute('contenteditable', 'true');
         });
-        const holder = document.createElement('div');
+        const holder = doc.createElement('div');
         holder.className = 'inline-table-wrap';
         holder.setAttribute('data-editor-table-wrap', '1');
-        const toolbar = document.createElement('div');
+        const toolbar = doc.createElement('div');
         toolbar.className = 'inline-table-toolbar';
         toolbar.setAttribute('contenteditable', 'false');
         toolbar.setAttribute('data-editor-chrome', '1');
@@ -2286,7 +2328,7 @@
     const sug = block.suggestion;
     const oldEx = sug.old_excerpt || '原正文段落（已受人工锁或历史版本保护）';
     const rawNewEx = sug.new_excerpt || sug.proposed_html || '';
-    const newEx = /<[a-z][\s\S]*>/i.test(String(rawNewEx)) ? rawNewEx : escHtml(rawNewEx);
+    const newEx = /<[a-z][\s\S]*>/i.test(String(rawNewEx)) ? sanitizeUntrustedHtml(rawNewEx) : escHtml(rawNewEx);
     const headline = sug.title || sug.reason || 'AI 联动 / 审校修订建议';
     const subReason = (sug.diff_summary || (sug.title && sug.reason && sug.reason !== sug.title ? sug.reason : '')) || '';
     const verdictTxt = sug.verdict || (sug.source === 'blind_review' ? '🧠 双核盲审补强' : '修订建议');
@@ -2472,8 +2514,9 @@
   }
 
   function sanitizeBlockHtmlForSave(rawHtml) {
-    const wrap = document.createElement('div');
-    wrap.innerHTML = rawHtml || '';
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(`<div>${sanitizeUntrustedHtml(rawHtml || '')}</div>`, 'text/html');
+    const wrap = doc.body.firstElementChild || doc.createElement('div');
     wrap.querySelectorAll('[data-editor-chrome="1"]').forEach((el) => el.remove());
     wrap.querySelectorAll('[data-editor-table-wrap="1"]').forEach((holder) => {
       const parent = holder.parentNode;
@@ -4668,12 +4711,36 @@
 
     const targetBlock = STATE.blocks.find((b) => b.id === STATE.activeBlockId) || STATE.blocks[0];
     try {
+      if (
+        targetBlock &&
+        !targetBlock.is_collapsed &&
+        !targetBlock.locked &&
+        isPlateModeEnabled() &&
+        window.PlateBlockBridge &&
+        typeof window.PlateBlockBridge.exec === 'function'
+      ) {
+        const ok = window.PlateBlockBridge.exec(targetBlock.id, 'insertCitePill', {
+          refId: matchedRef ? matchedRef.id : '',
+          refCode: stdCode || '',
+          clauseNo: clauseNo || '',
+          label,
+        });
+        if (ok) {
+          switchView('editor', { skipReload: true });
+          toast(`✓ 已将「${label}」条款引用芯片插入当前段落（支持 ⌘Z 撤销）`);
+          return;
+        }
+      }
       if (targetBlock) {
         const nextHtml = `${targetBlock.html_content || ''}<p>【条款依据】${escHtml(snippet)} ${pillHtml}</p>`;
         const nextRefs = matchedRef
           ? Array.from(new Set([...(targetBlock.ref_ids || []), matchedRef.id]))
           : (targetBlock.ref_ids || []);
-        const patchBody = { html_content: nextHtml, ref_ids: nextRefs };
+        const patchBody = {
+          html_content: nextHtml,
+          ref_ids: nextRefs,
+          locked: Boolean(targetBlock.locked),
+        };
         if (targetBlock.is_collapsed) patchBody.is_collapsed = false;
         const res = await apiFetch(projApi(`blocks/${encodeURIComponent(targetBlock.id)}`), {
           method: 'PATCH',
@@ -4929,10 +4996,34 @@
 
     const targetBlock = STATE.blocks.find((b) => b.id === STATE.activeBlockId) || STATE.blocks[0];
     try {
+      if (
+        targetBlock &&
+        !targetBlock.is_collapsed &&
+        !targetBlock.locked &&
+        isPlateModeEnabled() &&
+        window.PlateBlockBridge &&
+        typeof window.PlateBlockBridge.exec === 'function'
+      ) {
+        const ok = window.PlateBlockBridge.exec(targetBlock.id, 'insertCitePill', {
+          refId: r.id || '',
+          refCode: r.code || '',
+          clauseNo: '',
+          label: r.code || r.title || '规范依据',
+        });
+        if (ok) {
+          switchView('editor', { skipReload: true });
+          toast(`✓ 已将「${r.code || r.title}」引用芯片插入当前段落（支持 ⌘Z 撤销）`);
+          return;
+        }
+      }
       if (targetBlock) {
         const nextHtml = `${targetBlock.html_content || ''}<p>【引用依据】${escHtml(snippet)} ${pillHtml}</p>`;
         const nextRefs = Array.from(new Set([...(targetBlock.ref_ids || []), r.id]));
-        const patchBody = { html_content: nextHtml, ref_ids: nextRefs };
+        const patchBody = {
+          html_content: nextHtml,
+          ref_ids: nextRefs,
+          locked: Boolean(targetBlock.locked),
+        };
         if (targetBlock.is_collapsed) patchBody.is_collapsed = false;
         const res = await apiFetch(projApi(`blocks/${encodeURIComponent(targetBlock.id)}`), {
           method: 'PATCH',

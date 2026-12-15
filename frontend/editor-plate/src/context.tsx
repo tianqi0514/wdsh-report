@@ -31,6 +31,7 @@ export interface PlateWorkbenchContextValue {
   addDiscussion: (d: PlateDiscussion) => void;
   replyDiscussion: (discId: string, text: string, author?: string, isAi?: boolean) => void;
   resolveDiscussion: (discId: string) => void;
+  deleteDiscussion: (discId: string) => void;
   activeDiscussionId: string | null;
   setActiveDiscussionId: (id: string | null) => void;
   findOpen: boolean;

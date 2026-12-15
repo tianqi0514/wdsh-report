@@ -63,7 +63,7 @@ wdsh-report/
 │   ├── verify.py            # V1–V10 门禁、专家改动率与内存蜕变测试
 │   ├── ai_engine.py         # DeepSeek 多波次写稿、SSE 流式副驾驶、盲审与 Tavily 政策检索
 │   ├── server.py            # REST + Chunked SSE API 服务
-│   └── tests/test_core.py   # 28 项全覆盖确定性与 HTTP 单元测试
+│   └── tests/test_core.py   # 29 项全覆盖确定性与 HTTP 单元测试
 ├── frontend/                # 无框架单页工作台（Apple Liquid Frosted Glass）+ editor-plate 离线富文本子包
 ├── packs/                   # 三行业知识包（edu-school [含5套JSONL图谱] / hospital / industrial-park）
 ├── plugin/                  # WorkDSH 插件壳、反向代理（SSE 零缓冲）与前端入口

@@ -3819,6 +3819,283 @@ chapter_pruning_map:
             server.shutdown()
             server.server_close()
 
+    # ---- 22. v0.9.0 Hardening: Server XSS Sanitizer, Discussions CRUD, 6 Word OOXML Fixes & API Bounds ----
+    def test_v090_hardening_xss_discussions_ooxml_and_api_bounds(self) -> None:
+        from backend.server import sanitize_block_html
+
+        self.db.ensure_demo_seeded()
+        proj = self.db.create_project("v090-安全净化与批注持久化验真", pack_id="edu-school", location="北京市朝阳区")
+        pid = proj["id"]
+        self.db.upsert_slot(pid, "class_count", value=48, status="confirmed", owner="human", _touch=False)
+
+        # 1. [P0] Unit check on sanitize_block_html: strip ALL XSS vectors while preserving Plate + domain tags 100%
+        dirty_html = (
+            '<p style="text-align:center; color:#B45309; background:url(javascript:alert(1));">'
+            '<script>window.__xss=1</script>'
+            '<iframe src="https://evil.example"></iframe>'
+            '<svg onload="window.__xss=2"><circle/></svg>'
+            '<img src="x" onerror="window.__xss=3">'
+            '<img src="javascript:alert(1)">'
+            '<img src="data:image/svg+xml;base64,PHN2Zy8+">'
+            '<img src="https://safe.example/pic.png" alt="ok">'
+            '<a href="javascript:alert(1)">badlink</a>'
+            '<a href="  JaVaScRiPt:window.__xss=4">badlink2</a>'
+            '<a href="data:text/html,<script>1</script>">badlink3</a>'
+            '<a href="https://example.org/spec" target="_blank">goodlink</a>'
+            '<span class="slot-chip" data-slot-key="class_count" data-locked="true" onclick="window.__xss=5">48 班</span>'
+            '<span class="cite-pill" data-ref-id="GB50099" onmouseover="alert(1)">GB 50099-2011</span>'
+            '<span class="plate-comment-leaf" data-comment-id="disc_1" style="background-color:#FEF08A; font-size:14px;">批注锚点</span>'
+            '<mark>荧光高亮</mark>'
+            '</p>'
+            '<div class="blank-block" data-blank-type="pending" data-slot-key="geotech_bearing">待补地勘</div>'
+            '<ul class="plate-todo-list"><li data-checked="true"><input type="checkbox" checked>已完成项</li>'
+            '<li data-checked="false"><input type="checkbox">待完成项</li></ul>'
+            '<details open><summary>折叠标题</summary><p>折叠正文</p></details>'
+            '<div class="plate-callout" data-icon="📌" style="background-color:url(javascript:alert(1))"><p>提示内容</p></div>'
+            '<span class="plate-math" data-tex="FAR = A / S">FAR</span>'
+            '<hr>'
+            '<table class="scheme-compare-table"><tbody><tr><td colspan="2" rowspan="2"><strong>合并加粗</strong></td><td>右侧</td></tr><tr><td>右下</td></tr></tbody></table>'
+            '<img src=x onerror="window.__xss=9"'
+        )
+        clean_html = sanitize_block_html(dirty_html)
+        for forbidden in ("<script", "<iframe", "<svg", "onerror", "onclick", "onmouseover", "javascript:", "data:text/html", "data:image/svg+xml", "url(", "__xss"):
+            self.assertNotIn(forbidden, clean_html.lower(), f"Forbidden token leaked: {forbidden} in {clean_html}")
+        for preserved in (
+            'class="slot-chip"',
+            'data-slot-key="class_count"',
+            'data-locked="true"',
+            'class="cite-pill"',
+            'data-ref-id="GB50099"',
+            'class="plate-comment-leaf"',
+            'data-comment-id="disc_1"',
+            'class="blank-block"',
+            'data-blank-type="pending"',
+            'class="plate-todo-list"',
+            'type="checkbox"',
+            'data-checked="true"',
+            "<details",
+            "<summary>",
+            'class="plate-callout"',
+            'data-tex="FAR = A / S"',
+            'href="https://example.org/spec"',
+            'src="https://safe.example/pic.png"',
+            'colspan="2"',
+            'rowspan="2"',
+            "color:#B45309",
+            "background-color:#FEF08A",
+            "text-align:center",
+            "<mark>",
+            "<hr>",
+        ):
+            self.assertIn(preserved, clean_html, f"Expected preserved token missing: {preserved}")
+
+        # 2. HTTP tests: sanitized block POST/PATCH, discussions CRUD, API bounds
+        server = create_server(self.cfg, ai_engine=self.ai, auto_seed_demo=True)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{port}"
+
+        def req_raw(method: str, path: str, raw_body: Optional[bytes] = None) -> Tuple[int, Dict[str, Any]]:
+            hdrs = {"Content-Type": "application/json"} if raw_body is not None else {}
+            r = urllib.request.Request(f"{base}{path}", data=raw_body, headers=hdrs, method=method)
+            try:
+                with urllib.request.urlopen(r, timeout=20) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read().decode("utf-8"))
+
+        def req(method: str, path: str, payload: Any = None) -> Tuple[int, Dict[str, Any]]:
+            raw = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+            return req_raw(method, path, raw)
+
+        try:
+            # 2a. POST /blocks & PATCH /blocks/:bid sanitize html_content server-side
+            st, b_post = req(
+                "POST",
+                f"/api/projects/{pid}/blocks",
+                {"id": "blk_xss_1", "chapter_id": "ch05", "title": "5.1 净化测试", "html_content": dirty_html},
+            )
+            self.assertEqual(st, 201)
+            self.assertNotIn("onerror", b_post["block"]["html_content"].lower())
+            self.assertNotIn("javascript:", b_post["block"]["html_content"].lower())
+            self.assertIn('data-slot-key="class_count"', b_post["block"]["html_content"])
+
+            st, b_patch = req(
+                "PATCH",
+                f"/api/projects/{pid}/blocks/blk_xss_1",
+                {"html_content": '<p>安全文本<script>alert(9)</script><a href="javascript:alert(2)">点我</a></p>', "locked": False},
+            )
+            self.assertEqual(st, 200)
+            self.assertNotIn("<script", b_patch["block"]["html_content"].lower())
+            self.assertNotIn("javascript:", b_patch["block"]["html_content"].lower())
+
+            # 2b. [P1 / DEEP-V03] Discussions CRUD + chapter_id filtering + 404 guards
+            st, d_empty = req("GET", f"/api/projects/{pid}/discussions")
+            self.assertEqual(st, 200)
+            self.assertEqual(d_empty["discussions"], [])
+
+            st, d1 = req(
+                "POST",
+                f"/api/projects/{pid}/discussions",
+                {
+                    "id": "disc_ch05_1",
+                    "chapter_id": "ch05",
+                    "block_id": "blk_xss_1",
+                    "anchor_text": "总体布局需核实消防间距",
+                    "comments": [{"author": "张总工", "text": "请补充北侧退线距离"}],
+                },
+            )
+            self.assertEqual(st, 201)
+            self.assertEqual(d1["discussion"]["id"], "disc_ch05_1")
+            self.assertEqual(d1["discussion"]["project_id"], pid)
+            self.assertFalse(d1["discussion"]["resolved"])
+            self.assertEqual(len(d1["discussion"]["comments"]), 1)
+
+            st, d2 = req(
+                "POST",
+                f"/api/projects/{pid}/discussions",
+                {
+                    "chapter_id": "ch01",
+                    "block_id": "blk_ch01_1",
+                    "anchor_text": "项目概述",
+                    "comments": [{"author": "李专委", "text": "核实总投口径"}],
+                },
+            )
+            self.assertEqual(st, 201)
+            d2_id = d2["discussion"]["id"]
+
+            st, d_all = req("GET", f"/api/projects/{pid}/discussions")
+            self.assertEqual(st, 200)
+            self.assertEqual(len(d_all["discussions"]), 2)
+            st, d_ch05 = req("GET", f"/api/projects/{pid}/discussions?chapter_id=ch05")
+            self.assertEqual(st, 200)
+            self.assertEqual([x["id"] for x in d_ch05["discussions"]], ["disc_ch05_1"])
+
+            st, d_upd = req(
+                "PATCH",
+                f"/api/projects/{pid}/discussions/disc_ch05_1",
+                {"append_comment": {"author": "主创建筑师", "text": "已核实退线满足 12m 要求"}, "resolved": True},
+            )
+            self.assertEqual(st, 200)
+            self.assertTrue(d_upd["discussion"]["resolved"])
+            self.assertEqual(len(d_upd["discussion"]["comments"]), 2)
+
+            st, d_404 = req("PATCH", f"/api/projects/{pid}/discussions/disc_missing", {"resolved": True})
+            self.assertEqual(st, 404)
+
+            st, d_del = req("DELETE", f"/api/projects/{pid}/discussions/{d2_id}")
+            self.assertEqual(st, 200)
+            self.assertTrue(d_del["deleted"])
+            self.assertEqual(d_del["id"], d2_id)
+            st, d_del404 = req("DELETE", f"/api/projects/{pid}/discussions/{d2_id}")
+            self.assertEqual(st, 404)
+
+            # 2c. [P2] API boundary checks for /ai/plate-command & /ai/plate-copilot
+            st, e_empty = req("POST", f"/api/projects/{pid}/ai/plate-command", {})
+            self.assertEqual(st, 400)
+            self.assertEqual(e_empty.get("code"), "EMPTY_PROMPT")
+
+            st, e_arr1 = req_raw("POST", f"/api/projects/{pid}/ai/plate-command", b"[1, 2]")
+            self.assertEqual(st, 400)
+            self.assertEqual(e_arr1.get("code"), "INVALID_JSON")
+
+            st, e_blk404 = req(
+                "POST",
+                f"/api/projects/{pid}/ai/plate-command",
+                {
+                    "messages": [{"role": "user", "parts": [{"type": "text", "text": "润色此段"}]}],
+                    "ctx": {"blockId": "blk_nonexistent_999"},
+                },
+            )
+            self.assertEqual(st, 404)
+            self.assertEqual(e_blk404.get("code"), "BLOCK_NOT_FOUND")
+
+            st, e_arr2 = req_raw("POST", f"/api/projects/{pid}/ai/plate-copilot", b"[1, 2]")
+            self.assertEqual(st, 400)
+            self.assertEqual(e_arr2.get("code"), "INVALID_JSON")
+
+            # 3. [P2] 6 Word .docx OOXML fixes verified directly on word/document.xml & word/_rels/document.xml.rels
+            ooxml_html = (
+                '<p><mark>荧光标黄</mark> 与 <span style="background-color:#BFDBFE;">浅蓝高亮</span> '
+                '详见 <a href="https://example.org/spec-304">304号文官网</a></p>'
+                '<hr />'
+                '<ul class="plate-todo-list">'
+                '<li data-checked="true"><input type="checkbox" checked />完成地勘复核</li>'
+                '<li data-checked="false"><input type="checkbox" />补充日照分析</li>'
+                '</ul>'
+                '<table>'
+                '<thead><tr><th>项目</th><th colspan="2">指标汇总</th></tr></thead>'
+                '<tbody>'
+                '<tr><td rowspan="2"><strong>主体工程加粗</strong></td><td>教学楼</td><td><span class="slot-chip" data-slot-key="class_count">48 班</span></td></tr>'
+                '<tr><td>实验楼</td><td>6,000 m²</td></tr>'
+                '<tr><td colspan="2"><strong>合并合计加粗</strong></td><td>全部达标</td></tr>'
+                '</tbody></table>'
+                '<p>正常文本<script>window.__xss="script"</script>后续文本</p>'
+                '<p>尾部正文<img src=x onerror="window.__xss=1"</p>'
+                '<p>未闭合脚本<script>window.__xss="unclosed"</p>'
+            )
+            self.db.upsert_block(
+                pid,
+                {
+                    "id": "blk_ooxml_6",
+                    "chapter_id": "ch05",
+                    "seq": 2,
+                    "title": "5.2 Word OOXML 六项专项验真",
+                    "stage": "ready",
+                    "owner": "human",
+                    "locked": False,
+                    "html_content": ooxml_html,
+                    "slot_keys": ["class_count"],
+                },
+            )
+            _fn, d_bytes = exporter.build_report_docx(self.db, pid, export_mode="clean")
+            with zipfile.ZipFile(io.BytesIO(d_bytes), "r") as zf:
+                doc_xml = zf.read("word/document.xml").decode("utf-8")
+                rels_xml = zf.read("word/_rels/document.xml.rels").decode("utf-8")
+
+            # 1) <hr/> -> w:pBdr/w:bottom with CBD5E1
+            self.assertIn('w:color="CBD5E1"', doc_xml)
+            # 2) <mark> + background-color -> w:rPr/w:shd FEF08A & BFDBFE
+            self.assertIn('w:fill="FEF08A"', doc_xml)
+            self.assertIn('w:fill="BFDBFE"', doc_xml)
+            # 3) Checklist -> ☑ & ☐ prefixes
+            self.assertIn("☑ ", doc_xml)
+            self.assertIn("完成地勘复核", doc_xml)
+            self.assertIn("☐ ", doc_xml)
+            self.assertIn("补充日照分析", doc_xml)
+            # 4) <a href="https://..."> -> real w:hyperlink + external HYPERLINK rel
+            self.assertIn("<w:hyperlink ", doc_xml)
+            self.assertIn("304号文官网", doc_xml)
+            self.assertIn("https://example.org/spec-304", rels_xml)
+            self.assertIn("relationships/hyperlink", rels_xml)
+            # 5) Bold <strong> preserved inside merged colspan & rowspan cells + real w:gridSpan & w:vMerge
+            self.assertIn("w:gridSpan", doc_xml)
+            self.assertIn("w:vMerge", doc_xml)
+            self.assertIn("主体工程加粗", doc_xml)
+            self.assertIn("合并合计加粗", doc_xml)
+            # Confirm <w:b/> appears inside the run containing 合并合计加粗
+            doc_root = ET.fromstring(doc_xml.encode("utf-8"))
+            W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+            bold_merged_ok = False
+            for r_el in doc_root.iter(f"{W_NS}r"):
+                r_txt = "".join(t.text or "" for t in r_el.iter(f"{W_NS}t"))
+                if "合并合计加粗" in r_txt:
+                    rpr = r_el.find(f"{W_NS}rPr")
+                    if rpr is not None and rpr.find(f"{W_NS}b") is not None:
+                        bold_merged_ok = True
+                        break
+            self.assertTrue(bold_merged_ok, "Expected <w:b/> bold mark on merged cell text '合并合计加粗'")
+            # 6) Paired/unclosed <script> bodies and malformed unclosed <img src=x onerror="..."> MUST NOT leak into Word text
+            self.assertNotIn("onerror", doc_xml)
+            self.assertNotIn("<img", doc_xml)
+            self.assertNotIn("__xss", doc_xml)
+            self.assertIn("正常文本", doc_xml)
+            self.assertIn("后续文本", doc_xml)
+        finally:
+            server.shutdown()
+            server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

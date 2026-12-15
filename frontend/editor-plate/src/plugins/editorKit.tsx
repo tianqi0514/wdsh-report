@@ -2,6 +2,7 @@ import React from 'react';
 import {
   ParagraphPlugin,
   BlockPlaceholderPlugin,
+  createPlatePlugin,
   useElement,
   usePluginOption,
 } from 'platejs/react';
@@ -68,6 +69,7 @@ import { MarkdownPlugin } from '@platejs/markdown';
 import { AutoformatPlugin } from '@platejs/autoformat';
 import { IndentPlugin } from '@platejs/indent/react';
 
+import { NODE_TYPES } from '../htmlCodec';
 import { DomainPlugins } from './domainPlugins';
 import {
   ParagraphElement,
@@ -78,6 +80,7 @@ import {
   HrElement,
   CalloutElement,
   ToggleElement,
+  ToggleSummaryElement,
   CodeBlockElement,
   CodeLineElement,
   ColumnGroupElement,
@@ -86,6 +89,8 @@ import {
   OlElement,
   LiElement,
   LicElement,
+  TodoListElement,
+  TodoItemElement,
   TableElement,
   TableRowElement,
   TableCellElement,
@@ -100,6 +105,30 @@ import {
   CommentLeaf,
   StyledLeaf,
 } from './richElements';
+
+const ToggleSummaryPlugin = createPlatePlugin({
+  key: NODE_TYPES.toggle_summary,
+  node: {
+    isElement: true,
+    component: ToggleSummaryElement,
+  },
+});
+
+const TodoListContainerPlugin = createPlatePlugin({
+  key: NODE_TYPES.todo_list,
+  node: {
+    isElement: true,
+    component: TodoListElement,
+  },
+});
+
+const TodoItemNodePlugin = createPlatePlugin({
+  key: NODE_TYPES.todo_item,
+  node: {
+    isElement: true,
+    component: TodoItemElement,
+  },
+});
 
 /**
  * Official GhostText component for CopilotPlugin (@platejs/ai@53.5.8).
@@ -232,13 +261,15 @@ export function buildFull34KitPlugins(opts: BuildEditorPluginsOptions): any[] {
       },
     }),
 
-    // 4. Classic Semantic Lists (<ul>/<ol>/<li>) & Markdown Autoformat
+    // 4. Classic Semantic Lists (<ul>/<ol>/<li>) + TodoList & Markdown Autoformat
     ListPlugin,
     BulletedListPlugin.withComponent(UlElement),
     NumberedListPlugin.withComponent(OlElement),
     ListItemPlugin.withComponent(LiElement),
     ListItemContentPlugin.withComponent(LicElement),
-    TodoListPlugin,
+    TodoListPlugin.withComponent(TodoItemElement),
+    TodoListContainerPlugin,
+    TodoItemNodePlugin,
     AutoformatPlugin.configure({
       options: {
         rules: [
@@ -269,6 +300,7 @@ export function buildFull34KitPlugins(opts: BuildEditorPluginsOptions): any[] {
     // 6. Rich Elements: Callout, Toggle, Columns, CodeBlock, Math (KaTeX), Media, Caption, TOC, Link, Date, Mention, Emoji
     CalloutPlugin.withComponent(CalloutElement),
     TogglePlugin.withComponent(ToggleElement),
+    ToggleSummaryPlugin,
     ColumnPlugin.withComponent(ColumnGroupElement),
     ColumnItemPlugin.withComponent(ColumnElement),
     CodeBlockPlugin.withComponent(CodeBlockElement),

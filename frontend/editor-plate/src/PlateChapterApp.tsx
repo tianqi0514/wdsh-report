@@ -47,36 +47,142 @@ export function PlateChapterApp({
   const handlesRef = useRef<Map<string, PlateBlockHandle>>(new Map());
   const activeBlockIdRef = useRef<string | null>(null);
   activeBlockIdRef.current = activeBlockId;
+  const projectIdRef = useRef<string>('');
+  const chapterIdRef = useRef<string>('');
+  const callbacksRef = useRef<HostCallbacks>({});
+  projectIdRef.current = state?.projectId || '';
+  chapterIdRef.current = state?.chapterId || '';
+  callbacksRef.current = state?.callbacks || {};
 
-  const addDiscussion = useCallback((d: PlateDiscussion) => {
-    setDiscussions((prev) => [d, ...prev]);
+  const normalizeServerDiscussion = useCallback((raw: any): PlateDiscussion => {
+    return {
+      id: String(raw?.id || `disc_${Date.now()}`),
+      blockId: String(raw?.block_id ?? raw?.blockId ?? ''),
+      anchorText: String(raw?.anchor_text ?? raw?.anchorText ?? ''),
+      resolved: Boolean(raw?.resolved),
+      comments: Array.isArray(raw?.comments)
+        ? raw.comments.map((c: any) => ({
+            id: String(c?.id || `cm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
+            author: String(c?.author || '项目总工'),
+            text: String(c?.text || ''),
+            createdAt: String(c?.createdAt ?? c?.created_at ?? ''),
+            isAi: Boolean(c?.isAi ?? c?.is_ai),
+          }))
+        : [],
+    };
   }, []);
 
+  // Load persisted SQLite discussions whenever projectId / chapterId changes (DEEP-V03)
+  useEffect(() => {
+    const pid = state?.projectId || '';
+    const cid = state?.chapterId || '';
+    if (!pid || !cid) {
+      setDiscussions([]);
+      return;
+    }
+    let cancelled = false;
+    const url = `api/projects/${encodeURIComponent(pid)}/discussions?chapter_id=${encodeURIComponent(cid)}`;
+    fetch(url, { credentials: 'same-origin' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data) return;
+        const list = Array.isArray(data.discussions) ? data.discussions.map(normalizeServerDiscussion) : [];
+        setDiscussions(list);
+      })
+      .catch(() => {
+        // Non-fatal if endpoint unavailable in offline unit preview
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [state?.projectId, state?.chapterId, normalizeServerDiscussion]);
+
+  const addDiscussion = useCallback((d: PlateDiscussion) => {
+    setDiscussions((prev) => [d, ...prev.filter((x) => x.id !== d.id)]);
+    const pid = projectIdRef.current;
+    const cid = chapterIdRef.current;
+    if (!pid) return;
+    fetch(`api/projects/${encodeURIComponent(pid)}/discussions`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: d.id,
+        chapter_id: cid,
+        block_id: d.blockId,
+        anchor_text: d.anchorText,
+        resolved: Boolean(d.resolved),
+        comments: d.comments,
+      }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && data.discussion) {
+          const saved = normalizeServerDiscussion(data.discussion);
+          setDiscussions((prev) => [saved, ...prev.filter((x) => x.id !== d.id && x.id !== saved.id)]);
+        }
+      })
+      .catch(() => {});
+  }, [normalizeServerDiscussion]);
+
   const replyDiscussion = useCallback((discId: string, text: string, author = '项目总工', isAi = false) => {
+    const newComment = {
+      id: `cm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      author,
+      text,
+      createdAt: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
+      isAi,
+    };
     setDiscussions((prev) =>
       prev.map((d) =>
         d.id === discId
           ? {
               ...d,
-              comments: [
-                ...d.comments,
-                {
-                  id: `cm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-                  author,
-                  text,
-                  createdAt: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
-                  isAi,
-                },
-              ],
+              comments: [...d.comments, newComment],
             }
           : d
       )
     );
+    const pid = projectIdRef.current;
+    if (!pid) return;
+    fetch(`api/projects/${encodeURIComponent(pid)}/discussions/${encodeURIComponent(discId)}`, {
+      method: 'PATCH',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ append_comment: newComment }),
+    }).catch(() => {});
   }, []);
 
   const resolveDiscussion = useCallback((discId: string) => {
     setDiscussions((prev) => prev.map((d) => (d.id === discId ? { ...d, resolved: true } : d)));
     setActiveDiscussionId((cur) => (cur === discId ? null : cur));
+    const pid = projectIdRef.current;
+    if (!pid) return;
+    fetch(`api/projects/${encodeURIComponent(pid)}/discussions/${encodeURIComponent(discId)}`, {
+      method: 'PATCH',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ resolved: true }),
+    }).catch(() => {});
+  }, []);
+
+  const deleteDiscussion = useCallback((discId: string) => {
+    setDiscussions((prev) => {
+      const target = prev.find((d) => d.id === discId);
+      if (target) {
+        const h = handlesRef.current.get(target.blockId);
+        if (h) h.exec('comment:stripMark', { discId });
+      }
+      return prev.filter((d) => d.id !== discId);
+    });
+    setActiveDiscussionId((cur) => (cur === discId ? null : cur));
+    callbacksRef.current.onNotify?.('已删除该行内批注');
+    const pid = projectIdRef.current;
+    if (!pid) return;
+    fetch(`api/projects/${encodeURIComponent(pid)}/discussions/${encodeURIComponent(discId)}`, {
+      method: 'DELETE',
+      credentials: 'same-origin',
+    }).catch(() => {});
   }, []);
 
   // Expose imperative controller to window.PlateBlockBridge
@@ -159,6 +265,7 @@ export function PlateChapterApp({
       addDiscussion,
       replyDiscussion,
       resolveDiscussion,
+      deleteDiscussion,
       activeDiscussionId,
       setActiveDiscussionId,
       findOpen,
@@ -181,6 +288,7 @@ export function PlateChapterApp({
       replaceQuery,
       replyDiscussion,
       resolveDiscussion,
+      deleteDiscussion,
       state,
       suggestionMode,
     ]

@@ -3,7 +3,7 @@ import { useChat } from '@ai-sdk/react';
 import { DefaultChatTransport } from 'ai';
 import { computeDiff } from '@platejs/diff';
 import { Sparkles, Check, X, Square, Wand2, MessageSquare, Table as TableIcon, FileText, ShieldAlert } from 'lucide-react';
-import { deserializeHtmlToPlate, serializePlateToHtml } from '../htmlCodec';
+import { deserializeHtmlToPlate, NODE_TYPES, parseHtmlInert, serializePlateToHtml } from '../htmlCodec';
 import { usePlateWorkbench } from '../context';
 
 export type PlateAiTool = 'generate' | 'edit' | 'comment' | 'table';
@@ -201,7 +201,16 @@ export function AIMenuOverlay({
           callbacks.onNotify?.('✓ AI 审校批注已写入本段行内讨论线程');
         }
       } else if (part.type === 'data-table' && part.data) {
-        setAiTableData(part.data);
+        setAiTableData((prev: any) => {
+          const d = part.data || {};
+          const firstFromList = Array.isArray(d.cellUpdates) && d.cellUpdates.length ? d.cellUpdates[0] : null;
+          return {
+            ...(prev || {}),
+            ...d,
+            cellUpdate: d.cellUpdate || firstFromList || prev?.cellUpdate || null,
+            tableHtml: d.tableHtml || d.cellUpdate?.tableHtml || firstFromList?.tableHtml || prev?.tableHtml || '',
+          };
+        });
       } else if (part.type === 'data-lockedSuggestion' && part.data) {
         setLockedSugData(part.data);
         callbacks.onAttachLockedSuggestion?.(blockId, part.data);
@@ -227,9 +236,8 @@ export function AIMenuOverlay({
   const currentBlockPlain = useMemo(() => {
     try {
       const { html } = serializePlateToHtml(editor?.children || [], slotMap);
-      const tmp = document.createElement('div');
-      tmp.innerHTML = html;
-      return (tmp.textContent || '').trim();
+      const holder = parseHtmlInert(html);
+      return (holder?.textContent || '').trim();
     } catch {
       return '';
     }
@@ -317,6 +325,112 @@ export function AIMenuOverlay({
       callbacks.onNotify?.('✓ 已接受 DeepSeek 修订并实时落库（支持 ⌘Z 撤销）');
     }
     chat.setMessages([]);
+    onClose();
+  };
+
+  const handleApplyTableUpdate = () => {
+    const cu = aiTableData?.cellUpdate || {};
+    const tableHtml = String(cu.tableHtml || aiTableData?.tableHtml || '').trim();
+    const cellContent = String(cu.content || '').trim();
+    if (!tableHtml && !cellContent) return;
+
+    if (locked || lockedSugData) {
+      callbacks.onNotify?.('🔒 该段落处于 V7 人工锁定态，表格修订已作为红绿建议卡挂载，请点击段顶建议卡确认。', 4200);
+      onClose();
+      return;
+    }
+
+    const clonedChildren: any[] = JSON.parse(JSON.stringify(editor?.children || []));
+
+    // Strategy 1: Full replacement table HTML (from cellUpdate.tableHtml or content containing <table)
+    const htmlWithTable = /<table\b/i.test(tableHtml)
+      ? tableHtml
+      : (/<table\b/i.test(cellContent) ? cellContent : '');
+    if (htmlWithTable) {
+      const parsed = deserializeHtmlToPlate(htmlWithTable);
+      const tblIdx = clonedChildren.findIndex((n) => n?.type === NODE_TYPES.table);
+      const nextNodes =
+        tblIdx >= 0
+          ? [...clonedChildren.slice(0, tblIdx), ...parsed, ...clonedChildren.slice(tblIdx + 1)]
+          : [...clonedChildren, ...parsed];
+      onCommitEdit(nextNodes);
+      callbacks.onNotify?.('✓ 已将 DeepSeek 表格修订应用到正文表格（支持 ⌘Z 撤销）');
+      chat.setMessages([]);
+      setAiTableData(null);
+      onClose();
+      return;
+    }
+
+    // Strategy 2: Targeted cell update ({ row, col, id, content })
+    let tblIdx = -1;
+    let selRow = -1;
+    let selCol = -1;
+    if (editor?.selection?.anchor?.path?.length) {
+      const top = editor.selection.anchor.path[0];
+      if (clonedChildren[top]?.type === NODE_TYPES.table) {
+        tblIdx = top;
+        if (editor.selection.anchor.path.length >= 3) {
+          selRow = editor.selection.anchor.path[1];
+          selCol = editor.selection.anchor.path[2];
+        }
+      }
+    }
+    if (tblIdx === -1) {
+      tblIdx = clonedChildren.findIndex((n) => n?.type === NODE_TYPES.table);
+    }
+
+    if (tblIdx >= 0) {
+      const tbl = clonedChildren[tblIdx];
+      const rows: any[] = Array.isArray(tbl.children) ? tbl.children : [];
+      if (rows.length > 0) {
+        let targetRow = selRow >= 0 ? selRow : (rows.length > 1 ? 1 : 0);
+        let targetCol = selCol >= 0 ? selCol : 0;
+
+        const parseCoord = (v: any): number | null => {
+          if (typeof v === 'number' && Number.isFinite(v)) return Math.trunc(v);
+          if (typeof v === 'string' && /^\d+$/.test(v.trim())) return parseInt(v.trim(), 10);
+          return null;
+        };
+        const rNum = parseCoord(cu.row);
+        const cNum = parseCoord(cu.col);
+        if (rNum !== null) targetRow = rNum;
+        if (cNum !== null) targetCol = cNum;
+        if (rNum === null && cNum === null && typeof cu.id === 'string') {
+          const m = cu.id.match(/(\d+)\D+(\d+)/);
+          if (m) {
+            targetRow = parseInt(m[1], 10);
+            targetCol = parseInt(m[2], 10);
+          }
+        }
+
+        targetRow = Math.max(0, Math.min(rows.length - 1, targetRow));
+        const rowCells: any[] = Array.isArray(rows[targetRow]?.children) ? rows[targetRow].children : [];
+        if (rowCells.length > 0) {
+          targetCol = Math.max(0, Math.min(rowCells.length - 1, cNum !== null || selCol >= 0 ? targetCol : rowCells.length - 1));
+          const isHtmlSnippet = /<[a-z][\s\S]*?>/i.test(cellContent);
+          const cellBlocks = isHtmlSnippet
+            ? deserializeHtmlToPlate(cellContent)
+            : [{ type: NODE_TYPES.p, children: [{ text: cellContent }] }];
+          rowCells[targetCol] = {
+            ...rowCells[targetCol],
+            children: cellBlocks.length ? cellBlocks : [{ type: NODE_TYPES.p, children: [{ text: cellContent }] }],
+          };
+          onCommitEdit(clonedChildren);
+          callbacks.onNotify?.(`✓ 已将 AI 建议写入第 ${targetRow + 1} 行第 ${targetCol + 1} 列单元格（支持 ⌘Z 撤销）`);
+          chat.setMessages([]);
+          setAiTableData(null);
+          onClose();
+          return;
+        }
+      }
+    }
+
+    // Fallback if block currently has no table node
+    const parsedFallback = deserializeHtmlToPlate(`<p>${cellContent}</p>`);
+    onCommitEdit([...clonedChildren, ...parsedFallback]);
+    callbacks.onNotify?.('✓ 当前段暂无表格，已将建议作为新段落插入（支持 ⌘Z 撤销）');
+    chat.setMessages([]);
+    setAiTableData(null);
     onClose();
   };
 
@@ -435,10 +549,37 @@ export function AIMenuOverlay({
         </div>
       )}
 
-      {aiTableData && aiTableData.cellUpdate && (
-        <div className="plate-ai-comment-box">
-          <strong>📊 表格单元格更新建议：</strong>
-          <div>{aiTableData.cellUpdate.content}</div>
+      {aiTableData && (aiTableData.cellUpdate || aiTableData.tableHtml) && (
+        <div className="plate-ai-comment-box plate-ai-table-box">
+          <strong>
+            📊 表格更新建议
+            {typeof aiTableData.cellUpdate?.row === 'number' && typeof aiTableData.cellUpdate?.col === 'number'
+              ? `（第 ${aiTableData.cellUpdate.row + 1} 行 · 第 ${aiTableData.cellUpdate.col + 1} 列）`
+              : ''}
+            ：
+          </strong>
+          <div style={{ marginTop: 4 }}>
+            {renderSafeAiPreview(
+              String(aiTableData.cellUpdate?.content || aiTableData.cellUpdate?.tableHtml || aiTableData.tableHtml || ''),
+              isStreaming
+            )}
+          </div>
+          {!isStreaming && (
+            <div className="plate-ai-actions" style={{ marginTop: 8 }}>
+              {locked || lockedSugData ? (
+                <span className="plate-ai-lock-note">
+                  🔒 V7 人工锁保护：已同步生成表格修订红绿建议卡（原文未被自动覆写）
+                </span>
+              ) : (
+                <button type="button" className="plate-ai-accept" onClick={handleApplyTableUpdate}>
+                  <Check size={12} /> 应用到表格（支持 ⌘Z）
+                </button>
+              )}
+              <button type="button" className="plate-ai-discard" onClick={handleReject}>
+                <X size={12} /> 放弃
+              </button>
+            </div>
+          )}
         </div>
       )}
 
