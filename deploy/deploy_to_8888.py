@@ -643,7 +643,8 @@ def main() -> None:
                 if src_file.name == "standard.json" and "jsonl_standards" in rel.parts:
                     jsonl_standard_packs.append(f"{pack_src_dir.name}/{rel.parent.name}")
 
-    # Clean up stale dead-PID package.json.lock left by prior interrupted reloads (safe: checks PID inside container)
+    # Clean up stale package.json.lock left by prior interrupted reloads
+    # (safe: removes if PID is dead OR if lock is >5 min old with zero active pnpm processes inside kenlin-dsh)
     lock_file = PROFILE_DIR / "package.json.lock"
     if lock_file.is_file():
         try:
@@ -665,7 +666,18 @@ def main() -> None:
                     timeout=10,
                 )
                 is_alive = chk.returncode == 0
-            if not is_alive:
+            lock_age_s = max(0.0, time.time() - lock_file.stat().st_mtime)
+            pnpm_active = False
+            if is_alive and lock_age_s > 300:
+                pchk = subprocess.run(
+                    ["docker", "exec", "kenlin-dsh", "sh", "-lc", "ps aux | grep -E 'pnpm|npm install' | grep -v grep"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    timeout=10,
+                )
+                pnpm_active = bool((pchk.stdout or "").strip())
+            if (not is_alive) or (lock_age_s > 300 and not pnpm_active):
                 lock_file.unlink(missing_ok=True)
         except Exception:
             pass
@@ -730,15 +742,23 @@ def main() -> None:
     if not import_resp.get("ok"):
         raise RuntimeError(f"workbench-import failed: {import_resp}")
 
-    # If pnpm idle timeout caused state='unknown', run WorkDSH's official recover=True reconciliation
-    # so WorkDSH commits the retained archive entry into its internal store!
+    # If pnpm idle timeout or async completion returned state='unknown', poll WorkDSH's official
+    # recover=True reconciliation until WorkDSH commits the retained archive entry into its store!
     imp_val = import_resp.get("value") or {}
     if imp_val.get("state") == "unknown":
         rec_payload = dict(import_payload)
         rec_payload["recover"] = True
-        rec_resp = api.request("/api/workdsh-workbench-import", rec_payload, timeout=180)
-        if not rec_resp.get("ok") or (rec_resp.get("value") or {}).get("state") != "succeeded":
-            raise RuntimeError(f"workbench-import recover failed: {rec_resp}")
+        rec_resp = None
+        for _attempt in range(10):
+            time.sleep(5)
+            rec_resp = api.request("/api/workdsh-workbench-import", rec_payload, timeout=180)
+            rec_state = (rec_resp.get("value") or {}).get("state") if isinstance(rec_resp, dict) else None
+            if rec_resp.get("ok") and rec_state == "succeeded":
+                break
+            if not rec_resp.get("ok") or rec_state not in ("unknown", "running", "pending"):
+                raise RuntimeError(f"workbench-import recover failed: {rec_resp}")
+        else:
+            raise RuntimeError(f"workbench-import recover still pending after retries: {rec_resp}")
 
     # Never overwrite package.json dependency to an archive that does not exist in .workdsh-workbench-archives!
     if not archive_file.is_file():

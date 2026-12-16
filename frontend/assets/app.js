@@ -1819,6 +1819,377 @@
     await uploadProjectFiles(filesToUpload, { targetScope, folderCat });
   }
 
+  /* ==================== APPLE GLASS UPLOAD & PARSE PROGRESS MODAL ==================== */
+
+  const UPLOAD_PROGRESS_STATE = {
+    open: false,
+    startedAt: 0,
+    uploadDoneAt: 0,
+    pct: 0,
+    step: 1,
+    steps: [],
+    files: [],
+    timer: null,
+    error: null,
+    hint: '',
+    title: '',
+    stageDesc: '',
+  };
+
+  function formatBytesShort(bytes) {
+    const n = Number(bytes || 0);
+    if (!Number.isFinite(n) || n <= 0) return '0 B';
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function ensureUploadProgressOverlay() {
+    let overlay = $('upload-progress-overlay');
+    if (overlay) return overlay;
+    overlay = document.createElement('div');
+    overlay.id = 'upload-progress-overlay';
+    overlay.className = 'upload-progress-overlay';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-labelledby', 'upm-title');
+    overlay.innerHTML = `
+      <div class="upload-progress-card" id="upload-progress-card">
+        <div class="upm-head">
+          <div class="upm-title-wrap">
+            <span class="upm-icon-badge" id="upm-icon-badge" aria-hidden="true">📄</span>
+            <div>
+              <div class="upm-title" id="upm-title">正在上传并解析提资文件</div>
+              <div class="upm-stage-desc" id="upm-stage-desc">正在建立安全传输通道…</div>
+            </div>
+          </div>
+          <span class="upm-elapsed-pill" id="upm-elapsed">⏱ 已用时 0.0s</span>
+        </div>
+
+        <div class="upm-meter-row">
+          <div class="upm-pct-num" id="upm-pct">0%</div>
+          <div class="upm-bar-track">
+            <div class="upm-bar-fill" id="upm-bar-fill" style="width:0%;"></div>
+          </div>
+        </div>
+
+        <div class="upm-steps" id="upm-steps"></div>
+        <div class="upm-file-list" id="upm-file-list"></div>
+
+        <div class="upm-hint" id="upm-hint"></div>
+        <div class="upm-error-box" id="upm-error" style="display:none;"></div>
+        <div class="upm-foot" id="upm-foot" style="display:none;">
+          <button type="button" class="btn btn-dark" id="btn-upload-progress-close" onclick="closeUploadProgressModal()">关闭</button>
+        </div>
+      </div>`;
+    // Block backdrop clicks while upload/parse is actively running
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay && UPLOAD_PROGRESS_STATE.error) {
+        closeUploadProgressModal();
+      }
+    });
+    document.body.appendChild(overlay);
+    return overlay;
+  }
+
+  function renderUploadProgressModal() {
+    const overlay = ensureUploadProgressOverlay();
+    const st = UPLOAD_PROGRESS_STATE;
+    const pctClamped = Math.max(0, Math.min(100, Math.round(st.pct)));
+    const elapsedSec = st.startedAt ? ((Date.now() - st.startedAt) / 1000).toFixed(1) : '0.0';
+
+    const titleEl = $('upm-title');
+    if (titleEl) titleEl.textContent = st.title || '正在上传并解析文件';
+    const descEl = $('upm-stage-desc');
+    if (descEl) descEl.textContent = st.stageDesc || '';
+    const elapsedEl = $('upm-elapsed');
+    if (elapsedEl) elapsedEl.textContent = `⏱ 已用时 ${elapsedSec}s`;
+
+    const pctEl = $('upm-pct');
+    if (pctEl) {
+      pctEl.textContent = `${pctClamped}%`;
+      pctEl.classList.toggle('is-done', pctClamped >= 100 && !st.error);
+      pctEl.classList.toggle('is-err', Boolean(st.error));
+    }
+    const barEl = $('upm-bar-fill');
+    if (barEl) {
+      barEl.style.width = `${pctClamped}%`;
+      barEl.classList.toggle('is-done', pctClamped >= 100 && !st.error);
+      barEl.classList.toggle('is-err', Boolean(st.error));
+    }
+
+    const stepsEl = $('upm-steps');
+    if (stepsEl) {
+      stepsEl.innerHTML = st.steps.map((label, idx) => {
+        const num = idx + 1;
+        const isDone = !st.error && (pctClamped >= 100 || num < st.step);
+        const isActive = !st.error && pctClamped < 100 && num === st.step;
+        const cls = isDone ? 'is-done' : (isActive ? 'is-active' : '');
+        return `
+          <div class="upm-step ${cls}">
+            <span class="upm-step-dot">${isDone ? '✓' : (isActive ? '<span class="spinner"></span>' : num)}</span>
+            <span class="upm-step-label">${escHtml(label)}</span>
+          </div>`;
+      }).join('');
+    }
+
+    const listEl = $('upm-file-list');
+    if (listEl) {
+      const badgeMap = {
+        pending: ['neutral', '排队中'],
+        uploading: ['warn', '上传中'],
+        parsing: ['ok', '解析抽取中'],
+        done: ['green', '✓ 完成'],
+        error: ['err', '✕ 失败'],
+      };
+      listEl.innerHTML = st.files.map((f) => {
+        const [bCls, bTxt] = badgeMap[f.status] || badgeMap.uploading;
+        return `
+          <div class="upm-file-row">
+            <div class="upm-file-main">
+              <span class="upm-file-name" title="${escAttr(f.name)}">${escHtml(f.name)}</span>
+              <span class="upm-file-size">${escHtml(formatBytesShort(f.size))}</span>
+            </div>
+            <span class="pill ${bCls}">${escHtml(bTxt)}</span>
+          </div>`;
+      }).join('');
+    }
+
+    const hintEl = $('upm-hint');
+    if (hintEl) {
+      hintEl.textContent = st.hint || '';
+      hintEl.style.display = (st.hint && !st.error) ? 'block' : 'none';
+    }
+
+    const errEl = $('upm-error');
+    const footEl = $('upm-foot');
+    if (errEl && footEl) {
+      if (st.error) {
+        errEl.style.display = 'block';
+        errEl.innerHTML = `<strong>⚠ 处理未完成：</strong><span>${escHtml(st.error)}</span>`;
+        footEl.style.display = 'flex';
+      } else {
+        errEl.style.display = 'none';
+        errEl.innerHTML = '';
+        footEl.style.display = 'none';
+      }
+    }
+
+    overlay.classList.toggle('open', st.open);
+  }
+
+  function showUploadProgressModal(opts = {}) {
+    if (UPLOAD_PROGRESS_STATE.timer) {
+      clearInterval(UPLOAD_PROGRESS_STATE.timer);
+      UPLOAD_PROGRESS_STATE.timer = null;
+    }
+    const files = Array.from(opts.files || []).filter(Boolean).map((f) => ({
+      name: String(f.name || '未命名文件'),
+      size: Number(f.size || 0),
+      status: 'uploading',
+    }));
+    UPLOAD_PROGRESS_STATE.open = true;
+    UPLOAD_PROGRESS_STATE.startedAt = Date.now();
+    UPLOAD_PROGRESS_STATE.uploadDoneAt = 0;
+    UPLOAD_PROGRESS_STATE.pct = 4;
+    UPLOAD_PROGRESS_STATE.step = 1;
+    UPLOAD_PROGRESS_STATE.steps = Array.isArray(opts.steps) && opts.steps.length === 4
+      ? opts.steps
+      : ['1. 上传传输', '2. 文档解析与扫描检测', '3. 抽取参数与冲突比对', '4. 同步进入差异裁决'];
+    UPLOAD_PROGRESS_STATE.files = files;
+    UPLOAD_PROGRESS_STATE.error = null;
+    UPLOAD_PROGRESS_STATE.title = opts.title || `正在上传并解析提资文件（${files.length} 份）`;
+    UPLOAD_PROGRESS_STATE.stageDesc = opts.stageDesc || '正在上传文件至工作台引擎…';
+    UPLOAD_PROGRESS_STATE.hint = opts.hint || '正在解析提资并比对项目指标，完成后将自动打开「差异裁决台」，请稍候勿切换页面…';
+
+    const iconEl = $('upm-icon-badge') || ensureUploadProgressOverlay().querySelector('#upm-icon-badge');
+    if (iconEl) iconEl.textContent = opts.icon || '📎';
+
+    renderUploadProgressModal();
+
+    // Tick elapsed stopwatch + smooth asymptotic parse progression after upload finishes
+    UPLOAD_PROGRESS_STATE.timer = setInterval(() => {
+      if (!UPLOAD_PROGRESS_STATE.open || UPLOAD_PROGRESS_STATE.error) return;
+      if (UPLOAD_PROGRESS_STATE.uploadDoneAt > 0 && UPLOAD_PROGRESS_STATE.pct < 90) {
+        const parseSec = (Date.now() - UPLOAD_PROGRESS_STATE.uploadDoneAt) / 1000;
+        const smoothPct = 32 + 58 * (1 - Math.exp(-parseSec / 7.5));
+        UPLOAD_PROGRESS_STATE.pct = Math.max(UPLOAD_PROGRESS_STATE.pct, Math.min(89.5, smoothPct));
+        if (UPLOAD_PROGRESS_STATE.pct >= 58 && UPLOAD_PROGRESS_STATE.step < 3) {
+          UPLOAD_PROGRESS_STATE.step = 3;
+          UPLOAD_PROGRESS_STATE.stageDesc = opts.step3Desc || '正在抽取关键工程指标并与既有槽位比对差异…';
+        }
+      }
+      renderUploadProgressModal();
+    }, 200);
+  }
+
+  function updateUploadProgress(patch = {}) {
+    if (!UPLOAD_PROGRESS_STATE.open) return;
+    if (typeof patch.pct === 'number') {
+      UPLOAD_PROGRESS_STATE.pct = Math.max(UPLOAD_PROGRESS_STATE.pct, Math.min(100, patch.pct));
+    }
+    if (typeof patch.step === 'number') UPLOAD_PROGRESS_STATE.step = patch.step;
+    if (typeof patch.stageDesc === 'string') UPLOAD_PROGRESS_STATE.stageDesc = patch.stageDesc;
+    if (typeof patch.hint === 'string') UPLOAD_PROGRESS_STATE.hint = patch.hint;
+    if (patch.uploadDone && !UPLOAD_PROGRESS_STATE.uploadDoneAt) {
+      UPLOAD_PROGRESS_STATE.uploadDoneAt = Date.now();
+    }
+    if (patch.fileStatus) {
+      UPLOAD_PROGRESS_STATE.files.forEach((f) => { f.status = patch.fileStatus; });
+    }
+    if (patch.error) {
+      UPLOAD_PROGRESS_STATE.error = String(patch.error);
+      UPLOAD_PROGRESS_STATE.stageDesc = '处理中断，请查看下方错误详情';
+      UPLOAD_PROGRESS_STATE.files.forEach((f) => {
+        if (f.status !== 'done') f.status = 'error';
+      });
+      if (UPLOAD_PROGRESS_STATE.timer) {
+        clearInterval(UPLOAD_PROGRESS_STATE.timer);
+        UPLOAD_PROGRESS_STATE.timer = null;
+      }
+    }
+    renderUploadProgressModal();
+  }
+
+  function closeUploadProgressModal() {
+    if (UPLOAD_PROGRESS_STATE.timer) {
+      clearInterval(UPLOAD_PROGRESS_STATE.timer);
+      UPLOAD_PROGRESS_STATE.timer = null;
+    }
+    UPLOAD_PROGRESS_STATE.open = false;
+    UPLOAD_PROGRESS_STATE.error = null;
+    const overlay = $('upload-progress-overlay');
+    if (overlay) overlay.classList.remove('open');
+  }
+
+  function xhrUploadFormData(path, formData, opts = {}) {
+    const cleanPath = String(path).replace(/^\/+/, '');
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open(opts.method || 'POST', cleanPath, true);
+      xhr.withCredentials = true;
+
+      if (xhr.upload) {
+        xhr.upload.onprogress = (ev) => {
+          if (typeof opts.onUploadProgress === 'function') {
+            const total = ev.lengthComputable && ev.total > 0 ? ev.total : (opts.fallbackTotalBytes || 0);
+            const loaded = ev.loaded || 0;
+            const ratio = total > 0 ? Math.min(1, loaded / total) : 0.5;
+            opts.onUploadProgress({ loaded, total, ratio, lengthComputable: ev.lengthComputable });
+          }
+        };
+        xhr.upload.onload = () => {
+          if (typeof opts.onUploadDone === 'function') {
+            opts.onUploadDone();
+          }
+        };
+      }
+
+      xhr.onload = () => {
+        if (xhr.status === 401) {
+          handleAuthExpired();
+          const authErr = new Error('登录会话已过期，正在跳转登录页…');
+          authErr.status = 401;
+          reject(authErr);
+          return;
+        }
+        const ct = String(xhr.getResponseHeader('content-type') || '').toLowerCase();
+        let payload = null;
+        if (ct.includes('application/json')) {
+          try { payload = JSON.parse(xhr.responseText || 'null'); } catch (_) { payload = null; }
+        } else {
+          try { payload = JSON.parse(xhr.responseText || 'null'); } catch (_) { payload = { text: xhr.responseText || '' }; }
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(payload);
+        } else {
+          const msg = (payload && (payload.error || payload.message)) || `上传或解析失败 (HTTP ${xhr.status})`;
+          const err = new Error(msg);
+          err.status = xhr.status;
+          err.payload = payload;
+          reject(err);
+        }
+      };
+
+      xhr.onerror = () => {
+        reject(new Error('网络连接中断或服务暂时不可达，请检查网络后重试'));
+      };
+      xhr.ontimeout = () => {
+        reject(new Error('文件解析超时，请拆分过大文件或稍后重试'));
+      };
+      xhr.onabort = () => {
+        reject(new Error('上传已被中止'));
+      };
+
+      xhr.send(formData);
+    });
+  }
+
+  async function runUploadWithProgressModal(config) {
+    const files = Array.from(config.files || []).filter(Boolean);
+    const totalBytes = files.reduce((acc, f) => acc + Number(f.size || 0), 0);
+    showUploadProgressModal({
+      title: config.title,
+      icon: config.icon,
+      files,
+      steps: config.steps,
+      stageDesc: config.step1Desc || '正在上传文件至工作台引擎…',
+      step3Desc: config.step3Desc,
+      hint: config.hint,
+    });
+
+    try {
+      const res = await xhrUploadFormData(config.url, config.formData, {
+        fallbackTotalBytes: totalBytes,
+        onUploadProgress: ({ loaded, total, ratio }) => {
+          const pct = Math.round(4 + ratio * 28); // 4% -> 32%
+          const bytesInfo = total > 0
+            ? `（${formatBytesShort(Math.min(loaded, total))} / ${formatBytesShort(total)}）`
+            : '';
+          updateUploadProgress({
+            pct,
+            step: 1,
+            stageDesc: `${config.step1Desc || '正在传输文件'}${bytesInfo}`,
+            fileStatus: 'uploading',
+          });
+        },
+        onUploadDone: () => {
+          updateUploadProgress({
+            pct: 34,
+            step: 2,
+            uploadDone: true,
+            stageDesc: config.step2Desc || '文件传输完成，正在解析文档内容与扫描件检测…',
+            fileStatus: 'parsing',
+          });
+        },
+      });
+
+      updateUploadProgress({
+        pct: 92,
+        step: 4,
+        stageDesc: config.step4Desc || '解析完成，正在同步项目文件库与全链路溯源…',
+      });
+
+      if (typeof config.afterUpload === 'function') {
+        await config.afterUpload(res);
+      }
+
+      updateUploadProgress({
+        pct: 100,
+        step: 4,
+        stageDesc: config.doneDesc || '✓ 全部处理完成！',
+        fileStatus: 'done',
+      });
+
+      await new Promise((r) => setTimeout(r, 260));
+      closeUploadProgressModal();
+      return res;
+    } catch (err) {
+      updateUploadProgress({ error: err && err.message ? err.message : '上传或解析失败' });
+      throw err;
+    }
+  }
+
   async function uploadProjectFiles(fileList, opts = {}) {
     if (!STATE.projectId) {
       toast('请先选择或创建项目');
@@ -1841,16 +2212,29 @@
         return;
       }
       STATE.isUploadingBatch = true;
-      toast(`正在批量解析 ${files.length} 份提资文件${scopeTag}…`, 8000);
       const fd = new FormData();
       files.forEach((file) => fd.append('files', file));
       fd.append('folder_cat', folderCat);
       fd.append('target_scope', scopeJson);
       try {
-        const res = await apiFetch(projApi('files/upload-batch'), { method: 'POST', body: fd });
-        await Promise.all([refreshFilesAndDiffs(), fetchProvenance()]);
-        STATE.fileGroups.forEach((g) => { STATE.folderOpen[g.folder] = true; });
-        renderLeftRail();
+        const res = await runUploadWithProgressModal({
+          url: projApi('files/upload-batch'),
+          formData: fd,
+          files,
+          icon: '📎',
+          title: `批量上传并解析提资文件（${files.length} 份）${scopeTag}`,
+          steps: ['1. 上传传输', '2. 文档解析与扫描检测', '3. 抽取参数与冲突比对', '4. 同步进入差异裁决'],
+          step1Desc: '正在上传提资文件包',
+          step2Desc: `正在解析 ${files.length} 份文档正文、表格与扫描件检测…`,
+          step3Desc: '正在抽取核心工程参数并与项目现有指标比对冲突…',
+          step4Desc: '正在同步文件树与全链路溯源，即将打开差异裁决台…',
+          hint: '正在解析提资并比对项目指标，完成后将自动打开「差异裁决台」，请稍候勿切换页面…',
+          afterUpload: async () => {
+            await Promise.all([refreshFilesAndDiffs(), fetchProvenance()]);
+            STATE.fileGroups.forEach((g) => { STATE.folderOpen[g.folder] = true; });
+            renderLeftRail();
+          },
+        });
 
         const upCnt = (res && res.uploaded_count !== undefined) ? res.uploaded_count : files.length;
         const totDiffs = (res && res.total_diffs !== undefined) ? res.total_diffs : ((res && Array.isArray(res.combined_diffs)) ? res.combined_diffs.length : 0);
@@ -1876,13 +2260,27 @@
     // Single-file upload (supports target_scope seamlessly)
     const file = files[0];
     let lastUploaded = null;
-    toast(`正在上传并解析抽取：${file.name}${scopeTag}...`, 4000);
     const fd = new FormData();
     fd.append('file', file);
     fd.append('folder_cat', folderCat === 'auto' ? inferFolderCat(file.name) : folderCat);
     fd.append('target_scope', scopeJson);
     try {
-      const res = await apiFetch(projApi('files/upload'), { method: 'POST', body: fd });
+      const res = await runUploadWithProgressModal({
+        url: projApi('files/upload'),
+        formData: fd,
+        files: [file],
+        icon: '📄',
+        title: `上传并解析提资文件${scopeTag}`,
+        steps: ['1. 上传传输', '2. 文档解析与扫描检测', '3. 抽取参数与冲突比对', '4. 同步进入差异裁决'],
+        step1Desc: `正在上传《${file.name}》`,
+        step2Desc: `正在解析《${file.name}》页码、文本与扫描件检测…`,
+        step3Desc: '正在抽取工程指标并与项目现有槽位比对差异…',
+        step4Desc: '正在刷新文件库与溯源并打开差异裁决台…',
+        hint: '正在解析提资并比对项目指标，完成后将自动打开「差异裁决台」，请稍候勿切换页面…',
+        afterUpload: async () => {
+          await Promise.all([refreshFilesAndDiffs(), fetchProvenance()]);
+        },
+      });
       lastUploaded = res;
       const diffCnt = (res && res.diffs) ? res.diffs.length : 0;
       const scopedSlotsNote = (res && res.scoped_slot_count && targetScope.mode === 'scoped')
@@ -1894,8 +2292,8 @@
       }
     } catch (err) {
       toast(`上传《${file.name}》失败：${err.message}`, 4000);
+      return;
     }
-    await Promise.all([refreshFilesAndDiffs(), fetchProvenance()]);
     if (lastUploaded && lastUploaded.file && lastUploaded.file.id) {
       openFileDiffModal(lastUploaded.file.id, lastUploaded);
     }
@@ -5054,23 +5452,36 @@
 
     const fd = new FormData();
     fd.append('file', file);
-    toast(`正在校验并热加载 JSONL 标准图谱包：${file.name}...`, 4000);
     try {
-      const res = await apiFetch(projApi('refs/import-jsonl-pack'), { method: 'POST', body: fd });
-      const code = (res && res.standard_code) || file.name.replace(/\.zip$/i, '');
+      let loadedCode = file.name.replace(/\.zip$/i, '');
+      const res = await runUploadWithProgressModal({
+        url: projApi('refs/import-jsonl-pack'),
+        formData: fd,
+        files: [file],
+        icon: '📦',
+        title: '热导入标准图谱包 (.zip)',
+        steps: ['1. 上传传输', '2. 校验图谱压缩包', '3. 构建条款/公式索引', '4. 同步刷新标准库'],
+        step1Desc: `正在上传图谱包《${file.name}》`,
+        step2Desc: '正在解压校验 JSONL 标准条款、公式与附表结构…',
+        step3Desc: '正在建立内存高速图谱索引与关联边…',
+        step4Desc: '正在刷新规范与政策库并展开条款图谱…',
+        hint: '正在热加载标准知识图谱包，完成后将自动打开条款图谱视图，请稍候勿切换页面…',
+        afterUpload: async (data) => {
+          loadedCode = (data && data.standard_code) || loadedCode;
+          STATE.refGraphSelectedCode = loadedCode;
+          await Promise.all([
+            fetchRefs(),
+            fetchRefsGraphPreview({ code: loadedCode }),
+            fetchProvenance(),
+          ]);
+        },
+      });
       const clCnt = (res && res.clauses_count) ?? 0;
       const fmCnt = (res && res.formulas_count) ?? 0;
       const tbCnt = (res && res.tables_count) ?? 0;
       const lat = (res && res.latency_ms !== undefined && res.latency_ms !== null) ? `${res.latency_ms}ms` : '<2ms';
-      toast(`✓ 已热加载 ${code}：${clCnt} 条条款 · ${fmCnt} 个公式 · ${tbCnt} 张附表（${lat}）`, 5000);
-
-      STATE.refGraphSelectedCode = code;
-      await Promise.all([
-        fetchRefs(),
-        fetchRefsGraphPreview({ code }),
-        fetchProvenance(),
-      ]);
-      inspectClauseGraph(code, '');
+      toast(`✓ 已热加载 ${loadedCode}：${clCnt} 条条款 · ${fmCnt} 个公式 · ${tbCnt} 张附表（${lat}）`, 5000);
+      inspectClauseGraph(loadedCode, '');
     } catch (err) {
       toast(`导入标准图谱包失败：${err.message}`, 4500);
     } finally {
@@ -5091,13 +5502,26 @@
     fd.append('file', file);
     fd.append('title', file.name.replace(/\.[^.]+$/, ''));
     fd.append('publisher', '用户上传红头文件');
-    toast(`正在解析红头文件：${file.name}...`);
     try {
-      const res = await apiFetch(projApi('refs/upload'), { method: 'POST', body: fd });
-      if (res && res.ref) indexRefs([res.ref]);
-      STATE.refCat = 'all';
-      document.querySelectorAll('#ref-cat-bar .btn').forEach((b) => b.classList.toggle('active-toggle', b.dataset.refcat === 'all'));
-      await fetchRefs();
+      const res = await runUploadWithProgressModal({
+        url: projApi('refs/upload'),
+        formData: fd,
+        files: [file],
+        icon: '📜',
+        title: '上传并解析红头文件',
+        steps: ['1. 上传传输', '2. 文档解析与扫描检测', '3. 抽取条文与设最高优', '4. 同步刷新依据库'],
+        step1Desc: `正在上传红头文件《${file.name}》`,
+        step2Desc: '正在提取红头文件正文、文号与扫描件检测…',
+        step3Desc: '正在建立本项目最高优先级政策依据索引…',
+        step4Desc: '正在刷新规范与政策列表…',
+        hint: '正在解析红头文件并赋予本项目最高优先级，完成后将自动刷新依据库，请稍候勿切换页面…',
+        afterUpload: async (data) => {
+          if (data && data.ref) indexRefs([data.ref]);
+          STATE.refCat = 'all';
+          document.querySelectorAll('#ref-cat-bar .btn').forEach((b) => b.classList.toggle('active-toggle', b.dataset.refcat === 'all'));
+          await fetchRefs();
+        },
+      });
       if (res && res.is_scanned_pdf) {
         notifyScannedPdfIfNeeded(res, file.name);
       } else {
@@ -6910,22 +7334,34 @@
       const fd = new FormData();
       fd.append('file', file);
       fd.append('generate_patches', 'true');
-      const res = await apiFetch(projApi('import-docx-comments'), {
-        method: 'POST',
-        body: fd,
+      const res = await runUploadWithProgressModal({
+        url: projApi('import-docx-comments'),
+        formData: fd,
+        files: [file],
+        icon: '📥',
+        title: '回读 Word 专家批注并生成建议卡',
+        steps: ['1. 上传传输', '2. 解析 word/comments.xml', '3. 定位段落与生成红绿建议卡', '4. 同步行内批注与审校台'],
+        step1Desc: `正在上传审阅稿《${file.name}》`,
+        step2Desc: '正在提取 Word 文档中的批注锚点与专家意见…',
+        step3Desc: '正在匹配正文段落并生成非破坏性红绿修订建议卡…',
+        step4Desc: '正在同步正文行内批注卡片与审校台…',
+        hint: '正在回读 Word 批注并生成修订建议卡，完成后将自动定位审校台，请稍候勿切换页面…',
+        afterUpload: async (data) => {
+          const comments = (data && Array.isArray(data.comments)) ? data.comments : [];
+          STATE.importedComments = comments;
+          saveCachedComments(STATE.projectId, comments);
+          STATE.revisionMode = true;
+          $('btn-rev-mode')?.classList.add('active');
+          switchRightTab('audit');
+          renderDocxCommentsList();
+          await Promise.all([
+            refreshChaptersSummary(),
+            loadChapter(STATE.activeChapterId, { skipViewSwitch: true }),
+            fetchImportedComments(),
+          ]);
+        },
       });
       const comments = (res && Array.isArray(res.comments)) ? res.comments : [];
-      STATE.importedComments = comments;
-      saveCachedComments(STATE.projectId, comments);
-      STATE.revisionMode = true;
-      $('btn-rev-mode')?.classList.add('active');
-      switchRightTab('audit');
-      renderDocxCommentsList();
-      await Promise.all([
-        refreshChaptersSummary(),
-        loadChapter(STATE.activeChapterId, { skipViewSwitch: true }),
-        fetchImportedComments(),
-      ]);
       $('audit-comments-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 
       const patchCnt = comments.filter((c) => c.suggestion_created || c.suggestion).length;
@@ -9237,6 +9673,9 @@
     cancelRestoreSnapshot,
     confirmRestoreSnapshot,
     closeModal,
+    showUploadProgressModal,
+    updateUploadProgress,
+    closeUploadProgressModal,
     openChartLightbox,
     jumpToBlock,
     jumpToNextPending,
