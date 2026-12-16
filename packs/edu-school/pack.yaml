@@ -21,6 +21,183 @@ default_folder_categories:
   - 03_地勘与专项评估
   - 04_参考历史报告（禁串数）
 
+default_slots:
+  - slot_key: project_unit_name
+    group_name: 项目基础信息
+    label: 项目单位名称
+    type: text
+    unit: ""
+    required: true
+    formula: ""
+  - slot_key: project_unit_nature
+    group_name: 项目基础信息
+    label: 项目单位性质与职责
+    type: text
+    unit: ""
+    required: true
+    formula: ""
+  - slot_key: class_count
+    group_name: 办学规模
+    label: 办学规模
+    type: number
+    unit: 班
+    required: true
+    formula: ""
+  - slot_key: students_per_class
+    group_name: 办学规模
+    label: 每班人数上限
+    type: number
+    unit: 人/班
+    required: true
+    formula: ""
+  - slot_key: total_students
+    group_name: 办学规模
+    label: 在校生总数
+    type: number
+    unit: 人
+    formula: "class_count × students_per_class"
+    derived: true
+  - slot_key: staff_count
+    group_name: 办学规模
+    label: 教职工编制
+    type: number
+    unit: 人
+    formula: "(2.9 + 0.6) × class_count"
+    derived: true
+  - slot_key: site_area
+    group_name: 用地与建筑
+    label: 总用地面积
+    type: number
+    unit: m²
+    required: true
+    formula: ""
+  - slot_key: above_ground_area
+    group_name: 用地与建筑
+    label: 地上建筑面积
+    type: number
+    unit: m²
+    required: true
+    formula: ""
+  - slot_key: underground_area
+    group_name: 用地与建筑
+    label: 地下建筑面积
+    type: number
+    unit: m²
+    required: true
+    formula: ""
+  - slot_key: total_area
+    group_name: 用地与建筑
+    label: 总建筑面积
+    type: number
+    unit: m²
+    formula: "above_ground_area + underground_area"
+    derived: true
+  - slot_key: building_height
+    group_name: 用地与建筑
+    label: 建筑控制高度
+    type: number
+    unit: m
+    required: true
+    formula: ""
+  - slot_key: far
+    group_name: 用地与建筑
+    label: 容积率
+    type: number
+    unit: ""
+    formula: "above_ground_area / site_area"
+    derived: true
+  - slot_key: land_per_student
+    group_name: 用地与建筑
+    label: 生均用地面积
+    type: number
+    unit: m²/人
+    formula: "site_area / total_students"
+    derived: true
+  - slot_key: area_per_student
+    group_name: 用地与建筑
+    label: 生均地上建筑面积
+    type: number
+    unit: m²/人
+    formula: "above_ground_area / total_students"
+    derived: true
+  - slot_key: civil_defense_area
+    group_name: 用地与建筑
+    label: 配建人防面积
+    type: number
+    unit: m²
+    formula: "above_ground_area × 9%"
+    derived: true
+  - slot_key: air_defense_parking
+    group_name: 用地与建筑
+    label: 人防停车位
+    type: number
+    unit: 个
+    required: true
+    formula: ""
+  - slot_key: geotech_bearing
+    group_name: 地勘与专项
+    label: 地基承载力特征值
+    type: number
+    unit: kPa
+    required: true
+    formula: ""
+  - slot_key: hvac_load_kw
+    group_name: 地勘与专项
+    label: 暖通地源热泵负荷
+    type: number
+    unit: kW
+    required: true
+    formula: ""
+  - slot_key: duration_months
+    group_name: 地勘与专项
+    label: 建设工期
+    type: number
+    unit: 个月
+    required: true
+    formula: ""
+  - slot_key: eng_cost
+    group_name: 投资与补助
+    label: 工程费用
+    type: number
+    unit: 万元
+    required: true
+    formula: ""
+  - slot_key: other_cost
+    group_name: 投资与补助
+    label: 工程建设其他费
+    type: number
+    unit: 万元
+    required: true
+    formula: ""
+  - slot_key: contingency_cost
+    group_name: 投资与补助
+    label: 基本预备费(5%)
+    type: number
+    unit: 万元
+    formula: "(eng_cost + other_cost) × 5%"
+    derived: true
+  - slot_key: total_investment
+    group_name: 投资与补助
+    label: 估算总投资
+    type: number
+    unit: 万元
+    formula: "eng_cost + other_cost + contingency_cost"
+    derived: true
+  - slot_key: renewable_energy_cost
+    group_name: 投资与补助
+    label: 新能源建设投资
+    type: number
+    unit: 万元
+    required: true
+    formula: ""
+  - slot_key: renewable_subsidy
+    group_name: 投资与补助
+    label: 新能源30%市级补助
+    type: number
+    unit: 万元
+    formula: "renewable_energy_cost × 30% (京发改〔2023〕1309号)"
+    derived: true
+
 default_standards:
   - ref_id: "304-2023"
     code: 发改投资规〔2023〕304号
@@ -322,6 +499,8 @@ chapters:
       - 国务院令第712号#9
       - GB 50099-2011#3.2.1
     required_slots:
+      - project_unit_name
+      - project_unit_nature
       - class_count
       - total_students
       - site_area
@@ -333,7 +512,7 @@ chapters:
       - total_investment
     default_blocks:
       - title: 1.1 项目概况与规模投资
-        required_slot_keys: [class_count, total_students, site_area, above_ground_area, underground_area, total_area, total_investment]
+        required_slot_keys: [project_unit_name, project_unit_nature, class_count, total_students, site_area, above_ground_area, underground_area, total_area, total_investment]
         ref_ids: ["304-2023", "GB50099", "GWY-712"]
       - title: 1.4 研究过程与主要技术经济指标总表
         required_slot_keys: [far, duration_months, air_defense_parking, total_investment]

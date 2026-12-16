@@ -193,6 +193,34 @@
   ],
   "slots": [
     {
+      "slot_key": "project_unit_name",
+      "group_name": "项目基础信息",
+      "label": "项目单位名称",
+      "value": "北京市朝阳区教育委员会",
+      "unit": "",
+      "status": "confirmed",
+      "owner": "human",
+      "locked": true,
+      "source_file": "项目建设需求书_v1.pdf",
+      "source_page": "P1",
+      "source_quote": "项目单位（建设单位）名称：北京市朝阳区教育委员会。",
+      "formula": ""
+    },
+    {
+      "slot_key": "project_unit_nature",
+      "group_name": "项目基础信息",
+      "label": "项目单位性质与职责",
+      "value": "区级政府教育行政主管部门（机关法人），负责区域内公办义务教育及高中阶段学校规划建设、政府投资项目组织实施与建成后移交运维管理",
+      "unit": "",
+      "status": "confirmed",
+      "owner": "human",
+      "locked": true,
+      "source_file": "项目建设需求书_v1.pdf",
+      "source_page": "P1",
+      "source_quote": "项目单位性质与建设管理职责：区级政府教育行政主管部门（机关法人），统筹区域内公办学校规划建设与运维管理。",
+      "formula": ""
+    },
+    {
       "slot_key": "class_count",
       "group_name": "办学规模",
       "label": "办学规模",

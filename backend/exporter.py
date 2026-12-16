@@ -1381,7 +1381,7 @@ def _add_toc_page(
     p_app.paragraph_format.space_before = Pt(8)
     p_app.paragraph_format.space_after = Pt(4)
     p_app.paragraph_format.left_indent = Cm(0.4)
-    r_app = p_app.add_run("专业附表清单（确定性 0 误差核算）：")
+    r_app = p_app.add_run("专业附表清单：")
     r_app.bold = True
     r_app.font.size = Pt(10.5)
     r_app.font.color.rgb = RGBColor(0x29, 0x46, 0x54)
@@ -2238,7 +2238,7 @@ def build_report_docx(
 
     # ===== APPENDIX: FULL SLOT REGISTRY & SENSITIVITY =====
     doc.add_page_break()
-    doc.add_heading("附表一：项目单一真相源参数台账汇总表", level=1)
+    doc.add_heading("附表一：项目核心技术经济参数汇总表", level=1)
     slot_rows: List[List[str]] = []
     for s in slots:
         src = f"{s.get('source_file', '')} {s.get('source_page', '')}".strip() or (s.get("formula") or "—")

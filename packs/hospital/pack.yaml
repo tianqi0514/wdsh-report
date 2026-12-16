@@ -19,6 +19,20 @@ default_folder_categories:
   - 04_参考历史报告（禁串数）
 
 default_slots:
+  - slot_key: project_unit_name
+    group_name: 项目基础信息
+    label: 项目单位名称
+    type: text
+    unit: ""
+    required: true
+    formula: ""
+  - slot_key: project_unit_nature
+    group_name: 项目基础信息
+    label: 项目单位性质与职责
+    type: text
+    unit: ""
+    required: true
+    formula: ""
   - slot_key: bed_count
     group_name: 医疗规模
     label: 编制床位数
@@ -406,6 +420,8 @@ chapters:
       - 国务院令第712号#9
       - 建标 110-2021#第三章
     required_slots:
+      - project_unit_name
+      - project_unit_nature
       - bed_count
       - outpatient_daily
       - site_area

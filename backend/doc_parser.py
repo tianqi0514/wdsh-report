@@ -451,7 +451,10 @@ _EXTRACTION_RULES: List[Tuple[str, re.Pattern, str]] = [
     ),
     (
         "air_defense_parking",
-        re.compile(r"(?:人防停车位|人防车位|平战结合[^，。\n]{0,10}车位)[^0-9\n]{0,14}?(\d{1,4})\s*(?:个|辆)"),
+        re.compile(
+            r"(?:(?:人防地下停车位|人防地下车位|人防停车位|人防车位|平战结合[^，。\n]{0,14}车位|战时人防[^，。\n]{0,10}车位)[^0-9\n]{0,16}?(\d{1,5})\s*(?:个|辆|泊位)"
+            r"|(?:人防地下停车位|人防地下车位|人防停车位|人防车位|平战结合人防车位)(?:\s*[（(](?:个|辆|泊位)[）)])?\s*[：:|｜]\s*(\d{1,5})(?![0-9年号条\.]))"
+        ),
         "个",
     ),
     (
@@ -471,8 +474,29 @@ _EXTRACTION_RULES: List[Tuple[str, re.Pattern, str]] = [
     ),
     (
         "hvac_load_kw",
-        re.compile(r"(?:地源热泵[^，。\n]{0,16}负荷|冬季(?:峰值)?配电负荷|暖通(?:配电)?负荷)[^0-9\n]{0,14}?([\d.]+)\s*(?:kW|kw|KW|千瓦)"),
+        re.compile(
+            r"(?:(?:暖通地源热泵(?:冷热|空调|装机|配电)?负荷|地源热泵(?:冷热|空调|装机|冬季峰值|配电|机房)?[^，。\n]{0,16}负荷|暖通(?:空调)?(?:冷热|峰值|装机|配电)?负荷|冬季(?:峰值)?配电负荷)[^0-9\n]{0,16}?([\d,]+(?:\.\d+)?)\s*(?:kW|kw|KW|千瓦)"
+            r"|(?:暖通地源热泵(?:冷热|空调|装机|配电)?负荷|地源热泵(?:冷热|空调|装机|配电)?负荷|暖通(?:空调)?冷热负荷)\s*[（(](?:kW|kw|KW|千瓦)[）)]\s*[：:|｜]\s*([\d,]+(?:\.\d+)?))"
+        ),
         "kW",
+    ),
+]
+
+# Deterministic text-slot patterns: (slot_key, regex, max_len)
+_TEXT_EXTRACTION_RULES: List[Tuple[str, re.Pattern, int]] = [
+    (
+        "project_unit_name",
+        re.compile(
+            r"(?:项目单位[（(]建设单位[）)]名称|建设单位[（(]项目单位[）)]名称|项目单位名称|建设单位名称|项目法人(?:单位)?(?:名称)?|(?:项目单位|建设单位)(?!性质|职责|概况|简介))\s*(?:[：:|｜]|\t)\s*([^\n|｜;；]{2,100})"
+        ),
+        100,
+    ),
+    (
+        "project_unit_nature",
+        re.compile(
+            r"(?:项目单位性质与建设管理职责|项目单位性质与职责|单位性质与建设管理职责|单位性质与职责|建设单位性质与(?:建设管理)?职责|项目单位性质|建设管理职责)\s*(?:[：:|｜]|\t)\s*([^\n|｜。；;]+(?:\n(?!(?:\s*\d+[.、．]|\s*[一二三四五六七八九十]+[、.．]|\s*(?:项目|建设|办学|用地|规划|总投资|地上|地下|人防|暖通|抗震|地基)[^\n]{0,14}[：:]))[^\n|｜。；;]+){0,2})"
+        ),
+        220,
     ),
 ]
 
@@ -534,7 +558,7 @@ def extract_slots_deterministic(
                 continue
             raw_num = m.group(1) or (m.group(2) if m.lastindex and m.lastindex >= 2 else "")
             raw_unit = m.group(2) if (m.group(1) and m.lastindex and m.lastindex >= 2) else target_unit
-            if slot_key == "class_count":
+            if slot_key in {"class_count", "air_defense_parking", "hvac_load_kw"}:
                 raw_unit = target_unit
             num_val = _normalize_matched_value(raw_num, raw_unit, target_unit)
             if num_val is None:
@@ -550,12 +574,41 @@ def extract_slots_deterministic(
                 continue
             if slot_key == "seismic_intensity" and not (6 <= num_val <= 9):
                 continue
+            if slot_key == "air_defense_parking" and not (1 <= num_val <= 10000):
+                continue
+            if slot_key == "hvac_load_kw" and not (1 <= num_val <= 100000):
+                continue
             meta = existing_meta.get(slot_key) or SLOT_META_MAP.get(slot_key, {"label": slot_key, "unit": target_unit})
             found[slot_key] = {
                 "slot_key": slot_key,
                 "slot_label": meta["label"],
                 "value": format_slot_value(num_val),
                 "unit": meta["unit"] or target_unit,
+                "page": page_label,
+                "quote": _extract_quote(text, m.start(), m.end()),
+                "extractor": "deterministic",
+            }
+
+        for slot_key, pattern, max_len in _TEXT_EXTRACTION_RULES:
+            if slot_key in found:
+                continue
+            if allowed_keys is not None and slot_key not in allowed_keys:
+                continue
+            m = pattern.search(text)
+            if not m:
+                continue
+            raw_txt = str(m.group(1) or "").strip()
+            raw_txt = re.sub(r"\s*\n\s*", "", raw_txt)
+            raw_txt = re.sub(r"^[：:|｜\s]+", "", raw_txt)
+            raw_txt = re.sub(r"[。；;，,|｜\s]+$", "", raw_txt).strip()[:max_len]
+            if len(raw_txt) < 2:
+                continue
+            meta = existing_meta.get(slot_key) or SLOT_META_MAP.get(slot_key, {"label": slot_key, "unit": ""})
+            found[slot_key] = {
+                "slot_key": slot_key,
+                "slot_label": meta["label"],
+                "value": raw_txt,
+                "unit": "",
                 "page": page_label,
                 "quote": _extract_quote(text, m.start(), m.end()),
                 "extractor": "deterministic",
@@ -571,6 +624,11 @@ EXTRACTION_KEY_ALIASES: Dict[str, str] = {
     "air_defense_area": "civil_defense_area",
     "total_inv": "total_investment",
     "reserve_cost": "contingency_cost",
+    "owner_unit": "project_unit_name",
+    "construction_unit": "project_unit_name",
+    "unit_name": "project_unit_name",
+    "unit_nature": "project_unit_nature",
+    "unit_responsibility": "project_unit_nature",
 }
 
 
@@ -629,7 +687,7 @@ def build_intake_diffs(
 
         old_num = parse_numeric(old_val)
         new_num = parse_numeric(new_val)
-        if old_val is None or (cur and cur.get("status") == "missing"):
+        if old_val is None or (cur and cur.get("status") in {"missing", "waived"}):
             diff_kind = "FILL_BLANK"
             decision = "pending"
         elif old_num is not None and new_num is not None and abs(old_num - new_num) < 1e-4:

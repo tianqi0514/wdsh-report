@@ -80,9 +80,9 @@ FALLBACK_PROMPTS: Dict[str, str] = {
         "你是 1212zz-政府类投资可研项目客户信息输入抽取专家。\n"
         "严格遵循以下底线规则：\n"
         "1. 仅抽取原件文本中明确写出的客观事实与工程数值，严禁编造、估算、脑补或填 0。\n"
-        "2. 严格按目标槽位（slot）目录定向映射，保留精确页码（如 P3）和原文逐字摘录（不超过80字）。\n"
+        "2. 严格按目标参数目录定向映射，保留精确页码（如 P3）和原文逐字摘录（不超过80字）。\n"
         "3. 同一参数如无原件依据则不要输出，绝不输出 XXXX、待填 等占位符。\n"
-        "4. 高频派生计算（如总人数、容积率、人防面积、预备费、总投资汇总）由确定性 calc.py 负责，但若原件直接给出明确数值可如实摘录供人工比对裁决。"
+        "4. 高频派生计算（如总人数、容积率、人防面积、预备费、总投资汇总）由后端核算模块自动完成，但若原件直接给出明确数值可如实摘录供人工比对裁决。"
     ),
     "writer": (
         "你是 1212zz-政府投资类可研报告写作专家团（chapter-writer），专精发改投资规〔2023〕304号文政府投资教育建筑可研编制。\n"
@@ -108,10 +108,20 @@ FALLBACK_PROMPTS: Dict[str, str] = {
     ),
 }
 
+OFFICIAL_PROSE_HYGIENE_RULE = (
+    "\n\n【政府投资可研正式公文语言红线】\n"
+    "1. 报告正文、小标题及所有表格表注均须采用严谨规范的政府投资可研公文体，严禁输出任何系统内部或软件开发术语"
+    "（严禁出现 calc.py、确定性计算引擎、LLM、0 算术误差、0 计算误差、唯一真相源、单一真相源、槽位、slot、无量纲指标不附带多余单位后缀、P-id、Writing Harness 等用语）；\n"
+    "2. 表格表注须使用规范公文表述，例如「注：各项主要技术经济指标依据规划条件及方案设计参数汇总核定。」；\n"
+    "3. 严禁跨章输出其他专章的技术留白卡，亦严禁编造项目参数表中不存在的参数键名。"
+)
+
 # Canonical education-school slot definitions for slot-directed extraction
 CANONICAL_SLOT_SPECS: List[Dict[str, str]] = [
     {"slot_key": "project_name", "label": "项目名称", "unit": ""},
     {"slot_key": "project_location", "label": "建设地点", "unit": ""},
+    {"slot_key": "project_unit_name", "label": "项目单位名称", "unit": ""},
+    {"slot_key": "project_unit_nature", "label": "项目单位性质与职责", "unit": ""},
     {"slot_key": "school_type", "label": "办学类型", "unit": ""},
     {"slot_key": "class_count", "label": "办学规模（班数）", "unit": "班"},
     {"slot_key": "students_per_class", "label": "班额", "unit": "人/班"},
@@ -126,6 +136,7 @@ CANONICAL_SLOT_SPECS: List[Dict[str, str]] = [
     {"slot_key": "building_density", "label": "建筑密度", "unit": "%"},
     {"slot_key": "building_height", "label": "建筑控制高度", "unit": "m"},
     {"slot_key": "parking_spaces", "label": "机动车停车位", "unit": "个"},
+    {"slot_key": "air_defense_parking", "label": "人防停车位", "unit": "个"},
     {"slot_key": "civil_defense_area", "label": "人防建筑面积", "unit": "㎡"},
     {"slot_key": "seismic_intensity", "label": "抗震设防烈度", "unit": "度"},
     {"slot_key": "seismic_category", "label": "抗震设防类别", "unit": ""},
@@ -148,6 +159,8 @@ CANONICAL_SLOT_SPECS: List[Dict[str, str]] = [
 # Deterministic Chinese engineering regex patterns for extraction fallback & enrichment
 # Tuple: (slot_key, label, unit, regex, is_numeric)
 REGEX_SLOT_RULES: List[Tuple[str, str, str, str, bool]] = [
+    ("project_unit_name", "项目单位名称", "", r"(?:项目单位(?:[（(]建设单位[）)])?名称|建设单位名称|(?:项目单位|建设单位|项目法人)(?!性质|职责|类别|类型))\s*[：:]\s*([^\n|｜。；;]{3,60})", False),
+    ("project_unit_nature", "项目单位性质与职责", "", r"(?:项目单位性质与(?:建设管理)?职责|单位性质与(?:建设管理)?职责|项目单位性质|建设管理职责)\s*[：:]\s*([^\n|｜。；;]+(?:\n(?!(?:\d+[.、]|[一二三四五六七八九十]+[、.]))[^\n|｜。；;]+){0,2})", False),
     ("class_count", "办学规模（班数）", "班", r"(?:办学规模|建设规模|拟建|设置|共设|总规模)[^\n。；;]{0,24}?(\d{1,3})\s*(?:个)?(?:教学)?班", True),
     ("students_per_class", "班额", "人/班", r"(?:每班|班额)[^\n。；;]{0,10}?(\d{2})\s*人", True),
     ("total_students", "在校生总人数", "人", r"(?:在校生|学生总数|学位|容纳学生)[^\n。；;]{0,16}?(\d{3,5})\s*(?:人|名|个)", True),
@@ -158,10 +171,11 @@ REGEX_SLOT_RULES: List[Tuple[str, str, str, str, bool]] = [
     ("far", "容积率", "", r"容积率[^\n。；;]{0,12}?(?:不大于|不超过|≤|约|为|:|：)?\s*([0-9]+(?:\.\d{1,3})?)", True),
     ("green_ratio", "绿地率", "%", r"绿地率[^\n。；;]{0,12}?(?:不小于|不少于|≥|约|为|:|：)?\s*([0-9]+(?:\.\d{1,2})?)\s*[%％]", True),
     ("building_height", "建筑控制高度", "m", r"(?:建筑(?:控制)?高度|控高|限高)[^\n。；;]{0,12}?(?:不大于|不超过|≤|约|为|:|：)?\s*([0-9]+(?:\.\d{1,2})?)\s*(?:米|m\b)", True),
-    ("parking_spaces", "机动车停车位", "个", r"(?:机动车(?:停车)?位|地下车位|停车位)[^\n。；;]{0,14}?(\d{1,4})\s*(?:个|辆)", True),
+    ("air_defense_parking", "人防停车位", "个", r"(?:平战结合人防(?:地下)?(?:停车)?位|人防(?:地下)?(?:停车)?位|人防车位)[^\n。；;]{0,14}?(\d{1,4})\s*(?:个|辆)", True),
+    ("parking_spaces", "机动车停车位", "个", r"(?:机动车(?:总)?(?:停车)?位|(?<!人防)地下(?:机动车)?车位|(?<!人防)(?<!人防地下)(?<!非机动车)停车位)[^\n。；;]{0,14}?(\d{1,4})\s*(?:个|辆)", True),
     ("civil_defense_area", "人防建筑面积", "㎡", r"(?:人防(?:工程)?(?:建筑)?面积)[^\n。；;]{0,14}?([\d,]+(?:\.\d+)?)\s*(?:平方米|㎡|m2|m²)", True),
     ("seismic_intensity", "抗震设防烈度", "度", r"抗震设防烈度[^\n。；;]{0,10}?([6789](?:\.5)?)\s*度", True),
-    ("hvac_load_kw", "地源热泵/暖通装机负荷", "kW", r"(?:地源热泵|冷热源|暖通|空调)[^\n。；;]{0,20}?(?:负荷|装机|功率)[^\n。；;]{0,10}?([\d,]+(?:\.\d+)?)\s*(?:kW|KW|千瓦)", True),
+    ("hvac_load_kw", "地源热泵/暖通装机负荷", "kW", r"(?:暖通地源热泵|地源热泵冷热|地源热泵|暖通空调冷热|冷热源|暖通|空调)[^\n。；;]{0,20}?(?:装机)?(?:负荷|装机|功率)[^\n。；;]{0,10}?([\d,]+(?:\.\d+)?)\s*(?:kW|KW|千瓦)", True),
     ("transformer_capacity", "变配电装机容量", "kVA", r"(?:变压器|变配电|装机容量)[^\n。；;]{0,16}?([\d,]+(?:\.\d+)?)\s*(?:kVA|KVA|千伏安)", True),
     ("renewable_energy_cost", "可再生能源专项投资", "万元", r"(?:可再生能源|地源热泵及光伏|新能源专项)[^\n。；;]{0,18}?(?:投资|费用|造价)[^\n。；;]{0,10}?([\d,]+(?:\.\d+)?)\s*万元", True),
     ("eng_cost", "建安工程费用", "万元", r"(?:建安工程费|建筑安装工程费|工程费用)[^\n。；;]{0,14}?([\d,]+(?:\.\d+)?)\s*万元", True),
@@ -174,6 +188,8 @@ REGEX_SLOT_RULES: List[Tuple[str, str, str, str, bool]] = [
 
 # Canonical hospital / healthcare-building slot specs & regex extraction rules (AT-C6 multi-industry)
 HOSPITAL_SLOT_SPECS: List[Dict[str, str]] = [
+    {"slot_key": "project_unit_name", "label": "项目单位名称", "unit": ""},
+    {"slot_key": "project_unit_nature", "label": "项目单位性质与职责", "unit": ""},
     {"slot_key": "bed_count", "label": "编制床位数", "unit": "床"},
     {"slot_key": "outpatient_daily", "label": "日门急诊量", "unit": "人次/日"},
     {"slot_key": "site_area", "label": "总用地面积", "unit": "㎡"},
@@ -201,6 +217,8 @@ HOSPITAL_SLOT_SPECS: List[Dict[str, str]] = [
 ]
 
 HOSPITAL_REGEX_SLOT_RULES: List[Tuple[str, str, str, str, bool]] = [
+    ("project_unit_name", "项目单位名称", "", r"(?:项目单位(?:[（(]建设单位[）)])?名称|建设单位名称|(?:项目单位|建设单位|项目法人)(?!性质|职责|类别|类型))\s*[：:]\s*([^\n|｜。；;]{3,60})", False),
+    ("project_unit_nature", "项目单位性质与职责", "", r"(?:项目单位性质与(?:建设管理)?职责|单位性质与(?:建设管理)?职责|项目单位性质|建设管理职责)\s*[：:]\s*([^\n|｜。；;]+(?:\n(?!(?:\d+[.、]|[一二三四五六七八九十]+[、.]))[^\n|｜。；;]+){0,2})", False),
     ("bed_count", "编制床位数", "床", r"(?:编制床位|总床位|设置床位|规划床位|住院床位|床位规模)[^\n。；;]{0,20}?(\d{2,5})\s*(?:张|床)", True),
     ("outpatient_daily", "日门急诊量", "人次/日", r"(?:日门急诊量|门急诊量|日均门诊)[^\n。；;]{0,18}?([\d,]+(?:\.\d+)?)\s*(?:人次|人次/日|人/日)", True),
     ("area_per_bed", "床均建筑面积", "㎡/床", r"(?:床均建筑面积|单床面积)[^\n。；;]{0,14}?([\d,]+(?:\.\d+)?)\s*(?:㎡/床|平方米/床|m2/床|m²/床)", True),
@@ -227,6 +245,8 @@ HOSPITAL_REGEX_SLOT_RULES: List[Tuple[str, str, str, str, bool]] = [
 
 # Canonical industrial-park & special-bond slot specs & regex extraction rules (v0.4.0 3rd industry pack)
 INDUSTRIAL_PARK_SLOT_SPECS: List[Dict[str, str]] = [
+    {"slot_key": "project_unit_name", "label": "项目单位名称", "unit": ""},
+    {"slot_key": "project_unit_nature", "label": "项目单位性质与职责", "unit": ""},
     {"slot_key": "site_area_mu", "label": "总用地面积（亩）", "unit": "亩"},
     {"slot_key": "site_area", "label": "总用地面积", "unit": "㎡"},
     {"slot_key": "above_ground_area", "label": "地上建筑面积", "unit": "㎡"},
@@ -264,6 +284,8 @@ INDUSTRIAL_PARK_SLOT_SPECS: List[Dict[str, str]] = [
 ]
 
 INDUSTRIAL_PARK_REGEX_SLOT_RULES: List[Tuple[str, str, str, str, bool]] = [
+    ("project_unit_name", "项目单位名称", "", r"(?:项目单位(?:[（(]建设单位[）)])?名称|建设单位名称|(?:项目单位|建设单位|项目法人)(?!性质|职责|类别|类型))\s*[：:]\s*([^\n|｜。；;]{3,60})", False),
+    ("project_unit_nature", "项目单位性质与职责", "", r"(?:项目单位性质与(?:建设管理)?职责|单位性质与(?:建设管理)?职责|项目单位性质|建设管理职责)\s*[：:]\s*([^\n|｜。；;]+(?:\n(?!(?:\d+[.、]|[一二三四五六七八九十]+[、.]))[^\n|｜。；;]+){0,2})", False),
     ("site_area_mu", "总用地面积（亩）", "亩", r"(?:总用地(?:面积)?|规划用地|净用地|项目占地|工业用地)[^\n。；;]{0,18}?([\d,]+(?:\.\d+)?)\s*亩", True),
     ("site_area", "总用地面积", "㎡", r"(?:总用地面积|规划用地面积|建设用地面积|项目用地面积)[^\n。；;]{0,14}?([\d,]+(?:\.\d+)?)\s*(?:平方米|㎡|m2|m²)", True),
     ("factory_area", "标准厂房建筑面积", "㎡", r"(?:标准厂房|丙类厂房|工业厂房)(?:建筑)?面积[^\n。；;]{0,14}?([\d,]+(?:\.\d+)?)\s*(?:平方米|㎡|m2|m²)", True),
@@ -350,6 +372,325 @@ def _norm_ref_token(s: Any) -> str:
     raw = re.sub(r"^ref[_\-]", "", raw)
     raw = re.sub(r"[\s《》〈〉〔〕\[\]()（）_\-—/\.·§#:：]+", "", raw)
     return raw
+
+
+# ---- Official Feasibility Prose Sanitizer & Chapter-Scope Guards (v0.9.12) ----
+
+_OFFICIAL_PROSE_TEXT_RULES: List[Tuple[re.Pattern, str]] = [
+    # Full dev-style table footnote rewrites first
+    (
+        re.compile(
+            r"本表由确定性计算引擎\s*calc\.py\s*依据项目(?:唯一|单一)真相源(?:槽位)?自动生成"
+            r"[，,；;]?\s*(?:0\s*LLM\s*(?:算术|计算)误差)?[，,；;]?\s*"
+            r"(?:无量纲(?:指标|参数)不附带多余单位后缀)?[。.]?",
+            re.IGNORECASE,
+        ),
+        "各项主要技术经济指标依据规划条件及方案设计参数汇总核定。",
+    ),
+    (
+        re.compile(
+            r"本表依据《([^》]+)》[（(]([^）)]+)[）)]及\s*calc\.py\s*(?:唯一|单一)真相源(?:槽位)?自动核算"
+            r"[，,；;]?\s*(?:0\s*LLM\s*(?:算术|计算)误差)?[。.]?",
+            re.IGNORECASE,
+        ),
+        r"本表依据《\1》（\2）及规划条件、方案设计参数汇总核定。",
+    ),
+    (
+        re.compile(
+            r"(?:本表)?由确定性计算引擎\s*calc\.py\s*依据项目(?:唯一|单一)真相源(?:槽位)?自动(?:生成|核算|计算|汇总)",
+            re.IGNORECASE,
+        ),
+        "各项指标依据规划条件及方案设计参数汇总核定",
+    ),
+    (
+        re.compile(r"依据项目经确认的?(?:单一|唯一)真相源(?:槽位)?参数"),
+        "依据项目规划条件及方案设计核定参数",
+    ),
+    (
+        re.compile(r"CECA/GC\s*1-2015\s*/\s*calc\.py", re.IGNORECASE),
+        "CECA/GC 1-2015",
+    ),
+    (
+        re.compile(r"calc\.py\s*确定性汇总", re.IGNORECASE),
+        "依据规划条件与方案设计汇总",
+    ),
+    (
+        re.compile(r"calc\.py\s*确定性计算", re.IGNORECASE),
+        "按规范公式核算",
+    ),
+    (
+        re.compile(r"确定性计算引擎\s*calc\.py", re.IGNORECASE),
+        "技术经济指标核算",
+    ),
+    (
+        re.compile(r"(?:由|经|通过)?\s*calc\.py\s*(?:自动)?(?:生成|核算|计算|汇总|推导)?", re.IGNORECASE),
+        "依据规范公式核算",
+    ),
+    (
+        re.compile(r"[（(]?\s*0\s*LLM\s*(?:算术|计算)误差\s*[）)]?", re.IGNORECASE),
+        "",
+    ),
+    (
+        re.compile(r"[（(]?\s*(?:严格\s*)?0\s*误差(?:核算|闭合)?\s*[）)]?"),
+        "严格闭合",
+    ),
+    (
+        re.compile(r"[；;，,]?\s*无量纲(?:指标|参数)不附带多余单位后缀"),
+        "",
+    ),
+    (
+        re.compile(r"[；;，,]?\s*不附带多余单位后缀"),
+        "",
+    ),
+    (
+        re.compile(r"[；;，,]?\s*多余单位后缀"),
+        "",
+    ),
+    (
+        re.compile(r"(?:单一|唯一)真相源(?:槽位表|槽位|参数台账|参数)?"),
+        "项目核定参数",
+    ),
+    (
+        re.compile(r"(?:0\s*)?LLM\s*(?:算术|计算|生成|推理)?(?:误差|成本)?", re.IGNORECASE),
+        "",
+    ),
+    (
+        re.compile(r"\bP-id\b(?:\s*[:：=]?\s*[A-Za-z0-9_-]+)?", re.IGNORECASE),
+        "",
+    ),
+    (
+        re.compile(r"Writing\s+Harness", re.IGNORECASE),
+        "可行性研究编制规范",
+    ),
+    (
+        re.compile(r"(?:已确认|缺失|待补|核心|必填|项目)?槽位(?:键|表|参数)?"),
+        "核心参数",
+    ),
+    (
+        re.compile(r"槽位"),
+        "参数",
+    ),
+    # Clean leftover punctuation artifacts after removals
+    (re.compile(r"严格\s*严格闭合"), "严格闭合"),
+    (re.compile(r"[（(]\s*[，,；;。]*\s*[）)]"), ""),
+    (re.compile(r"([，,；;])\s*[，,；;]+"), r"\1"),
+    (re.compile(r"([。！？])\s*[，,；;]+"), r"\1"),
+    (re.compile(r"[，,；;]\s*([。！？])"), r"\1"),
+    (re.compile(r"注：\s*[，,；;。]+"), "注："),
+    (re.compile(r"注：\s*$"), ""),
+]
+
+
+def _sanitize_official_prose(html_str: str) -> str:
+    """Deterministically scrub internal dev jargon from report HTML text nodes ONLY.
+
+    HTML tags and attributes (including `<span class="slot-chip" data-slot-key="...">`
+    and `<span class="cite-pill" data-ref-id="...">`) are strictly preserved untouched.
+    """
+    if not html_str:
+        return ""
+    parts = re.split(r"(<[^>]+>)", str(html_str))
+    for idx in range(0, len(parts), 2):
+        txt = parts[idx]
+        if not txt or not txt.strip():
+            continue
+        cleaned = txt
+        for pat, repl in _OFFICIAL_PROSE_TEXT_RULES:
+            cleaned = pat.sub(repl, cleaned)
+        parts[idx] = cleaned
+    return "".join(parts)
+
+
+_CH01_OWNED_SLOTS: set = {
+    "project_name",
+    "project_location",
+    "school_type",
+    "project_unit_name",
+    "project_unit_nature",
+    "class_count",
+    "students_per_class",
+    "total_students",
+    "staff_count",
+    "bed_count",
+    "outpatient_daily",
+    "site_area",
+    "site_area_mu",
+    "above_ground_area",
+    "underground_area",
+    "total_area",
+    "factory_area",
+    "rd_office_area",
+    "support_area",
+    "leasable_area",
+    "far",
+    "green_ratio",
+    "green_rate",
+    "building_density",
+    "building_height",
+    "building_floors",
+    "parking_spaces",
+    "duration_months",
+    "construction_period",
+    "eng_cost",
+    "other_cost",
+    "contingency_cost",
+    "total_investment",
+    "special_bond_amount",
+    "land_nature",
+}
+
+_CH01_EXCLUDED_SPECIALIST_SLOTS: set = {
+    "hvac_load_kw",
+    "hvac_system",
+    "air_defense_parking",
+    "civil_defense_area",
+    "air_defense_area",
+    "soil_bearing_capacity",
+    "geotech_bearing",
+    "groundwater_depth",
+    "transformer_capacity",
+    "pv_capacity_kw",
+    "renewable_energy_cost",
+    "renewable_subsidy",
+    "seismic_intensity",
+    "seismic_category",
+    "green_star",
+    "green_building_star",
+    "medical_equip_cost",
+    "infra_cost",
+}
+
+_INITIAL_SKELETON_MARKERS: Tuple[str, ...] = (
+    "尚未导入项目基础提资文件",
+    "骨架留白",
+    "尚未生成本章",
+    "待导入基础提资",
+    "待生成本章",
+    "初始骨架",
+    "请先上传项目基础提资",
+)
+
+
+def _extract_section_num(text: str) -> str:
+    """Extract leading section number like '1.1', '1.2', '5.3' from a block title or heading HTML."""
+    plain = _strip_html(text or "").strip()
+    m = re.match(r"^(?:第\s*)?(\d{1,2}\.\d{1,2}(?:\.\d{1,2})?)\b", plain)
+    if m:
+        return m.group(1)
+    # Also check first <h3> / <h4> tag if title didn't carry section number
+    m_hdr = re.search(r"<h[234][^>]*>\s*(\d{1,2}\.\d{1,2}(?:\.\d{1,2})?)\b", text or "", flags=re.IGNORECASE)
+    if m_hdr:
+        return m_hdr.group(1)
+    return ""
+
+
+def _is_initial_skeleton_block(block: Dict[str, Any]) -> bool:
+    """Identify untouched initial pending skeleton blocks created before any real drafting."""
+    if not isinstance(block, dict):
+        return False
+    if block.get("locked") or str(block.get("owner") or "").strip().lower() == "human":
+        return False
+    if str(block.get("stage") or "").strip().lower() != "pending":
+        return False
+    btitle = str(block.get("title") or "")
+    bhtml = str(block.get("html_content") or "")
+    if any(mk in bhtml or mk in btitle for mk in _INITIAL_SKELETON_MARKERS):
+        return True
+    bid = str(block.get("id") or "")
+    plain = _strip_html(bhtml)
+    if re.match(r"^blk_ch\d{2}_\d+$", bid) and len(plain) < 120:
+        return True
+    return False
+
+
+def _synthesize_ch01_section_html(
+    section_num: str,
+    confirmed_slots: List[Dict[str, Any]],
+    current_refs: List[Dict[str, Any]],
+    proj: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Synthesize clean, strictly grounded official HTML for ch01 1.2 or 1.4 when needed."""
+    smap = {s["slot_key"]: s for s in (confirmed_slots or []) if s.get("slot_key") and s.get("value") is not None}
+    proj_name = html_lib.escape(str((proj or {}).get("name") or "本项目"))
+
+    def _chip(key: str, default: str = "") -> str:
+        s = smap.get(key)
+        if not s:
+            return default
+        unit = _clean_unit(s.get("unit"))
+        return (
+            f'<span class="slot-chip" data-slot-key="{html_lib.escape(key)}">'
+            f"{html_lib.escape(str(s['value']))}{html_lib.escape(unit)}</span>"
+        )
+
+    def _cite(codes: Sequence[str]) -> str:
+        for want in codes:
+            nw = _norm_ref_token(want)
+            for r in (current_refs or []):
+                if nw and (nw in _norm_ref_token(r.get("code")) or nw == _norm_ref_token(r.get("id"))):
+                    return (
+                        f'<span class="cite-pill" data-ref-id="{html_lib.escape(str(r["id"]))}">'
+                        f"{html_lib.escape(str(r.get('code') or r['id']))}</span>"
+                    )
+        if current_refs:
+            r0 = current_refs[0]
+            return (
+                f'<span class="cite-pill" data-ref-id="{html_lib.escape(str(r0["id"]))}">'
+                f"{html_lib.escape(str(r0.get('code') or r0['id']))}</span>"
+            )
+        return "现行国家及地方强制性规范"
+
+    if section_num == "1.2":
+        unit_name_chip = _chip("project_unit_name")
+        unit_nature_chip = _chip("project_unit_nature")
+        cite_712 = _cite(("国务院令第712号", "GWY-712", "发改投资规〔2023〕304号"))
+        parts: List[str] = ["<h3>1.2 项目单位概况</h3>"]
+        if unit_name_chip and unit_nature_chip:
+            parts.append(
+                f"<p>本项目建设单位（项目单位）为{unit_name_chip}，单位性质及职责为：{unit_nature_chip}。</p>"
+            )
+        elif unit_name_chip:
+            parts.append(
+                f"<p>本项目建设单位（项目单位）为{unit_name_chip}，统筹负责项目前期立项申报、规划设计协调及建设实施管理工作。</p>"
+            )
+        else:
+            parts.append(
+                f"<p>{proj_name}由政府投资项目主管单位统筹组织实施，负责前期手续办理、资金监管及项目建成后的移交运维衔接。</p>"
+            )
+        parts.append(
+            f"<p>依据{cite_712}相关规定，项目单位将严格落实政府投资项目法人责任制、招投标制、工程监理制及合同管理制，"
+            "确保工程质量、投资控制与建设工期按批复目标有序推进。</p>"
+        )
+        return "\n".join(parts)
+
+    # Default: 1.4 主要结论和建议
+    cite_304 = _cite(("发改投资规〔2023〕304号", "304-2023"))
+    cite_std = _cite(("GB 50099-2011", "GB 55037-2022", "建标 110-2021"))
+    scale_items: List[str] = []
+    if "class_count" in smap:
+        scale_items.append(f"办学规模{_chip('class_count')}")
+    if "bed_count" in smap:
+        scale_items.append(f"编制床位{_chip('bed_count')}")
+    if "site_area" in smap:
+        scale_items.append(f"总用地面积{_chip('site_area')}")
+    if "total_area" in smap:
+        scale_items.append(f"总建筑面积{_chip('total_area')}")
+    if "total_investment" in smap:
+        scale_items.append(f"估算总投资{_chip('total_investment')}")
+    if "duration_months" in smap:
+        scale_items.append(f"建设工期{_chip('duration_months')}")
+    elif "construction_period" in smap:
+        scale_items.append(f"建设工期{_chip('construction_period')}")
+    scale_clause = "，".join(scale_items) if scale_items else "建设规模与投资构成符合规划批复要求"
+    return "\n".join(
+        [
+            "<h3>1.4 主要结论和建议</h3>",
+            f"<p>综合规划条件、建设需求、工程技术方案及投资估算论证，{proj_name}建设目标明确、选址条件成熟、技术方案可行：{scale_clause}。"
+            f"各项主要技术经济指标符合{cite_304}及{cite_std}等现行强制性标准要求，社会效益显著，项目建设总体可行。</p>",
+            "<p>下阶段建议加快推进初步设计及施工图审查，深化抗震设防、绿色低碳、人防及市政管网专项对接，严格落实政府投资概算控制与全过程造价监管。"
+            "本章总论指标与后续各专章论证口径保持一致，最终核定数据以批复文件及施工图设计为准。</p>",
+        ]
+    )
 
 
 DEFAULT_SUBSECTION_GROUPS: Dict[str, List[Dict[str, Any]]] = {
@@ -1157,7 +1498,10 @@ class AIEngine:
                 "copilot": "copilot_prompt",
                 "extract": "extract_prompt",
             }
-            return self._assets_cache.get(key_map.get(role, "writer_prompt"), FALLBACK_PROMPTS.get(role, ""))
+            base_prompt = self._assets_cache.get(key_map.get(role, "writer_prompt"), FALLBACK_PROMPTS.get(role, ""))
+            if role == "writer":
+                return base_prompt + OFFICIAL_PROSE_HYGIENE_RULE
+            return base_prompt
 
         display_name = self._get_pack_display_name(pack_id, pack)
         raw_pack = (pack or {}).get("pack") if isinstance((pack or {}).get("pack"), dict) else {}
@@ -1210,6 +1554,7 @@ class AIEngine:
                 f"4. {domain_focus}\n"
                 "5. 语言风格：政府投资可研智库公文体，数据精确、论证严谨、条款清晰、结构紧凑。"
                 + never_do_block
+                + OFFICIAL_PROSE_HYGIENE_RULE
             )
         if role == "audit":
             if is_hospital:
@@ -1473,7 +1818,7 @@ class AIEngine:
         if allowed is None:
             # Defensive fallback when called against a lightweight mock DB without resolve_scope_slot_keys
             fallback_chapter_slots = {
-                "ch01": {"project_name", "class_count", "total_students", "site_area", "total_area", "total_investment"},
+                "ch01": {"project_name", "project_unit_name", "project_unit_nature", "class_count", "total_students", "site_area", "total_area", "total_investment"},
                 "ch02": {"project_name", "project_location", "land_nature", "school_type"},
                 "ch03": {"class_count", "students_per_class", "total_students", "staff_count", "above_ground_area", "underground_area", "total_area"},
                 "ch04": {"site_area", "land_nature", "green_ratio", "green_rate", "building_density", "far", "seismic_intensity", "seismic_category", "geotech_bearing", "soil_bearing_capacity", "groundwater_depth"},
@@ -1528,6 +1873,8 @@ class AIEngine:
                 if not m:
                     continue
                 raw_val = m.group(1).strip()
+                if not is_numeric:
+                    raw_val = re.sub(r"\s*\n\s*", "", raw_val).strip("。；; ")
                 norm_val = _normalize_value(raw_val) if is_numeric else raw_val
                 if norm_val is None:
                     continue
@@ -1719,7 +2066,7 @@ class AIEngine:
             old_file = ex.get("source_file") if ex else None
             ex_status = (ex or {}).get("status") or "missing"
 
-            if old_val is None or str(old_val).strip() == "" or ex_status == "missing":
+            if old_val is None or str(old_val).strip() == "" or ex_status in {"missing", "waived"}:
                 diff_kind = "FILL_BLANK"
             elif _values_equal(old_val, item["new_val"]):
                 diff_kind = "UNCHANGED"
@@ -2064,7 +2411,7 @@ class AIEngine:
         display_name = self._get_pack_display_name(pack_id, pack)
         slots = self.db.list_slots(project_id) if hasattr(self.db, "list_slots") else []
         confirmed = [s for s in slots if s.get("status") in {"confirmed", "derived"} and s.get("value") is not None]
-        missing = [s for s in slots if s.get("status") == "missing" or s.get("value") is None]
+        missing = [s for s in slots if s.get("status") in {"missing", "waived"} or s.get("value") is None]
         refs = self.db.list_refs(project_id) if hasattr(self.db, "list_refs") else []
         adopted_refs = [r for r in refs if r.get("adopted")]
 
@@ -2088,7 +2435,7 @@ class AIEngine:
                     if vitals.get(vk) is not None and vitals.get(vk) != "":
                         v_parts.append(f"{vl}={vitals[vk]}")
                 if v_parts:
-                    vitals_line = "【确定性核心指标汇总（calc.py 0误差）】" + " | ".join(v_parts) + "\n"
+                    vitals_line = "【项目核定核心指标汇总】" + " | ".join(v_parts) + "\n"
             except Exception:
                 vitals_line = ""
 
@@ -3428,7 +3775,7 @@ class AIEngine:
                     }
                 )
         for s in slots:
-            if s.get("status") == "missing" or s.get("value") is None:
+            if s.get("status") in {"missing", "waived"} or s.get("value") is None:
                 items.append(
                     {
                         "kind": "missing_slot",
@@ -3651,7 +3998,7 @@ class AIEngine:
         slots = self.db.list_slots(project_id) if hasattr(self.db, "list_slots") else []
         confirmed = [s for s in slots if s.get("status") in {"confirmed", "derived"} and s.get("value") is not None]
         confirmed_keys = {s["slot_key"] for s in confirmed if s.get("slot_key")}
-        missing = [s for s in slots if s.get("status") == "missing" or s.get("value") is None]
+        missing = [s for s in slots if s.get("status") in {"missing", "waived"} or s.get("value") is None]
 
         # Honest blank-block guard: on fill_blank, if required blank_meta slots are STILL missing,
         # do NOT overwrite the blank card or promote to ready — keep honest pending state!
@@ -4288,7 +4635,7 @@ class AIEngine:
 
         slots = self.db.list_slots(project_id) if hasattr(self.db, "list_slots") else []
         confirmed = [s for s in slots if s.get("status") in {"confirmed", "derived"} and s.get("value") is not None]
-        missing = [s for s in slots if s.get("status") == "missing" or s.get("value") is None]
+        missing = [s for s in slots if s.get("status") in {"missing", "waived"} or s.get("value") is None]
         slot_cap = 10 if compact else 35
         slot_lines = "\n".join(
             f"- {s['slot_key']} ({s.get('label')}): {s['value']}{_clean_unit(s.get('unit'))}"
@@ -4455,7 +4802,7 @@ class AIEngine:
             + (f"，段落：{blk.get('title', block_id)}" if blk else "")
             + "）"
             + vitals_sec
-            + f"\n【已确认单一真相源参数（严禁篡改）】\n{gctx['slot_lines']}"
+            + f"\n【项目已核定参数（严禁篡改）】\n{gctx['slot_lines']}"
             + f"\n【缺失待补参数（严禁编造或写 XXXX）】\n{gctx['missing_lines']}"
             + f"\n【已采纳规范依据】\n{gctx['ref_lines']}"
             + graph_sec
@@ -4470,7 +4817,7 @@ class AIEngine:
                     "comment": {
                         "blockId": block_id or "",
                         "content": _trim_on_sentence(selected_text or block_context, 80),
-                        "comment": "正在依据单一真相源与强制性条文图谱生成专业审校批注…",
+                        "comment": "正在依据项目核定参数与强制性条文图谱生成专业审校批注…",
                     },
                 },
             }
@@ -4589,11 +4936,11 @@ class AIEngine:
                         "id": str(upd.get("id") or f"cell-{row_i}-{col_i}"),
                         "row": row_i,
                         "col": col_i,
-                        "content": str(upd.get("content") or "").strip(),
+                        "content": _sanitize_official_prose(str(upd.get("content") or "").strip()),
                     }
                     norm_updates.append(item_u)
                 if not norm_updates:
-                    norm_updates = [{"id": "cell-0-0", "row": 0, "col": 0, "content": _strip_html(resp or "").strip()[:300]}]
+                    norm_updates = [{"id": "cell-0-0", "row": 0, "col": 0, "content": _sanitize_official_prose(_strip_html(resp or "").strip())[:300]}]
 
                 for idx_u, item_u in enumerate(norm_updates):
                     is_last = idx_u == len(norm_updates) - 1
@@ -4687,9 +5034,9 @@ class AIEngine:
                 "你是政府投资可行性研究报告撰写专家。请直接输出待插入或续写的专业可研正文（支持简洁 Markdown 段落/小标题/列表/表格），"
                 "不要输出寒暄、开场白或 ``` 代码块包裹。\n"
                 "硬性约束：\n"
-                "1. 所有数字必须严格来自【已确认单一真相源参数】，严禁编造【缺失待补参数】或写 XXXX；\n"
+                "1. 所有数字必须严格来自【项目已核定参数】，严禁编造【缺失待补参数】或写 XXXX；\n"
                 "2. 仅引用【已采纳规范依据】与【权威标准条文图谱】中的现行有效标准号；\n"
-                "3. 逻辑严密、紧扣当前章节定位，可直接用于中咨/发改委报批稿。"
+                "3. 逻辑严密、紧扣当前章节定位，可直接用于中咨/发改委报批稿；严禁输出任何系统内部开发用语（如 calc.py、LLM、槽位、真相源等）。"
             )
             prompt_body = (
                 f"{grounding_header}\n\n"
@@ -4735,7 +5082,7 @@ class AIEngine:
         if stream_failed:
             return
 
-        full_text = "".join(collected).strip()
+        full_text = _sanitize_official_prose("".join(collected).strip())
         if not full_text:
             yield {"type": "error", "errorText": "模型未返回有效文本内容，请重试。"}
             return
@@ -5049,20 +5396,22 @@ class AIEngine:
             t_title = f"{t.get('table_no', '')} {t.get('title', '')}".strip()
             headers = t.get("headers") or []
             rows = t.get("rows") or []
-            lines.append(f"### {t_title}（确定性基准附表，正文与表格数值必须与之 100% 一致）")
+            lines.append(f"### {t_title}（主要技术经济指标基准表，正文与表格数值必须保持一致）")
             if headers:
                 lines.append("列头：" + " / ".join(str(h) for h in headers))
             for r in rows[:18]:
                 if isinstance(r, (list, tuple)):
-                    lines.append("- " + " | ".join(str(c) for c in r))
+                    lines.append("- " + " | ".join(_sanitize_official_prose(str(c)) for c in r))
                 elif isinstance(r, dict):
-                    lines.append("- " + " | ".join(str(r.get(h, "")) for h in headers))
+                    lines.append("- " + " | ".join(_sanitize_official_prose(str(r.get(h, ""))) for h in headers))
             if t.get("summary_metrics") and isinstance(t["summary_metrics"], dict):
                 sm_parts = [f"{k}={v}" for k, v in t["summary_metrics"].items() if v is not None]
                 if sm_parts:
                     lines.append("核心财务指标汇总：" + " | ".join(sm_parts))
             if t.get("notes"):
-                lines.append("注：" + str(t["notes"])[:200])
+                clean_note = _sanitize_official_prose(str(t["notes"]))[:200].strip()
+                if clean_note:
+                    lines.append(clean_note if clean_note.startswith("注：") else f"注：{clean_note}")
         return _trim_on_sentence("\n".join(lines), 3600)
 
     def _build_upstream_wave_summary(
@@ -5102,6 +5451,9 @@ class AIEngine:
             ready_parts: List[str] = []
             pending_parts: List[str] = []
             for b in blocks:
+                # Skip untouched initial chapter skeletons so undrafted chapters never poison ch01/ch10 with fake blockers
+                if _is_initial_skeleton_block(b):
+                    continue
                 title = str(b.get("title") or "").strip()
                 html_str = str(b.get("html_content") or "")
                 for m in re.finditer(r'<span[^>]*class="cite-pill"[^>]*>(.*?)</span>', html_str):
@@ -5119,6 +5471,8 @@ class AIEngine:
                     summary_txt = _trim_on_sentence(re.sub(r"\s+", " ", summary_txt).strip(), 110)
                     if summary_txt:
                         ready_parts.append(f"· {title}：{summary_txt}")
+            if not ready_parts and not pending_parts:
+                continue
             if ready_parts:
                 ch_lines.extend(ready_parts[:4])
             if cited_codes:
@@ -5153,7 +5507,8 @@ class AIEngine:
 
         slots = self.db.list_slots(project_id) if hasattr(self.db, "list_slots") else []
         confirmed_slots = [s for s in slots if s.get("status") in {"confirmed", "derived"} and s.get("value") is not None]
-        missing_slots = [s for s in slots if s.get("status") == "missing" or s.get("value") is None]
+        missing_slots = [s for s in slots if s.get("status") in {"missing", "waived"} or s.get("value") is None]
+        valid_slot_keys = {str(s["slot_key"]) for s in slots if s.get("slot_key")}
 
         refs = self.db.list_refs(project_id) if hasattr(self.db, "list_refs") else []
         current_refs = [r for r in refs if r.get("status") != "superseded"]
@@ -5221,22 +5576,47 @@ class AIEngine:
         if chapter_skill:
             sections.append(f"【本章专属写作技能规范】\n{_trim_on_sentence(chapter_skill, 1500)}")
 
+        # Compute chapter-owned slot scope so ch01 never emits specialist-chapter pending cards (e.g. hvac_load_kw)
+        chapter_owned_slot_keys: Optional[set] = None
+        if chapter_id == "ch01":
+            ch01_scope = set(_CH01_OWNED_SLOTS)
+            for rk in (pack_ch_spec.get("required_slots") or raw_ch_spec.get("required_slots") or []):
+                if rk and str(rk) not in _CH01_EXCLUDED_SPECIALIST_SLOTS:
+                    ch01_scope.add(str(rk))
+            chapter_owned_slot_keys = ch01_scope - _CH01_EXCLUDED_SPECIALIST_SLOTS
+
+        chapter_missing_slots = (
+            [s for s in missing_slots if s.get("slot_key") in chapter_owned_slot_keys]
+            if chapter_owned_slot_keys is not None
+            else list(missing_slots)
+        )
+        other_chapter_missing_slots = (
+            [s for s in missing_slots if s.get("slot_key") not in chapter_owned_slot_keys]
+            if chapter_owned_slot_keys is not None
+            else []
+        )
+
         sections.append(
-            "【单一真相源 · 已确认/派生槽位（引用时必须使用 slot-chip 封装；无量纲参数绝不加“无”字单位）】\n"
+            "【项目已核定参数（正文引用必须使用 slot-chip 封装；无量纲/比例类指标绝不加“无”字）】\n"
             + "\n".join(
                 f"- {s['slot_key']} | {s.get('label')}: {s['value']}{_clean_unit(s.get('unit'))} "
-                f"(来源: {s.get('source_file') or s.get('formula') or '已确认'} {s.get('source_page') or ''})"
+                f"(来源: {_sanitize_official_prose(str(s.get('source_file') or s.get('formula') or '已确认'))} {s.get('source_page') or ''})"
                 for s in confirmed_slots[:45]
             )
         )
         sections.append(
-            "【缺失待补槽位（严禁编造数值！严禁写符合/达标！涉及以下槽位必须单独输出 stage='pending' 诚实留白块）】\n"
+            "【本章缺失待补参数（严禁编造数值！严禁写符合/达标！仅本章确需引用以下缺失参数时才输出 stage='pending' 留白块）】\n"
             + (
-                "\n".join(f"- {s['slot_key']} | {s.get('label')} ({_clean_unit(s.get('unit')) or '无量纲'})" for s in missing_slots[:25])
-                if missing_slots
-                else "- 当前无缺失槽位"
+                "\n".join(f"- {s['slot_key']} | {s.get('label')} ({_clean_unit(s.get('unit')) or '文本/无量纲'})" for s in chapter_missing_slots[:25])
+                if chapter_missing_slots
+                else "- 本章无缺失待补参数（所有本章必填参数均已齐备，请全部输出 stage='ready' 完整成稿！）"
             )
         )
+        if other_chapter_missing_slots:
+            sections.append(
+                "【其他专章待补参数（仅供防编造提醒：本章严禁编造这些数值，且严禁在本章输出它们的 stage='pending' 留白块！）】\n"
+                + "、".join(f"{s['slot_key']}({s.get('label')})" for s in other_chapter_missing_slots[:15])
+            )
 
         # Pre-inject EXACT mandatory clause -> registered ref_id mapping (100% V6 coverage + 0 V1 errors!)
         mandatory_lines: List[str] = []
@@ -5303,7 +5683,10 @@ class AIEngine:
             project_id, chapter_id, slots, current_refs, pack_id=pack_id
         )
         if tables_digest:
-            sections.append(f"【确定性专业附表基准数据（0 LLM 计算误差，必须严格对齐）】\n{tables_digest}")
+            sections.append(
+                "【专业附表基准数据（正文及附表数值必须严格对齐；表注必须使用规范公文表述，严禁出现任何系统或开发用语）】\n"
+                f"{tables_digest}"
+            )
 
         sections.append(
             "【V8 行业违禁脏词（全文严禁出现）】" + "、".join(forbidden_terms[:20])
@@ -5367,12 +5750,16 @@ class AIEngine:
 
         return {
             "prompt_context": assembled,
+            "proj": proj,
             "pack_id": pack_id,
             "pack": pack,
             "display_name": display_name,
             "chapter_meta": chapter_meta,
             "confirmed_slots": confirmed_slots,
             "missing_slots": missing_slots,
+            "chapter_missing_slots": chapter_missing_slots,
+            "valid_slot_keys": valid_slot_keys,
+            "chapter_owned_slot_keys": chapter_owned_slot_keys,
             "existing_blocks": existing_blocks,
             "locked_blocks": locked_blocks,
             "unlocked_blocks": unlocked_blocks,
@@ -5393,7 +5780,7 @@ class AIEngine:
         pack_id: str = "edu-school",
         forbidden_replacements: Optional[Dict[str, str]] = None,
     ) -> str:
-        """Final deterministic hygiene pass ensuring no raw XXXX, superseded code, or cross-industry contamination slips through."""
+        """Final deterministic hygiene pass ensuring no dev jargon, raw XXXX, superseded code, or cross-industry contamination slips through."""
         out = html_str or ""
         for old_code, (new_code, _) in superseded_map.items():
             if old_code in out:
@@ -5412,6 +5799,8 @@ class AIEngine:
         for term in forbidden_terms:
             if term and term in out:
                 out = out.replace(term, repl_map.get(term) or default_repl)
+        # Scrub internal dev jargon strictly from HTML text nodes while preserving tags & chip attributes
+        out = _sanitize_official_prose(out)
         return out
 
     def _apply_chapter_blocks(
@@ -5427,10 +5816,22 @@ class AIEngine:
         ref_lookup: Optional[Dict[str, Dict[str, Any]]] = None,
         pack_id: str = "edu-school",
         forbidden_replacements: Optional[Dict[str, str]] = None,
+        valid_slot_keys: Optional[set] = None,
+        chapter_owned_slot_keys: Optional[set] = None,
+        confirmed_slots: Optional[List[Dict[str, Any]]] = None,
+        current_refs: Optional[List[Dict[str, Any]]] = None,
+        proj: Optional[Dict[str, Any]] = None,
+        mode: str = "full",
     ) -> Tuple[List[Dict[str, Any]], int]:
-        """Persist generated blocks while STRICTLY respecting V7 lock protection, canonicalizing ref_ids, and replacing initial skeletons."""
+        """Persist generated blocks while respecting V7 lock protection, filtering bogus/cross-chapter pending cards, deduplicating section numbers, and replacing initial skeletons."""
         existing_by_id = {b["id"]: b for b in existing_blocks if b.get("id")}
         existing_by_title = {str(b.get("title") or "").strip(): b for b in existing_blocks}
+        existing_by_sec: Dict[str, Dict[str, Any]] = {}
+        for b in existing_blocks:
+            s_num = _extract_section_num(f"{b.get('title') or ''} {b.get('html_content') or ''}")
+            if s_num and s_num not in existing_by_sec:
+                existing_by_sec[s_num] = b
+        has_locked_blocks = any(b.get("locked") for b in existing_blocks)
         suggestions_created = 0
         seq_cursor = max((int(b.get("seq") or 0) for b in existing_blocks), default=0)
 
@@ -5447,40 +5848,13 @@ class AIEngine:
                 return match.group(0)
             return re.sub(r'data-ref-id="([^"]+)"', _repl, out_h)
 
-        # Identify untouched unlocked initial skeleton blocks (e.g. blk_chXX_1) so real LLM blocks replace them cleanly in place
-        unclaimed_skeletons: List[Dict[str, Any]] = []
-        if candidate_blocks and not is_fallback:
-            explicit_cids = {
-                str(c.get("id") or "").strip()
-                for c in candidate_blocks
-                if isinstance(c, dict) and c.get("id")
-            }
-            explicit_titles = {
-                str(c.get("title") or "").strip()
-                for c in candidate_blocks
-                if isinstance(c, dict) and c.get("title")
-            }
-            skeleton_markers = ("尚未导入项目基础提资文件", "骨架留白", "尚未生成本章", "待导入基础提资")
-            for b in existing_blocks:
-                bid = str(b.get("id") or "")
-                btitle = str(b.get("title") or "").strip()
-                bhtml = str(b.get("html_content") or "")
-                if (
-                    bid
-                    and not b.get("locked")
-                    and bid not in explicit_cids
-                    and btitle not in explicit_titles
-                    and any(mk in bhtml or mk in btitle for mk in skeleton_markers)
-                ):
-                    unclaimed_skeletons.append(b)
-
+        # ---- Pre-pass: sanitize, filter bogus/cross-chapter missing_slots, enforce ch01 rules & dedup section numbers ----
+        prepared_blocks: List[Dict[str, Any]] = []
         for idx, cand in enumerate(candidate_blocks):
             if not isinstance(cand, dict):
                 continue
             cid_blk = str(cand.get("id") or "").strip()
-            title = str(cand.get("title") or f"第{idx + 1}节").strip()
-            existing = existing_by_id.get(cid_blk) or existing_by_title.get(title)
-
+            title = _sanitize_official_prose(str(cand.get("title") or f"第{idx + 1}节").strip())
             raw_html = str(cand.get("html_content") or "").strip()
             if not raw_html:
                 continue
@@ -5493,12 +5867,15 @@ class AIEngine:
                     forbidden_replacements=forbidden_replacements,
                 )
             )
+            plain_text = _strip_html(clean_html)
+            sec_num = _extract_section_num(f"{title} {clean_html}")
 
             slot_keys = [str(k) for k in (cand.get("slot_keys") or []) if k]
-            # Auto-discover slot keys from embedded slot-chip spans
             for m in re.finditer(r'data-slot-key="([^"]+)"', clean_html):
                 if m.group(1) not in slot_keys:
                     slot_keys.append(m.group(1))
+            if valid_slot_keys:
+                slot_keys = [k for k in slot_keys if k in valid_slot_keys]
 
             ref_ids: List[str] = []
             for raw_r in (cand.get("ref_ids") or []):
@@ -5518,22 +5895,215 @@ class AIEngine:
             stage = str(cand.get("stage") or "ready").strip().lower()
             if stage not in {"pending", "ready"}:
                 stage = "ready"
-            blank_meta = cand.get("blank_meta") if isinstance(cand.get("blank_meta"), dict) else None
+            raw_blank_meta = cand.get("blank_meta") if isinstance(cand.get("blank_meta"), dict) else None
+            raw_bm_missing = [
+                str(k).strip()
+                for k in ((raw_blank_meta.get("missing_slots") if raw_blank_meta else None) or [])
+                if str(k).strip()
+            ]
 
-            # V3 bidirectional honesty guard: if block explicitly depends on missing slots, enforce pending!
-            missing_deps = [k for k in slot_keys if k in missing_slot_keys]
-            if missing_deps or (blank_meta and blank_meta.get("missing_slots")):
+            # Filter missing_slots strictly to REAL project slots currently missing/waived AND owned by this chapter!
+            def _is_valid_chapter_missing(key: str) -> bool:
+                if valid_slot_keys is not None and key not in valid_slot_keys:
+                    return False
+                if key not in missing_slot_keys:
+                    return False
+                if chapter_owned_slot_keys is not None and key not in chapter_owned_slot_keys:
+                    return False
+                return True
+
+            filtered_missing: List[str] = []
+            for k in (raw_bm_missing + [sk for sk in slot_keys if sk in missing_slot_keys]):
+                if _is_valid_chapter_missing(k) and k not in filtered_missing:
+                    filtered_missing.append(k)
+
+            # Drop spurious cross-chapter specialist pending stubs (e.g. hvac_load_kw blank card emitted inside ch01!)
+            is_blank_card_stub = (
+                'class="blank-card"' in clean_html
+                or "blank-card" in clean_html
+                or "诚实留白" in plain_text
+                or "资料不足" in plain_text
+            )
+            if (
+                chapter_owned_slot_keys is not None
+                and stage == "pending"
+                and not filtered_missing
+                and raw_bm_missing
+                and any(k in _CH01_EXCLUDED_SPECIALIST_SLOTS for k in raw_bm_missing)
+                and (is_blank_card_stub or len(plain_text) < 220)
+            ):
+                continue
+
+            # Dedicated ch01 zero-bogus-orange-card guards for 1.2 (项目单位概况) & 1.4 (主要结论和建议)
+            if chapter_id == "ch01":
+                is_sec_12 = sec_num == "1.2" or ("项目单位" in title)
+                is_sec_14 = sec_num == "1.4" or ("结论" in title)
+                unit_ready = not ({"project_unit_name", "project_unit_nature"} & missing_slot_keys)
+                if is_sec_12 and unit_ready:
+                    filtered_missing = []
+                    stage = "ready"
+                    raw_blank_meta = None
+                    if is_blank_card_stub or any(
+                        kw in plain_text for kw in ("法定代表人", "法人证书编号", "待甲方补录", "尚未定稿", "待补充")
+                    ):
+                        clean_html = _synthesize_ch01_section_html("1.2", confirmed_slots or [], current_refs or [], proj)
+                        plain_text = _strip_html(clean_html)
+                        slot_keys = [k for k in ("project_unit_name", "project_unit_nature") if not valid_slot_keys or k in valid_slot_keys]
+                elif is_sec_14:
+                    # 1.4 NEVER degrades to pending citing "第2-9章尚未定稿" or fabricated ch10_conclusion keys!
+                    filtered_missing = []
+                    stage = "ready"
+                    raw_blank_meta = None
+                    if is_blank_card_stub or any(
+                        kw in plain_text for kw in ("第2-9章", "第2～9章", "第2至9章", "尚未定稿", "待各专章", "待后续章节")
+                    ):
+                        clean_html = _synthesize_ch01_section_html("1.4", confirmed_slots or [], current_refs or [], proj)
+                        plain_text = _strip_html(clean_html)
+                        for m in re.finditer(r'data-slot-key="([^"]+)"', clean_html):
+                            if m.group(1) not in slot_keys:
+                                slot_keys.append(m.group(1))
+                        for m in re.finditer(r'data-ref-id="([^"]+)"', clean_html):
+                            if m.group(1) not in ref_ids:
+                                ref_ids.append(m.group(1))
+
+            if filtered_missing:
                 stage = "pending"
-                if not blank_meta:
-                    blank_meta = {
-                        "missing_slots": missing_deps,
-                        "reason": f"依赖参数（{', '.join(missing_deps)}）缺失原件依据，诚实留白",
-                        "action_hint": "请上传对应批复/提资文件或补录参数后扩写",
-                    }
+                blank_meta: Optional[Dict[str, Any]] = dict(raw_blank_meta or {})
+                blank_meta["missing_slots"] = filtered_missing
+                if not blank_meta.get("reason"):
+                    blank_meta["reason"] = f"依赖参数（{', '.join(filtered_missing)}）缺失原件依据，待补齐"
+                else:
+                    blank_meta["reason"] = _sanitize_official_prose(str(blank_meta["reason"]))
+                if not blank_meta.get("action_hint"):
+                    blank_meta["action_hint"] = "请上传对应批复/提资文件或补录参数后扩写"
+            else:
+                # No genuine chapter-scoped missing slots remain -> promote valid prose to ready!
+                if stage == "pending" and len(plain_text) >= 30 and not is_blank_card_stub:
+                    stage = "ready"
+                    blank_meta = None
+                elif stage == "pending" and is_blank_card_stub and chapter_id == "ch01":
+                    # Drop residual bogus ch01 blank card with zero real missing slots
+                    continue
+                else:
+                    blank_meta = None if stage == "ready" else raw_blank_meta
 
-            # Map first ready generated block (or first unmatched block if none ready) onto unclaimed initial skeleton
-            if existing is None and unclaimed_skeletons and (stage == "ready" or idx == len(candidate_blocks) - 1):
+            summary_html = _sanitize_official_prose(str(cand.get("raw_summary_html") or "").strip())
+            if not summary_html:
+                summary_html = f"<p>{html_lib.escape(_strip_html(clean_html)[:110])}</p>"
+
+            prepared_blocks.append(
+                {
+                    "id": cid_blk,
+                    "title": title,
+                    "sec_num": sec_num,
+                    "stage": stage,
+                    "html_content": clean_html,
+                    "raw_summary_html": summary_html,
+                    "slot_keys": slot_keys,
+                    "ref_ids": ref_ids,
+                    "blank_meta": blank_meta,
+                }
+            )
+
+        # ---- Deduplicate duplicate section numbers within the same chapter (e.g. two 1.1 blocks!) ----
+        deduped_blocks: List[Dict[str, Any]] = []
+        by_sec_idx: Dict[str, int] = {}
+        for pb in prepared_blocks:
+            sn = pb["sec_num"]
+            if sn and sn in by_sec_idx:
+                prev = deduped_blocks[by_sec_idx[sn]]
+                prev_len = len(_strip_html(prev["html_content"]))
+                cur_len = len(_strip_html(pb["html_content"]))
+                if prev["stage"] == "ready" and pb["stage"] == "pending":
+                    continue
+                if prev["stage"] == "pending" and pb["stage"] == "ready":
+                    deduped_blocks[by_sec_idx[sn]] = pb
+                    continue
+                # Both ready: merge body cleanly without repeating heading
+                if cur_len > 20 and _strip_html(pb["html_content"])[:40] not in _strip_html(prev["html_content"]):
+                    body_no_dup_h = re.sub(
+                        r"^\s*<h[234][^>]*>.*?</h[234]>\s*",
+                        "",
+                        pb["html_content"],
+                        count=1,
+                        flags=re.IGNORECASE | re.DOTALL,
+                    )
+                    if body_no_dup_h.strip():
+                        prev["html_content"] = prev["html_content"].rstrip() + "\n" + body_no_dup_h.strip()
+                        for k in pb["slot_keys"]:
+                            if k not in prev["slot_keys"]:
+                                prev["slot_keys"].append(k)
+                        for r in pb["ref_ids"]:
+                            if r not in prev["ref_ids"]:
+                                prev["ref_ids"].append(r)
+                elif cur_len > prev_len:
+                    deduped_blocks[by_sec_idx[sn]] = pb
+                continue
+            if sn:
+                by_sec_idx[sn] = len(deduped_blocks)
+            deduped_blocks.append(pb)
+
+        # Sort ch01 blocks cleanly in canonical 1.1 -> 1.2 -> 1.3 -> 1.4 order when unlocked
+        if chapter_id == "ch01" and not has_locked_blocks and len(deduped_blocks) > 1:
+            def _sec_sort_key(item: Tuple[int, Dict[str, Any]]) -> Tuple[int, Tuple[int, ...], int]:
+                orig_i, b_obj = item
+                sn = b_obj.get("sec_num") or ""
+                if sn:
+                    try:
+                        nums = tuple(int(p) for p in sn.split("."))
+                        return (0, nums, orig_i)
+                    except ValueError:
+                        pass
+                return (1, (), orig_i)
+
+            deduped_blocks = [b for _, b in sorted(enumerate(deduped_blocks), key=_sec_sort_key)]
+
+        # Identify untouched unlocked initial skeleton blocks (e.g. blk_chXX_1) so real LLM blocks replace them cleanly in place
+        unclaimed_skeletons: List[Dict[str, Any]] = []
+        if deduped_blocks and not is_fallback:
+            explicit_cids = {b["id"] for b in deduped_blocks if b["id"]}
+            explicit_titles = {b["title"] for b in deduped_blocks if b["title"]}
+            explicit_secs = {b["sec_num"] for b in deduped_blocks if b["sec_num"]}
+            for b in existing_blocks:
+                bid = str(b.get("id") or "")
+                btitle = str(b.get("title") or "").strip()
+                bsec = _extract_section_num(f"{btitle} {b.get('html_content') or ''}")
+                if (
+                    bid
+                    and not b.get("locked")
+                    and bid not in explicit_cids
+                    and btitle not in explicit_titles
+                    and (not bsec or bsec not in explicit_secs)
+                    and _is_initial_skeleton_block(b)
+                ):
+                    unclaimed_skeletons.append(b)
+
+        claimed_existing_ids: set = set()
+        written_sec_nums: set = set()
+
+        for idx, pb in enumerate(deduped_blocks):
+            cid_blk = pb["id"]
+            title = pb["title"]
+            sec_num = pb["sec_num"]
+            clean_html = pb["html_content"]
+            summary_html = pb["raw_summary_html"]
+            slot_keys = pb["slot_keys"]
+            ref_ids = pb["ref_ids"]
+            stage = pb["stage"]
+            blank_meta = pb["blank_meta"]
+
+            existing = existing_by_id.get(cid_blk) or existing_by_title.get(title)
+            if existing is None and sec_num and sec_num in existing_by_sec:
+                cand_ex = existing_by_sec[sec_num]
+                if cand_ex.get("id") not in claimed_existing_ids:
+                    existing = cand_ex
+            if existing is None and unclaimed_skeletons and (stage == "ready" or idx == len(deduped_blocks) - 1):
                 existing = unclaimed_skeletons.pop(0)
+
+            if existing and existing.get("id"):
+                claimed_existing_ids.add(existing["id"])
+            if sec_num:
+                written_sec_nums.add(sec_num)
 
             # V7 HARD LOCK INVARIANT: NEVER overwrite locked=1 blocks!
             if existing and existing.get("locked"):
@@ -5556,15 +6126,18 @@ class AIEngine:
 
             if existing:
                 target_id = existing["id"]
-                target_seq = int(existing.get("seq") or (idx + 1))
+                if not has_locked_blocks and mode in {"full", "detailed"} and not is_fallback:
+                    target_seq = idx + 1
+                else:
+                    target_seq = int(existing.get("seq") or (idx + 1))
             else:
-                seq_cursor += 1
+                if not has_locked_blocks and mode in {"full", "detailed"} and not is_fallback:
+                    target_seq = idx + 1
+                else:
+                    seq_cursor += 1
+                    target_seq = seq_cursor
                 target_id = cid_blk or f"{chapter_id}-blk-{uuid.uuid4().hex[:6]}"
-                target_seq = seq_cursor
-
-            summary_html = str(cand.get("raw_summary_html") or "").strip()
-            if not summary_html:
-                summary_html = f"<p>{html_lib.escape(_strip_html(clean_html)[:110])}</p>"
+            claimed_existing_ids.add(target_id)
 
             block_payload = {
                 "id": target_id,
@@ -5591,6 +6164,34 @@ class AIEngine:
             except TypeError:
                 self.db.upsert_block(project_id, block_payload)
 
+        # Clean up superseded unlocked initial skeletons / stale duplicate-section blocks / stale cross-chapter ch01 stubs
+        if (
+            deduped_blocks
+            and not is_fallback
+            and mode in {"full", "detailed"}
+            and hasattr(self.db, "delete_block")
+        ):
+            for b in existing_blocks:
+                bid = str(b.get("id") or "")
+                if not bid or bid in claimed_existing_ids:
+                    continue
+                if b.get("locked") or str(b.get("owner") or "").strip().lower() == "human":
+                    continue
+                bsec = _extract_section_num(f"{b.get('title') or ''} {b.get('html_content') or ''}")
+                stale_ch01_pending = (
+                    chapter_id == "ch01"
+                    and str(b.get("stage") or "").lower() == "pending"
+                    and not any(
+                        k in (chapter_owned_slot_keys or set()) and k in missing_slot_keys
+                        for k in ((b.get("blank_meta") or {}).get("missing_slots") or [])
+                    )
+                )
+                if _is_initial_skeleton_block(b) or (bsec and bsec in written_sec_nums) or stale_ch01_pending:
+                    try:
+                        self.db.delete_block(project_id, bid)
+                    except Exception:
+                        pass
+
         latest_blocks = self.db.get_chapter_blocks(project_id, chapter_id) if hasattr(self.db, "get_chapter_blocks") else []
         return latest_blocks, suggestions_created
 
@@ -5600,18 +6201,20 @@ class AIEngine:
         """Clean grounded fallback blocks if DeepSeek is unreachable during local offline tests."""
         ch_title = ctx["chapter_meta"].get("title") or chapter_id
         confirmed = ctx["confirmed_slots"]
-        missing = ctx["missing_slots"]
+        missing = ctx.get("chapter_missing_slots") if ctx.get("chapter_missing_slots") is not None else ctx["missing_slots"]
         refs = ctx["current_refs"]
+        proj = ctx.get("proj")
 
         chip_parts = []
         used_keys = []
         for s in confirmed[:6]:
             sk = s["slot_key"]
             used_keys.append(sk)
+            unit_s = _clean_unit(s.get("unit"))
             chip_parts.append(
                 f"{html_lib.escape(str(s.get('label') or sk))}为"
                 f'<span class="slot-chip" data-slot-key="{html_lib.escape(sk)}">'
-                f"{html_lib.escape(str(s['value']))}{html_lib.escape(str(s.get('unit') or ''))}</span>"
+                f"{html_lib.escape(str(s['value']))}{html_lib.escape(unit_s)}</span>"
             )
         cite_part = ""
         used_refs = []
@@ -5623,13 +6226,62 @@ class AIEngine:
                 f"{html_lib.escape(str(r0.get('code') or r0['id']))}</span>相关规定"
             )
 
+        if chapter_id == "ch01":
+            ref_items = "".join(
+                f'<li><span class="cite-pill" data-ref-id="{html_lib.escape(str(r["id"]))}">'
+                f'{html_lib.escape(str(r.get("code") or r["id"]))}</span>《{html_lib.escape(str(r.get("title") or ""))}》</li>'
+                for r in refs[:6]
+            )
+            blocks_ch01: List[Dict[str, Any]] = [
+                {
+                    "id": "ch01-gen-1",
+                    "title": "1.1 项目概况",
+                    "stage": "ready",
+                    "html_content": (
+                        f"<h3>1.1 项目概况</h3><p>依据项目规划条件及方案设计核定参数，"
+                        f"{'，'.join(chip_parts) if chip_parts else '项目核心建设规模已建档'}{cite_part}。"
+                        "各项主要技术经济指标依据规划条件及方案设计参数汇总核定。</p>"
+                    ),
+                    "slot_keys": used_keys,
+                    "ref_ids": used_refs,
+                },
+                {
+                    "id": "ch01-gen-2",
+                    "title": "1.2 项目单位概况",
+                    "stage": "ready",
+                    "html_content": _synthesize_ch01_section_html("1.2", confirmed, refs, proj),
+                    "slot_keys": [k for k in ("project_unit_name", "project_unit_nature") if any(s.get("slot_key") == k for s in confirmed)],
+                    "ref_ids": used_refs,
+                },
+                {
+                    "id": "ch01-gen-3",
+                    "title": "1.3 编制依据",
+                    "stage": "ready",
+                    "html_content": (
+                        "<h3>1.3 编制依据</h3><p>本可行性研究报告严格依据国家及地方现行法规政策、强制性工程建设标准及项目前期文件编制：</p>"
+                        + (f"<ul>{ref_items}</ul>" if ref_items else "<p>依据国家及地方现行政府投资项目编制大纲与建设标准。</p>")
+                    ),
+                    "slot_keys": [],
+                    "ref_ids": [str(r["id"]) for r in refs[:6] if r.get("id")],
+                },
+                {
+                    "id": "ch01-gen-4",
+                    "title": "1.4 主要结论和建议",
+                    "stage": "ready",
+                    "html_content": _synthesize_ch01_section_html("1.4", confirmed, refs, proj),
+                    "slot_keys": used_keys,
+                    "ref_ids": used_refs,
+                },
+            ]
+            return blocks_ch01
+
         blocks: List[Dict[str, Any]] = [
             {
                 "id": f"{chapter_id}-gen-1",
                 "title": f"{ch_title} · 核心方案论述",
                 "stage": "ready",
                 "html_content": (
-                    f"<p>依据项目经确认的单一真相源参数，{'，'.join(chip_parts) if chip_parts else '项目核心规模已建档'}"
+                    f"<p>依据项目规划条件及方案设计核定参数，{'，'.join(chip_parts) if chip_parts else '项目核心规模已建档'}"
                     f"{cite_part}。本章方案与全篇技术经济口径保持严格一致。</p>"
                 ),
                 "slot_keys": used_keys,
@@ -5698,8 +6350,18 @@ class AIEngine:
             "（单元格内引用参数同样使用 `<span class=\"slot-chip\" data-slot-key=\"...\">`），严禁使用 Markdown `|` 竖线拼表格！\n"
             "- 可合理使用 `<h3>`/`<h4>` 子标题与 `<ul>`/`<ol>`/`<li>` 列表，导出 Word 时将直接转为原生样式表格与标题。\n"
             "- 引用规范必须严格使用上方「本章强制条款精确引用表」与「已登记现行规范与政策清单」中的精确 `ref_id`，且所有强制条款 100% 覆盖！\n"
-            "- 对于标记为 🔒LOCKED 的已有块，如内容有需调整之处请在 blocks 中保留原 id 输出建议正文，后端会自动转为红绿建议卡绝不覆盖人工原稿。"
+            "- 对于标记为 🔒LOCKED 的已有块，如内容有需调整之处请在 blocks 中保留原 id 输出建议正文，后端会自动转为红绿建议卡绝不覆盖人工原稿。\n"
+            "- 严禁在正文、小标题或表注中出现任何系统内部开发用语（如 calc.py、确定性计算引擎、LLM、0 算术误差、唯一/单一真相源、槽位、无量纲指标不附带多余单位后缀、P-id 等），表格表注请统一使用规范公文表述（如「注：各项主要技术经济指标依据规划条件及方案设计参数汇总核定。」）。"
         )
+        if chapter_id == "ch01":
+            draft_instruction += (
+                "\n\n【第1章（概述）发改投资规〔2023〕304号文强制4节成稿规范】\n"
+                "本章必须严格输出以下 4 个编号唯一、互不重复的成稿块（严禁出现两个 1.1 或重复节号，严禁跨章输出第4/5/7/8章专章留白块如暖通负荷/人防车位/地勘参数）：\n"
+                "1. `1.1 项目概况`（stage='ready'）：阐述项目名称、建设地点、建设性质、建设规模、工期与投资估算，并附标准 HTML《主要技术经济指标表》（表注使用「注：各项主要技术经济指标依据规划条件及方案设计参数汇总核定。」）。\n"
+                "2. `1.2 项目单位概况`（stage='ready'）：严格依据已确认的 `project_unit_name`（项目单位名称）与 `project_unit_nature`（项目单位性质与职责）撰写规范公文；严禁因缺少“法定代表人姓名/事业单位法人证书编号/统一社会信用代码/内设机构人数”等非必填细项而退化为橙色 pending 留白卡，亦不得虚构这些未提供的细项。\n"
+                "3. `1.3 编制依据`（stage='ready'）：按上位法规政策、工程建设强制性规范、项目前期立项与规划文件分层列出。\n"
+                "4. `1.4 主要结论和建议`（stage='ready'）：依据已确认的核心建设规模、总投资、资金来源与强条合规状态撰写规范总论结论摘要与下阶段建议，并公文化说明最终指标与全文各专章结论保持一致；绝对禁止以“第2-9章尚未定稿”为由输出 stage='pending' 橙色留白卡，绝对禁止捏造 `ch10_conclusion`/`ch02_ch09_final` 等虚假参数键！"
+            )
 
         candidate_blocks: List[Dict[str, Any]] = []
         llm_error: Optional[str] = None
@@ -5853,6 +6515,12 @@ class AIEngine:
             ref_lookup=ctx.get("ref_lookup"),
             pack_id=pack_id,
             forbidden_replacements=ctx.get("forbidden_replacements"),
+            valid_slot_keys=ctx.get("valid_slot_keys"),
+            chapter_owned_slot_keys=ctx.get("chapter_owned_slot_keys"),
+            confirmed_slots=ctx.get("confirmed_slots"),
+            current_refs=ctx.get("current_refs"),
+            proj=ctx.get("proj"),
+            mode=mode,
         )
         total_suggestions += sug_cnt
 
@@ -5917,8 +6585,8 @@ class AIEngine:
                 f"【第 {heal_rounds} 轮 V1-V10 门禁自愈{'（升级强模型深度修复）' if heal_rounds == 3 else ''}】\n"
                 f"以下章节块未通过确定性门禁检测，请逐条精准修复所有违规项：\n{findings_text}\n\n"
                 f"【待修复目标块（请保留原 id 与已有详尽内容和 HTML 表格，仅做精准合规补强/修复）】\n{current_blocks_json}\n\n"
-                f"【参考真相源与精确 ref_id 清单】\n{_trim_on_sentence(ctx['prompt_context'], 10000)}\n\n"
-                "请返回修复后的 JSON `{\"blocks\": [...]}`（保持所有合法 slot-chip、精确注册的 cite-pill ref_id 和 HTML 表格，绝不修改 locked=1 的块内容，缺料处诚实标记 stage='pending'）。"
+                f"【参考项目核定参数与精确 ref_id 清单】\n{_trim_on_sentence(ctx['prompt_context'], 10000)}\n\n"
+                "请返回修复后的 JSON `{\"blocks\": [...]}`（保持所有合法 slot-chip、精确注册的 cite-pill ref_id 和 HTML 表格，绝不修改 locked=1 的块内容，严禁在正文或表注中输出任何系统内部开发术语如 calc.py/LLM/槽位/真相源）。"
             )
             try:
                 resp_text, candidate_model = self._call_deepseek(
@@ -5953,6 +6621,12 @@ class AIEngine:
                         ref_lookup=ctx.get("ref_lookup"),
                         pack_id=pack_id,
                         forbidden_replacements=ctx.get("forbidden_replacements"),
+                        valid_slot_keys=ctx.get("valid_slot_keys"),
+                        chapter_owned_slot_keys=ctx.get("chapter_owned_slot_keys"),
+                        confirmed_slots=ctx.get("confirmed_slots"),
+                        current_refs=ctx.get("current_refs"),
+                        proj=ctx.get("proj"),
+                        mode="heal",
                     )
                     total_suggestions += sug_cnt2
             except Exception:
@@ -6271,7 +6945,7 @@ class AIEngine:
 
         slots = self.db.list_slots(project_id) if hasattr(self.db, "list_slots") else []
         confirmed = [s for s in slots if s.get("status") in {"confirmed", "derived"} and s.get("value") is not None]
-        missing = [s for s in slots if s.get("status") == "missing" or s.get("value") is None]
+        missing = [s for s in slots if s.get("status") in {"missing", "waived"} or s.get("value") is None]
 
         refs = self.db.list_refs(project_id) if hasattr(self.db, "list_refs") else []
         # Include FULL registered/adopted norm list (up to 120) so deepseek-v4-pro never falsely flags registered norms as missing!
@@ -6428,8 +7102,9 @@ class AIEngine:
                     )
                     if not title_txt:
                         title_txt = clause_code or f"{resolved_cid} 合规核查意见 #{idx + 1}"
-                    sug_fix = str(it.get("suggested_fix") or "").strip()
-                    sug_html = it.get("suggested_patch_html") or None
+                    sug_fix = _sanitize_official_prose(str(it.get("suggested_fix") or "").strip())
+                    raw_sug_html = it.get("suggested_patch_html") or None
+                    sug_html = _sanitize_official_prose(str(raw_sug_html)) if raw_sug_html else None
                     if not sug_fix and sug_html:
                         sug_fix = _trim_on_sentence(_strip_html(str(sug_html)), 180)
                     items.append(
@@ -6650,11 +7325,12 @@ class AIEngine:
                     valid_ids = {b.get("id") for b in all_blocks}
                     if patch_bid and patch_bid not in valid_ids:
                         patch_bid = target_blocks[0]["id"] if target_blocks else None
+                    raw_rubric_html = parsed.get("suggested_patch_html") or None
                     result = {
                         "status": st,
-                        "finding_detail": str(parsed.get("finding_detail") or "已完成总工专项审校。").strip(),
+                        "finding_detail": _sanitize_official_prose(str(parsed.get("finding_detail") or "已完成总工专项审校。").strip()),
                         "suggested_patch_block_id": patch_bid,
-                        "suggested_patch_html": parsed.get("suggested_patch_html") or None,
+                        "suggested_patch_html": _sanitize_official_prose(str(raw_rubric_html)) if raw_rubric_html else None,
                         "chapters_reviewed": chapters_reviewed,
                         "model": used_model,
                     }
@@ -6860,7 +7536,7 @@ class AIEngine:
 
         slots = self.db.list_slots(project_id) if hasattr(self.db, "list_slots") else []
         confirmed = [s for s in slots if s.get("status") in {"confirmed", "derived"} and s.get("value") is not None]
-        missing = [s for s in slots if s.get("status") == "missing" or s.get("value") is None]
+        missing = [s for s in slots if s.get("status") in {"missing", "waived"} or s.get("value") is None]
         refs = [r for r in (self.db.list_refs(project_id) if hasattr(self.db, "list_refs") else []) if r.get("status") != "superseded"]
         pack_id = self._get_pack_id(project_id)
         pack = self._safe_load_pack(project_id)
@@ -7107,7 +7783,7 @@ class AIEngine:
         pack = self._safe_load_pack(project_id)
         slots = self.db.list_slots(project_id) if hasattr(self.db, "list_slots") else []
         confirmed = [s for s in slots if s.get("status") in {"confirmed", "derived"} and s.get("value") is not None]
-        missing = [s for s in slots if s.get("status") == "missing" or s.get("value") is None]
+        missing = [s for s in slots if s.get("status") in {"missing", "waived"} or s.get("value") is None]
         refs = [r for r in (self.db.list_refs(project_id) if hasattr(self.db, "list_refs") else []) if r.get("status") != "superseded"]
         ref_lookup = self._build_ref_lookup(refs, pack=pack)
         forbidden_replacements = self._get_forbidden_terms_map(pack, pack_id=pack_id)
@@ -7228,7 +7904,7 @@ class AIEngine:
                 suggested_fix
                 if (suggested_fix and "<p" in suggested_fix.lower())
                 else (
-                    f"<p><strong>【盲审合规补强（待人工审定）】</strong>依据 {cite_markup} 及项目经确认单一真相源参数，针对「{html_lib.escape(finding_title)}」补充核验说明："
+                    f"<p><strong>【盲审合规补强（待人工审定）】</strong>依据 {cite_markup} 及项目核定技术经济参数，针对「{html_lib.escape(finding_title)}」补充核验说明："
                     f"{html_lib.escape(_trim_on_sentence(finding_detail, 140))}"
                     + (f"（权威条文依据：{html_lib.escape(graph_snip)}）" if graph_snip else "")
                     + "</p>"

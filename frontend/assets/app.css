@@ -2985,9 +2985,20 @@ body::before, body::after {
   gap: 5px;
   flex-wrap: wrap;
 }
+.pw-slot-row.is-text-slot {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 7px;
+}
+.pw-slot-controls.is-text-controls {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
 .pw-slot-input {
-  width: 138px;
-  padding: 4.5px 8px;
+  width: 152px;
+  padding: 5px 8px;
   border-radius: 8px;
   border: 1px solid var(--glass-border-strong);
   background: #FFF;
@@ -2995,7 +3006,20 @@ body::before, body::after {
   color: var(--ink);
   outline: none;
 }
+.pw-slot-input.pw-slot-input-text {
+  flex: 1;
+  width: auto;
+  min-width: 240px;
+}
 .pw-slot-input:focus {
   border-color: var(--tone-slate);
   box-shadow: 0 0 0 2px rgba(100, 134, 149, 0.18);
+}
+.blank-input.blank-input-text {
+  flex: 1;
+  min-width: 220px;
+}
+.param-inline-input.is-text-param {
+  width: 100%;
+  min-width: 168px;
 }

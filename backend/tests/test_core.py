@@ -4661,88 +4661,141 @@ chapter_pruning_map:
             server.shutdown()
             server.server_close()
 
-    # ---- 31. v0.9.11: Slot Waived Lifecycle (status="waived", value=None, zero 0-fabrication) ----
-    def test_v0911_slot_waived_lifecycle_and_zero_fabrication(self) -> None:
-        proj = self.db.create_project("暂留白槽位验证学校项目", pack_id="edu-school", location="北京市朝阳区")
+    # ---- 31. v0.9.12: Project Unit Text Slots, Lossless Sync, Ban Waived Bypass & 4-Field Intake ----
+    def test_v0912_unit_slots_lossless_sync_ban_waive_and_intake(self) -> None:
+        from backend.db import _PACK_SLOTS_SYNCED
+
+        # 1. All 3 packs seed project_unit_name & project_unit_nature as required text slots on new projects
+        for pk in ("edu-school", "hospital", "industrial-park"):
+            p_new = self.db.create_project(f"单位槽位验证-{pk}", pack_id=pk, location="北京市朝阳区")
+            smap_pk = {s["slot_key"]: s for s in self.db.list_slots(p_new["id"])}
+            for ukey in ("project_unit_name", "project_unit_nature"):
+                self.assertIn(ukey, smap_pk, f"{pk} missing {ukey}")
+                self.assertEqual(smap_pk[ukey]["type"], "text")
+                self.assertEqual(smap_pk[ukey]["unit"], "")
+                self.assertTrue(smap_pk[ukey]["required"])
+                self.assertEqual(smap_pk[ukey]["status"], "missing")
+                self.assertIsNone(smap_pk[ukey]["value"])
+
+        # 2. Existing legacy project lossless backfill (never overwrites existing slots)
+        proj = self.db.create_project("存量项目无损补齐验证", pack_id="edu-school", location="北京市朝阳区")
         pid = proj["id"]
         self.db.upsert_slot(pid, "class_count", value=54, unit="班", status="confirmed", owner="human")
         self.db.upsert_slot(pid, "site_area", value=32000, unit="m²", status="confirmed", owner="human")
         self.db.upsert_slot(pid, "above_ground_area", value=36000, unit="m²", status="confirmed", owner="human")
-        calc_mod.recalc_project(self.db, pid, create_suggestions_for_locked=False)
 
+        # Simulate legacy DB lacking the 2 new slots + having a legacy 'waived' slot
+        db_path = self.db.project_db_path(pid)
+        with self.db._connect(db_path) as conn:
+            conn.execute("DELETE FROM project_slots WHERE slot_key IN ('project_unit_name', 'project_unit_nature')")
+            conn.execute("UPDATE project_slots SET status='waived', value=NULL, num_value=NULL WHERE slot_key='hvac_load_kw'")
+        for k in [x for x in _PACK_SLOTS_SYNCED if x[0] == str(db_path.resolve())]:
+            _PACK_SLOTS_SYNCED.discard(k)
+
+        p_reloaded = self.db.get_project(pid)
+        self.assertIsNotNone(p_reloaded)
+        smap = {s["slot_key"]: s for s in self.db.list_slots(pid)}
+        self.assertIn("project_unit_name", smap)
+        self.assertIn("project_unit_nature", smap)
+        self.assertEqual(smap["project_unit_name"]["status"], "missing")
+        self.assertEqual(smap["project_unit_nature"]["status"], "missing")
+        # Existing confirmed slot MUST NOT be overwritten
+        self.assertEqual(smap["class_count"]["value"], 54)
+        self.assertEqual(smap["class_count"]["status"], "confirmed")
+        # Legacy 'waived' slot MUST count in missing_slots stat
+        self.assertGreaterEqual(p_reloaded["stats"]["missing_slots"], 3)
+
+        # 3. Deterministic extraction for project_unit_name, project_unit_nature (incl. A4 PDF soft wrap!), air_defense_parking, hvac_load_kw
+        intake_text = (
+            "关于朝阳东坝实验学校新建工程立项与方案提资汇总\n"
+            "3. 项目单位（建设单位）名称：北京市朝阳区教育委员会\n"
+            "4. 项目单位性质与建设管理职责：区级政府教育行政主管部门（机关法人），负责区域内公办义\n"
+            "务教育学校规划建设、政府投资项目组织实施与建成后移交运维管理。\n"
+            "5. 平战结合人防地下停车位：120 个\n"
+            "暖通地源热泵负荷（kW） | 520\n"
+        )
+        cands = doc_parser.extract_slots_deterministic([{"page": "P1", "text": intake_text}], self.db.list_slots(pid))
+        cmap = {c["slot_key"]: c for c in cands}
+        self.assertEqual(cmap["project_unit_name"]["value"], "北京市朝阳区教育委员会")
+        self.assertEqual(
+            cmap["project_unit_nature"]["value"],
+            "区级政府教育行政主管部门（机关法人），负责区域内公办义务教育学校规划建设、政府投资项目组织实施与建成后移交运维管理",
+        )
+        self.assertEqual(cmap["air_defense_parking"]["value"], 120)
+        self.assertEqual(cmap["hvac_load_kw"]["value"], 520)
+
+        # Legacy 'waived' hvac_load_kw MUST classify as FILL_BLANK in intake diffs
+        diffs_preview = doc_parser.build_intake_diffs({"id": "f_test"}, cands, self.db.list_slots(pid))
+        dmap = {d["slot_key"]: d for d in diffs_preview}
+        self.assertEqual(dmap["hvac_load_kw"]["diff_kind"], "FILL_BLANK")
+        self.assertEqual(dmap["project_unit_name"]["diff_kind"], "FILL_BLANK")
+        self.assertEqual(dmap["project_unit_nature"]["diff_kind"], "FILL_BLANK")
+
+        # 4. HTTP checks: ban waived bypass (400 WAIVE_NOT_ALLOWED), text slot PATCH, upload + diffs/apply + DOCX export
         server = create_server(self.cfg, ai_engine=self.ai, auto_seed_demo=False)
         port = server.server_address[1]
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         base = f"http://127.0.0.1:{port}"
         try:
-            def req_json(method: str, path: str, body_obj: Any = None) -> Tuple[int, Dict[str, Any], Dict[str, str]]:
+            def req_json(method: str, path: str, body_obj: Any = None) -> Tuple[int, Dict[str, Any]]:
                 raw = json.dumps(body_obj, ensure_ascii=False).encode("utf-8") if body_obj is not None else None
                 hdrs = {"Content-Type": "application/json"} if raw is not None else {}
                 r = urllib.request.Request(f"{base}{path}", data=raw, headers=hdrs, method=method)
                 try:
                     with urllib.request.urlopen(r, timeout=20) as resp:
-                        return resp.status, json.loads(resp.read().decode("utf-8")), {k.lower(): v for k, v in resp.headers.items()}
+                        return resp.status, json.loads(resp.read().decode("utf-8"))
                 except urllib.error.HTTPError as e:
-                    return e.code, json.loads(e.read().decode("utf-8")), {k.lower(): v for k, v in e.headers.items()}
+                    return e.code, json.loads(e.read().decode("utf-8"))
 
-            # Warm /tables cache first so we verify waiving invalidates read cache immediately
-            st_t1, _, h_t1 = req_json("GET", f"/api/projects/{pid}/tables")
+            # Ban waived via both {"waived": true} and {"status": "waived"}
+            st_w1, res_w1 = req_json("PATCH", f"/api/projects/{pid}/slots/air_defense_parking", {"waived": True})
+            self.assertEqual(st_w1, 400)
+            self.assertEqual(res_w1.get("code"), "WAIVE_NOT_ALLOWED")
+
+            st_w2, res_w2 = req_json("PATCH", f"/api/projects/{pid}/slots/project_unit_name", {"status": "waived"})
+            self.assertEqual(st_w2, 400)
+            self.assertEqual(res_w2.get("code"), "WAIVE_NOT_ALLOWED")
+
+            # Direct PATCH for Chinese text slots works cleanly without float cast errors
+            st_t1, res_t1 = req_json(
+                "PATCH",
+                f"/api/projects/{pid}/slots/project_unit_name",
+                {"value": "北京市朝阳区教育委员会"},
+            )
             self.assertEqual(st_t1, 200)
-            self.assertEqual(h_t1.get("x-read-cache"), "MISS")
-            st_t2, _, h_t2 = req_json("GET", f"/api/projects/{pid}/tables")
-            self.assertEqual(st_t2, 200)
-            self.assertEqual(h_t2.get("x-read-cache"), "HIT")
+            self.assertEqual(res_t1["slot"]["status"], "confirmed")
+            self.assertEqual(res_t1["slot"]["value"], "北京市朝阳区教育委员会")
+            self.assertEqual(res_t1["slot"]["type"], "text")
 
-            # 1. Waive via {"waived": true} -> status=="waived", value is None (NEVER fake 0!)
-            st_w1, res_w1, _ = req_json("PATCH", f"/api/projects/{pid}/slots/hvac_load_kw", {"waived": True})
-            self.assertEqual(st_w1, 200)
-            self.assertEqual(res_w1["slot"]["status"], "waived")
-            self.assertIsNone(res_w1["slot"]["value"])
-            self.assertTrue(res_w1["slot"]["waived"])
+            # Upload intake file -> apply diffs -> confirm all 4 fields applied cleanly (including legacy waived hvac_load_kw!)
+            st_up, up_res = req_json(
+                "POST",
+                f"/api/projects/{pid}/files/upload",
+                {
+                    "filename": "01_立项与提资汇总.txt",
+                    "folder_cat": "立项与规划批复",
+                    "content_base64": base64.b64encode(intake_text.encode("utf-8")).decode("ascii"),
+                },
+            )
+            self.assertEqual(st_up, 201)
+            fid = up_res["file"]["id"]
+            st_app, app_res = req_json("POST", f"/api/projects/{pid}/files/{fid}/apply-diffs", {})
+            self.assertEqual(st_app, 200)
+            self.assertGreaterEqual(app_res["applied_count"], 3)
 
-            # Cache MUST be invalidated after waiving
-            st_t3, _, h_t3 = req_json("GET", f"/api/projects/{pid}/tables")
-            self.assertEqual(st_t3, 200)
-            self.assertEqual(h_t3.get("x-read-cache"), "MISS")
+            st_sl, sl_res = req_json("GET", f"/api/projects/{pid}/slots")
+            self.assertEqual(st_sl, 200)
+            smap_after = {s["slot_key"]: s for s in sl_res["slots"]}
+            self.assertEqual(smap_after["project_unit_name"]["status"], "confirmed")
+            self.assertEqual(smap_after["project_unit_nature"]["status"], "confirmed")
+            self.assertEqual(smap_after["air_defense_parking"]["value"], 120)
+            self.assertEqual(smap_after["hvac_load_kw"]["value"], 520)
+            self.assertEqual(smap_after["hvac_load_kw"]["status"], "confirmed")
 
-            # 2. Waive via {"status": "waived"} -> status=="waived", value is None
-            st_w2, res_w2, _ = req_json("PATCH", f"/api/projects/{pid}/slots/air_defense_parking", {"status": "waived"})
-            self.assertEqual(st_w2, 200)
-            self.assertEqual(res_w2["slot"]["status"], "waived")
-            self.assertIsNone(res_w2["slot"]["value"])
-
-            # 3. GET /slots exposes status, required, label, unit, group, waived & preserves waived across recalc
-            st_recalc, _, _ = req_json("POST", f"/api/projects/{pid}/recalc", {})
-            self.assertEqual(st_recalc, 200)
-            st_list, res_list, _ = req_json("GET", f"/api/projects/{pid}/slots")
-            self.assertEqual(st_list, 200)
-            smap = {s["slot_key"]: s for s in res_list["slots"]}
-            for sk in ("hvac_load_kw", "air_defense_parking"):
-                self.assertEqual(smap[sk]["status"], "waived")
-                self.assertIsNone(smap[sk]["value"])
-                for field in ("status", "required", "label", "unit", "group"):
-                    self.assertIn(field, smap[sk])
-
-            # 4. Unwaive via {"waived": false} -> reverts to status=="missing", value is None
-            st_unw, res_unw, _ = req_json("PATCH", f"/api/projects/{pid}/slots/hvac_load_kw", {"waived": False})
-            self.assertEqual(st_unw, 200)
-            self.assertEqual(res_unw["slot"]["status"], "missing")
-            self.assertIsNone(res_unw["slot"]["value"])
-            self.assertFalse(res_unw["slot"]["waived"])
-
-            # 5. Filling a real value on a waived slot validates & upgrades cleanly to status=="confirmed"
-            st_fill, res_fill, _ = req_json("PATCH", f"/api/projects/{pid}/slots/air_defense_parking", {"value": 120})
-            self.assertEqual(st_fill, 200)
-            self.assertEqual(res_fill["slot"]["status"], "confirmed")
-            self.assertEqual(res_fill["slot"]["value"], 120)
-            self.assertFalse(res_fill["slot"]["waived"])
-
-            # Invalid negative value still rejected cleanly even when previously waived
-            req_json("PATCH", f"/api/projects/{pid}/slots/hvac_load_kw", {"waived": True})
-            st_bad, bad_res, _ = req_json("PATCH", f"/api/projects/{pid}/slots/hvac_load_kw", {"value": -50})
-            self.assertEqual(st_bad, 400)
-            self.assertEqual(bad_res.get("code"), "INVALID_SLOT_VALUE")
+            # Confirm calc.py & exporter.py handle the new Chinese text slots cleanly with 0 errors
+            _fn, docx_bytes = exporter.build_report_docx(self.db, pid, export_mode="clean")
+            self.assertTrue(docx_bytes.startswith(b"PK\x03\x04"))
         finally:
             server.shutdown()
             server.server_close()

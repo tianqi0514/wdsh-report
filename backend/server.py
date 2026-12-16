@@ -52,6 +52,8 @@ MAX_BODY_BYTES = 64 * 1024 * 1024  # 64 MB
 
 # Slot input validation tables (v0.8.3 Round 3 Hardening)
 _TEXT_SLOT_KEYS = {
+    "project_unit_name",
+    "project_unit_nature",
     "project_name",
     "location",
     "site_location",
@@ -1949,16 +1951,21 @@ class WorkbenchApp:
             old_status = cur["status"] if cur else "missing"
 
             raw_status = str(data.get("status") or "").strip().lower()
-            is_waiving = (data.get("waived") is True) or (raw_status == "waived")
+            if (data.get("waived") is True) or (raw_status == "waived"):
+                raise APIError(
+                    "当前工作台不允许通过「暂留白」绕过写前待处理项，请补充提资文件或填入真实参数后再开始写作。",
+                    status=400,
+                    code="WAIVE_NOT_ALLOWED",
+                )
             is_unwaiving = (data.get("waived") is False) and (
                 "value" not in data or data.get("value") is None or str(data.get("value")).strip() == ""
             )
 
             # Enforce locked parameter freeze guard
             if cur and cur.get("locked") and data.get("locked") is not False:
-                if is_waiving or is_unwaiving:
+                if is_unwaiving:
                     raise APIError(
-                        f"参数「{cur.get('label') or sk}」已冻结锁定，请先解锁后再变更暂留白状态。",
+                        f"参数「{cur.get('label') or sk}」已冻结锁定，请先解锁后再变更状态。",
                         status=409,
                         code="SLOT_LOCKED",
                     )
@@ -1978,16 +1985,7 @@ class WorkbenchApp:
                     update_fields[k] = data[k]
             explicit_changed: Dict[str, Tuple[Any, Any]] = {}
 
-            if is_waiving:
-                # Explicitly waive missing slot without fabricating fake 0 (calc.py keeps treating value=None as empty)
-                update_fields["value"] = None
-                update_fields["status"] = "waived"
-                update_fields["owner"] = "human"
-                if "source_file" not in update_fields:
-                    update_fields["source_file"] = "人工确认暂留白"
-                if "source_quote" not in update_fields:
-                    update_fields["source_quote"] = str(data.get("reason") or "本阶段暂不具备条件，人工确认暂留白")
-            elif is_unwaiving:
+            if is_unwaiving:
                 update_fields["value"] = None
                 update_fields["status"] = "missing"
                 update_fields["owner"] = "human"
@@ -1997,17 +1995,18 @@ class WorkbenchApp:
                 new_val = data["value"]
                 _validate_slot_input_value(sk, cur, new_val)
                 is_empty_val = new_val is None or str(new_val).strip() == ""
-                update_fields["value"] = None if is_empty_val else new_val
+                clean_val = None if is_empty_val else (new_val.strip() if isinstance(new_val, str) else new_val)
+                update_fields["value"] = clean_val
                 update_fields["owner"] = "human"
                 if "status" not in update_fields or raw_status == "":
                     update_fields["status"] = "missing" if is_empty_val else "confirmed"
                 if "source_file" not in update_fields:
                     update_fields["source_file"] = "人工就地调整"
-                explicit_changed[sk] = (old_val, None if is_empty_val else new_val)
+                explicit_changed[sk] = (old_val, clean_val)
 
             slot = self.db.upsert_slot(pid, sk, **update_fields)
             # Keep 9-year school class_count <-> primary_classes + middle_classes synced cleanly
-            if not is_waiving and not is_unwaiving and sk == "class_count" and "value" in data:
+            if not is_unwaiving and sk == "class_count" and "value" in data:
                 new_cc = calc_mod.parse_numeric(data["value"])
                 p_cur = self.db.get_slot(pid, "primary_classes")
                 m_cur = self.db.get_slot(pid, "middle_classes")
@@ -2025,7 +2024,7 @@ class WorkbenchApp:
                         if m_cur is not None and not m_cur.get("locked"):
                             self.db.upsert_slot(pid, "middle_classes", value=str(new_m), status="confirmed", owner="human", source_file=update_fields.get("source_file", "人工就地调整"))
                             explicit_changed["middle_classes"] = (m_cur["value"], str(new_m))
-            elif not is_waiving and not is_unwaiving and sk in {"primary_classes", "middle_classes"} and "value" in data:
+            elif not is_unwaiving and sk in {"primary_classes", "middle_classes"} and "value" in data:
                 p_cur = self.db.get_slot(pid, "primary_classes")
                 m_cur = self.db.get_slot(pid, "middle_classes")
                 p_val = calc_mod.parse_numeric(p_cur["value"]) if p_cur else 0.0
@@ -2037,7 +2036,7 @@ class WorkbenchApp:
                         self.db.upsert_slot(pid, "class_count", value=str(new_total_cc), unit="班", status="confirmed", owner="human", source_file=update_fields.get("source_file", "人工就地调整"))
                         explicit_changed["class_count"] = (cc_cur["value"] if cc_cur else None, str(new_total_cc))
             # Keep duration_months synced when caller updates construction_period_months / construction_period
-            if not is_waiving and not is_unwaiving and sk in {"construction_period_months", "construction_period"} and "value" in data:
+            if not is_unwaiving and sk in {"construction_period_months", "construction_period"} and "value" in data:
                 dur_cur = self.db.get_slot(pid, "duration_months")
                 dur_old = dur_cur["value"] if dur_cur else None
                 self.db.upsert_slot(
@@ -2053,7 +2052,7 @@ class WorkbenchApp:
             recalc = calc_mod.recalc_project(self.db, pid, explicit_changed=explicit_changed, create_suggestions_for_locked=bool(explicit_changed))
             self.db.log_decision(
                 pid,
-                "waive_slot" if is_waiving else ("unwaive_slot" if is_unwaiving else "update_slot"),
+                "unwaive_slot" if is_unwaiving else "update_slot",
                 "slot",
                 sk,
                 {
@@ -2061,7 +2060,6 @@ class WorkbenchApp:
                     "new_val": slot["value"],
                     "old_status": old_status,
                     "new_status": slot.get("status", ""),
-                    "waived": slot.get("status") == "waived",
                     "locked": slot["locked"],
                 },
                 actor="human",
@@ -3527,7 +3525,7 @@ class WorkbenchApp:
             # Handle fast deterministic commands cleanly or delegate to ai_engine.run_slash_command
             if cmd == "/重算":
                 recalc = calc_mod.recalc_project(self.db, pid, create_suggestions_for_locked=True)
-                msg = f"calc.py 确定性重算完成（{recalc['elapsed_ms']}ms）：总投资 {recalc['vitals'].get('total_investment')} 万元"
+                msg = f"参数确定性重算完成（{recalc['elapsed_ms']}ms）：总投资 {recalc['vitals'].get('total_investment')} 万元"
                 act_obj = {"type": "refresh_all", "label": "刷新指标与附表", "cmd": "/重算"}
                 self.db.append_chat_message(
                     pid,

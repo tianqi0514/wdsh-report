@@ -1185,7 +1185,7 @@ def _build_t5_cashflow_table(
             rows_sb = [
                 ["第1–2年", "建设期", "待补充", "待补充", "待补充", "待补充", "—", "需先确认估算总投资"],
                 ["第3–12年", "运营期（10年）", "待补充", "待补充", "待补充", "待补充", "待补充", "需补充满租年租金收入、运营成本及专项债额度"],
-                ["核心指标", "FIRR / FNPV / DSCR", "待补充", "基准折现率 5.00%", "待补充", "待补充", "待补充", "严格 MISSING 传播，绝不编造专项债平衡数据"],
+                ["核心指标", "FIRR / FNPV / DSCR", "待补充", "基准折现率 5.00%", "待补充", "待补充", "待补充", "待基础参数补齐后自动核算"],
             ]
             note_sb = "注：缺少估算总投资、年租金收入或运营成本参数，暂作诚实留白；补齐后自动核算 12 年现金流、FIRR/FNPV 及专项债本息覆盖倍数 DSCR。"
         return {
@@ -1235,7 +1235,7 @@ def _build_t5_cashflow_table(
                 "基准折现率 5.00%",
                 f"FNPV(5%) = {_fmt_money(fin['fnpv'])} 万元",
                 f"静态回收期 {fin['payback_years']:.2f} 年" if fin["payback_years"] is not None else ">12 年",
-                "全投资现金流二分法精确求解（0 LLM 算术误差）",
+                "依据全投资现金流模型测算",
             ])
             note = (
                 f"注：按 2 年建设期 + 10 年运营期、基准折现率 5% 测算（含第 12 年按 CIECC 口径回收固定资产余值 "
@@ -1252,7 +1252,7 @@ def _build_t5_cashflow_table(
             rows = [
                 ["第1–2年", "建设期", "待补充", "待补充", "待补充", "待补充", "需先确认估算总投资"],
                 ["第3–12年", "运营期（10年）", "待补充", "待补充", "待补充", "待补充", "需补充达产年医疗收入与运营成本"],
-                ["核心指标", "FIRR / FNPV(5%) / 回收期", "待补充", "基准折现率 5.00%", "待补充", "待补充", "严格 MISSING 传播，绝不编造财务效益"],
+                ["核心指标", "FIRR / FNPV(5%) / 回收期", "待补充", "基准折现率 5.00%", "待补充", "待补充", "待基础参数补齐后自动核算"],
             ]
             note = "注：缺少估算总投资、达产年医疗业务收入或运营成本费用，暂作诚实留白；补齐后自动计算 12 年现金流与 FIRR/FNPV。"
         return {
@@ -1305,7 +1305,7 @@ def _build_t5_cashflow_table(
         rows = [
             ["第1–2年", "建设期", "待补充", "待补充", "待补充", "待补充", "需先确认估算总投资"],
             ["第3–12年", "运营期（10年）", "待补充", "待补充", "待补充", "待补充", "需确认在校生规模与新能源投资"],
-            ["效益汇总", "财政运维与节能效益", "待补充", "待补充", "待补充", "待补充", "严格 MISSING 传播，绝不编造商业收益"],
+            ["效益汇总", "财政运维与节能效益", "待补充", "待补充", "待补充", "待补充", "待基础参数补齐后自动核算"],
         ]
         note = "注：估算总投资尚未确认，暂作诚实留白；补齐后自动生成 12 年期财政运维平衡与新能源节能效益测算表。"
     return {
@@ -1378,7 +1378,7 @@ def _build_hospital_tables(
         ["1", "规划总床位数", "床", _format_num(int(round(bed_count))) if bed_count is not None else "待补充", "三级综合医院规划床位", "区域卫生规划 / 建标 110-2021", "已确认" if bed_count is not None else "待补充"],
         ["2", "设计日门急诊量", "人次/日", _format_num(int(round(outpatient))) if outpatient is not None else "待补充", "按床位 3–4 倍配比", "GB 51039-2014 / 建标 110-2021", "已确认" if outpatient is not None else "待补充"],
         ["3", "总用地面积", "m²", _fmt_area(site_area), "医疗卫生用地（A51）", "规划条件红线", "已确认" if site_area is not None else "待补充"],
-        ["4", "总建筑面积", "m²", _fmt_area(total_area), "地上 + 地下合计", "calc.py 确定性汇总", "已核算" if total_area is not None else "待补充"],
+        ["4", "总建筑面积", "m²", _fmt_area(total_area), "地上 + 地下合计", "方案设计汇总", "已核算" if total_area is not None else "待补充"],
         ["5", "地上建筑面积", "m²", _fmt_area(above_area), "七项医疗基本用房主体", "规划计容上限", "已确认" if above_area is not None else "待补充"],
         ["6", "地下建筑面积", "m²", _fmt_area(under_area), "地下车库、人防及设备机房", "方案设计总说明", "已确认" if under_area is not None else "待补充"],
         [
@@ -1392,7 +1392,7 @@ def _build_hospital_tables(
         ["10", "配建人防工程面积", "m²", _fmt_area(cd_area), "≥地上建面 × 9%", "京人防发〔2020〕106号", "符合（9%刚性达标）" if cd_area is not None else "待补充"],
         ["11", "建安工程费用", "万元", _fmt_money(eng_cost), "含洁净手术部、医用气体与8度减隔震", "建安投资估算", "已确认" if eng_cost is not None else "待补充"],
         ["12", "大型医疗设备购置费", "万元", _fmt_money(med_equip), "CT/MRI/DSA/直线加速器等单列", "乙类设备配置许可口径", "已单列" if med_equip is not None else "待补充"],
-        ["13", "估算总投资", "万元", _fmt_money(total_inv), "建安 + 医疗设备 + 其他 + 5%预备费", "CECA/GC 1-2015 / calc.py", "0误差核算" if total_inv is not None else "待补充"],
+        ["13", "估算总投资", "万元", _fmt_money(total_inv), "建安 + 医疗设备 + 其他 + 5%预备费", "CECA/GC 1-2015", "已核算" if total_inv is not None else "待补充"],
         ["14", "财务内部收益率 FIRR", "%", f"{fin['firr']:.2f}%" if fin.get("firr") is not None else "待补充", "基准折现率 5.00%", "全投资现金流测算", ("财务可行（≥5%）" if (fin.get("firr") or 0) >= 5.0 else "公益性需财政补贴支持") if fin.get("firr") is not None else "待补充"],
         ["15", "财务净现值 FNPV(5%)", "万元", _fmt_money(fin.get("fnpv")) if fin.get("fnpv") is not None else "待补充", "≥0 万元", "12 年期全投资现金流", ("净现值为正" if (fin.get("fnpv") or 0) >= 0 else "需财政补助兜底") if fin.get("fnpv") is not None else "待补充"],
         ["16", "建设工期", "个月", _format_num(int(round(months))) if months is not None else "待补充", "含医疗净化专项调试周期", "项目实施进度计划", "已确认" if months is not None else "待补充"],
@@ -1404,7 +1404,7 @@ def _build_hospital_tables(
         "chapter_id": "ch01",
         "headers": ["序号", "指标名称", "单位", "本项目指标", "规范/规划对标值", "对标依据", "合规结论"],
         "rows": t1_rows,
-        "notes": "注：本表依据《综合医院建设标准》（建标 110-2021）及 calc.py 单一真相源自动核算，0 LLM 算术误差。",
+        "notes": "注：各项主要技术经济指标依据《综合医院建设标准》（建标 110-2021）、规划条件及方案设计参数汇总核定。",
     }
 
     # T2: 表 3-1 七项医疗用房与地下空间建筑面积分配表 (exact closure)
@@ -1430,7 +1430,7 @@ def _build_hospital_tables(
     t2_rows: List[List[str]] = []
     for seq, name, loc, val, desc in ab_specs:
         t2_rows.append([seq, name, loc, _fmt_area(val), _fmt_pct(val, above_area), _per_bed(val), desc])
-    t2_rows.append(["小计", "地上七项医疗用房小计", "地上", _fmt_area(above_area), "100.00%（占地上）" if above_area is not None else "—", _per_bed(above_area), "与规划地上建筑面积严格闭合（0 误差）"])
+    t2_rows.append(["小计", "地上七项医疗用房小计", "地上", _fmt_area(above_area), "100.00%（占地上）" if above_area is not None else "—", _per_bed(above_area), "与规划地上建筑面积严格一致"])
 
     if under_area is not None:
         cd_alloc = min(cd_area, under_area) if cd_area is not None else round(under_area * 0.20, 2)
@@ -1449,7 +1449,7 @@ def _build_hospital_tables(
     for seq, name, loc, val, desc in un_specs:
         t2_rows.append([seq, name, loc, _fmt_area(val), _fmt_pct(val, under_area), _per_bed(val), desc])
     t2_rows.append(["小计", "地下建筑面积小计", "地下", _fmt_area(under_area), "100.00%（占地下）" if under_area is not None else "—", _per_bed(under_area), "与方案设计地下建筑面积严格闭合"])
-    t2_rows.append(["合计", "医院总建筑面积合计", "总计", _fmt_area(total_area), "100.00%（总建面）" if total_area is not None else "—", _per_bed(total_area), "地上七项用房 + 地下空间 = 总建筑面积（0 误差）"])
+    t2_rows.append(["合计", "医院总建筑面积合计", "总计", _fmt_area(total_area), "100.00%（总建面）" if total_area is not None else "—", _per_bed(total_area), "地上七项用房与地下空间之和与总建筑面积一致"])
 
     t2 = {
         "id": "T2",
@@ -1458,7 +1458,7 @@ def _build_hospital_tables(
         "chapter_id": "ch03",
         "headers": ["序号", "医疗功能用房类别", "地上/地下", "建筑面积 (m²)", "分类占比", "床均面积 (m²/床)", "主要功能与院感工艺说明"],
         "rows": t2_rows,
-        "notes": "注：七项基本医疗用房分项按《综合医院建设标准》（建标 110-2021）及行业经验比例参考拆算，地上/地下及总计与方案严格闭合（0 误差）。",
+        "notes": "注：七项基本医疗用房分项按《综合医院建设标准》（建标 110-2021）及行业经验比例参考拆算，地上、地下及总计与方案设计一致。",
     }
 
     # T3: 表 7-1 建设投资估算总表（含大型医疗设备购置费单列）
@@ -1484,8 +1484,8 @@ def _build_hospital_tables(
         ["3.1", "前期咨询、地勘及医疗工艺设计费", _fmt_money(o_parts[0]), _fmt_pct(o_parts[0], total_inv), _ucost(o_parts[0]), "可研、详勘、一二三级医疗工艺与施工图设计"],
         ["3.2", "工程监理、造价咨询与招标代理费", _fmt_money(o_parts[1]), _fmt_pct(o_parts[1], total_inv), _ucost(o_parts[1]), "全过程造价控制与专业医疗工程监理"],
         ["3.3", "环评/辐射安全评估、检测及管理费", _fmt_money(o_parts[2]), _fmt_pct(o_parts[2], total_inv), _ucost(o_parts[2]), "放射诊疗预评价、洁净室第三方检测及建设单位管理费"],
-        ["四", "第四部分 基本预备费（5%）", _fmt_money(contingency), _fmt_pct(contingency, total_inv), _ucost(contingency), "按（一 + 二 + 三）× 5% 确定性计取"],
-        ["合计", "项目估算总投资（一+二+三+四）", _fmt_money(total_inv), "100.00%" if total_inv is not None else "—", _ucost(total_inv), "CECA/GC 1-2015 · 与全篇 SlotChip 唯一口径 0 误差一致"],
+        ["四", "第四部分 基本预备费（5%）", _fmt_money(contingency), _fmt_pct(contingency, total_inv), _ucost(contingency), "按（一 + 二 + 三）× 5% 计取"],
+        ["合计", "项目估算总投资（一+二+三+四）", _fmt_money(total_inv), "100.00%" if total_inv is not None else "—", _ucost(total_inv), "依据 CECA/GC 1-2015 汇总核算"],
     ]
     t3 = {
         "id": "T3",
@@ -1494,7 +1494,7 @@ def _build_hospital_tables(
         "chapter_id": "ch07",
         "headers": ["序号", "工程或费用名称", "估算金额 (万元)", "占总投资比例", "单方造价 (元/m²)", "编制依据与口径说明"],
         "rows": t3_rows,
-        "notes": "注：大型医疗设备购置费与建安工程费分项单列，细项按行业经验比例参考拆算，总计与估算总投资严格闭合（0 误差）。",
+        "notes": "注：大型医疗设备购置费与建安工程费分项单列，细项按行业经验比例参考拆算，总计与估算总投资一致。",
     }
 
     # T4: 表 7-2 分年资金使用计划与筹措平衡表
@@ -1597,7 +1597,7 @@ def _build_industrial_park_tables(
     t1_rows: List[List[str]] = [
         ["1", "项目规划用地规模", "亩", _format_num(site_mu) if site_mu is not None else "待补充", "工业用地（M1/M2）", "土地出让/用地预审", "已确认" if site_mu is not None else "待补充"],
         ["2", "总用地面积", "m²", _fmt_area(site_area), "1 亩 = 666.67 m² 折算", "自然资发〔2023〕72号", "已核算" if site_area is not None else "待补充"],
-        ["3", "总建筑面积", "m²", _fmt_area(total_area), "地上 + 地下合计", "calc.py 确定性汇总", "已核算" if total_area is not None else "待补充"],
+        ["3", "总建筑面积", "m²", _fmt_area(total_area), "地上 + 地下合计", "方案设计汇总", "已核算" if total_area is not None else "待补充"],
         ["4", "地上建筑面积", "m²", _fmt_area(above_area), "标准厂房 + 研发办公 + 配套", "规划计容上限", "已确认" if above_area is not None else "待补充"],
         ["5", "地下建筑面积", "m²", _fmt_area(under_area), "地下车库、货运卸货及设备机房", "方案设计总说明", "已确认" if under_area is not None else "待补充"],
         ["6", "可租赁产业面积", "m²", _fmt_area(leasable_area), "标准厂房 + 研发办公面积", "专项债收益测算基数", "已核算" if leasable_area is not None else "待补充"],
@@ -1614,7 +1614,7 @@ def _build_industrial_park_tables(
             ("符合（≤7% 刚性红线）" if admin_ratio <= 7.0 else "超7%红线不合规（违反自然资发〔2023〕72号）") if admin_ratio is not None else "待补充",
         ],
         ["9", "标准厂房层数 / 控高", "层 / m", f"{int(round(floors))} 层 / {_format_num(height)} m" if (floors is not None and height is not None) else "待补充", "丙类多层厂房控高 ≤24m", "GB 55037-2022", ("符合" if height <= 24.0 else "高层丙类厂房需加强防火") if (floors is not None and height is not None) else "待补充"],
-        ["10", "估算总投资", "万元", _fmt_money(total_inv), "建安 + 市政配套 + 其他 + 5%预备费", "CECA/GC 1-2015 / calc.py", "0误差核算" if total_inv is not None else "待补充"],
+        ["10", "估算总投资", "万元", _fmt_money(total_inv), "建安 + 市政配套 + 其他 + 5%预备费", "CECA/GC 1-2015", "已核算" if total_inv is not None else "待补充"],
         [
             "11", "亩均投资强度", "万元/亩",
             _fmt_money(intensity) if intensity is not None else "待补充",
@@ -1639,7 +1639,7 @@ def _build_industrial_park_tables(
         "chapter_id": "ch01",
         "headers": ["序号", "指标名称", "单位", "本项目指标", "规范/政策对标值", "对标依据", "合规结论"],
         "rows": t1_rows,
-        "notes": "注：本表严格对标自然资发〔2023〕72号工业用地控制指标（≤7%行政配套红线、容积率、亩均投资强度）及财预〔2020〕94号专项债自求平衡（DSCR ≥ 1.20 倍），0 LLM 算术误差。",
+        "notes": "注：各项主要技术经济指标依据自然资发〔2023〕72号工业用地控制指标（≤7%行政配套红线、容积率、亩均投资强度）及财预〔2020〕94号专项债自求平衡（DSCR ≥ 1.20 倍）汇总核定。",
     }
 
     # T2: 表 3-1 产业园建筑功能面积分配表 (exact 0.00 closure)
@@ -1675,7 +1675,7 @@ def _build_industrial_park_tables(
 
     for seq, name, loc, val, desc in ab_specs:
         t2_rows.append([seq, name, loc, _fmt_area(val), _fmt_pct(val, above_area), _per_mu(val), desc])
-    t2_rows.append(["小计", "地上建筑面积小计", "地上", _fmt_area(above_area), "100.00%（占地上）" if above_area is not None else "—", _per_mu(above_area), "与规划计容地上建筑面积严格闭合（0 误差）"])
+    t2_rows.append(["小计", "地上建筑面积小计", "地上", _fmt_area(above_area), "100.00%（占地上）" if above_area is not None else "—", _per_mu(above_area), "与规划计容地上建筑面积一致"])
 
     if under_area is not None:
         u_parts = _split_exact(under_area, [0.72, 0.28], decimals=2)
@@ -1690,7 +1690,7 @@ def _build_industrial_park_tables(
     for seq, name, loc, val, desc in un_specs:
         t2_rows.append([seq, name, loc, _fmt_area(val), _fmt_pct(val, under_area), _per_mu(val), desc])
     t2_rows.append(["小计", "地下建筑面积小计", "地下", _fmt_area(under_area), "100.00%（占地下）" if under_area is not None else "—", _per_mu(under_area), "与方案设计地下建筑面积严格闭合"])
-    t2_rows.append(["合计", "产业园总建筑面积合计", "总计", _fmt_area(total_area), "100.00%（总建面）" if total_area is not None else "—", _per_mu(total_area), "地上产业与配套 + 地下空间 = 总建筑面积（0 误差）"])
+    t2_rows.append(["合计", "产业园总建筑面积合计", "总计", _fmt_area(total_area), "100.00%（总建面）" if total_area is not None else "—", _per_mu(total_area), "地上产业与配套与地下空间之和与总建筑面积一致"])
 
     t2 = {
         "id": "T2",
@@ -1699,7 +1699,7 @@ def _build_industrial_park_tables(
         "chapter_id": "ch03",
         "headers": ["序号", "功能用房类别", "地上/地下", "建筑面积 (m²)", "分类占比", "亩均建面 (m²/亩)", "主要工艺荷载与合规说明"],
         "rows": t2_rows,
-        "notes": "注：标准厂房、研发办公与配套服务设施严格按自然资发〔2023〕72号集约用地要求配置，与地上/地下/总建面 0 误差闭合。",
+        "notes": "注：标准厂房、研发办公与配套服务设施严格按自然资发〔2023〕72号集约用地要求配置，与地上、地下及总建筑面积一致。",
     }
 
     # T3: 表 7-1 建设投资估算总表（含市政管网及园区配套费单列）
@@ -1725,8 +1725,8 @@ def _build_industrial_park_tables(
         ["3.1", "前期咨询、地勘与施工图设计费", _fmt_money(o_parts[0]), _fmt_pct(o_parts[0], total_inv), _ucost(o_parts[0]), "可研、专项债财务评估、详勘与全专业设计"],
         ["3.2", "工程监理、全过程造价与招标代理费", _fmt_money(o_parts[1]), _fmt_pct(o_parts[1], total_inv), _ucost(o_parts[1]), "施工监理、全过程造价控制及招标代理"],
         ["3.3", "环评/能评/交评专项评估及管理费", _fmt_money(o_parts[2]), _fmt_pct(o_parts[2], total_inv), _ucost(o_parts[2]), "区域环评、节能审查、消防查验及建设单位管理费"],
-        ["四", "第四部分 基本预备费（5%）", _fmt_money(contingency), _fmt_pct(contingency, total_inv), _ucost(contingency), "按（一 + 二 + 三）× 5% 确定性计取"],
-        ["合计", "项目估算总投资（一+二+三+四）", _fmt_money(total_inv), "100.00%" if total_inv is not None else "—", _ucost(total_inv), "CECA/GC 1-2015 · 与全篇 SlotChip 唯一口径 0 误差一致"],
+        ["四", "第四部分 基本预备费（5%）", _fmt_money(contingency), _fmt_pct(contingency, total_inv), _ucost(contingency), "按（一 + 二 + 三）× 5% 计取"],
+        ["合计", "项目估算总投资（一+二+三+四）", _fmt_money(total_inv), "100.00%" if total_inv is not None else "—", _ucost(total_inv), "依据 CECA/GC 1-2015 汇总核算"],
     ]
     t3 = {
         "id": "T3",
@@ -1735,7 +1735,7 @@ def _build_industrial_park_tables(
         "chapter_id": "ch07",
         "headers": ["序号", "工程或费用名称", "估算金额 (万元)", "占总投资比例", "单方造价 (元/m²)", "编制依据与口径说明"],
         "rows": t3_rows,
-        "notes": f"注：总投资与各子项严格 0 误差闭合；按占地 {site_mu:g} 亩折算亩均投资强度 {_fmt_money(intensity)} 万元/亩。" if (site_mu and intensity) else "注：各项投资估算分项之和与估算总投资严格闭合（0 误差）。",
+        "notes": f"注：各项投资估算分项之和与估算总投资一致；按占地 {site_mu:g} 亩折算亩均投资强度 {_fmt_money(intensity)} 万元/亩。" if (site_mu and intensity) else "注：各项投资估算分项之和与估算总投资一致。",
     }
 
     # T4: 表 7-2 分年资金使用计划与专项债平衡表
@@ -1899,7 +1899,7 @@ def build_standard_tables(
         [
             "6", "总建筑面积", "m²",
             _fmt_area(total_area),
-            "地上 + 地下合计", "calc.py 确定性汇总",
+            "地上 + 地下合计", "方案设计汇总",
             "已核算" if total_area is not None else "待补充",
         ],
         [
@@ -1947,8 +1947,8 @@ def build_standard_tables(
         [
             "14", "估算总投资", "万元",
             _fmt_money(total_inv),
-            "工程费 + 其他费 + 5%基本预备费", "CECA/GC 1-2015 / calc.py",
-            "0误差核算" if total_inv is not None else "待补充",
+            "工程费 + 其他费 + 5%基本预备费", "CECA/GC 1-2015",
+            "已核算" if total_inv is not None else "待补充",
         ],
         [
             "15", "新能源30%市级补助", "万元",
@@ -1970,7 +1970,7 @@ def build_standard_tables(
         "chapter_id": "ch01",
         "headers": ["序号", "指标名称", "单位", "本项目指标", "规范/规划对标值", "对标依据", "合规结论"],
         "rows": t1_rows,
-        "notes": "注：本表由确定性计算引擎 calc.py 依据项目唯一真相源槽位自动生成，0 LLM 算术误差；无量纲指标不附带多余单位后缀。",
+        "notes": "注：各项主要技术经济指标依据规划条件及方案设计参数汇总核定。",
     }
 
     # ===== T2: 表 3-1 主要教学及辅助用房建筑面积分配表 =====
@@ -2037,7 +2037,7 @@ def build_standard_tables(
     t2_rows.append([
         "合计", "项目总建筑面积合计", "总计", _fmt_area(total_area),
         "100.00%（总建面）" if total_area is not None else "—",
-        _per_stu(total_area), "地上小计 + 地下小计 = 项目总建筑面积（0 误差）",
+        _per_stu(total_area), "地上小计与地下小计之和与项目总建筑面积一致",
     ])
 
     t2 = {
@@ -2047,7 +2047,7 @@ def build_standard_tables(
         "chapter_id": "ch03",
         "headers": ["序号", "功能用房类别", "地上/地下", "建筑面积 (m²)", "分类占比", "生均面积 (m²/人)", "主要功能与对标说明"],
         "rows": t2_rows,
-        "notes": "注：分项按行业经验比例参考拆算，地上/地下及总计与方案严格闭合（0 误差）；缺项槽位诚实标示“待补充”。",
+        "notes": "注：分项按行业经验比例参考拆算，地上、地下及总计与方案设计一致；未明确指标标示为“待补充”。",
     }
 
     # ===== T3: 表 7-1 建设投资估算总表 =====
@@ -2075,10 +2075,10 @@ def build_standard_tables(
         ["2.1", "前期工作及勘察设计费", _fmt_money(o_parts[0]), _fmt_pct(o_parts[0], total_inv), _unit_cost(o_parts[0]), "可研咨询、工程地勘、岩土热响应测试、方案及施工图设计"],
         ["2.2", "工程监理、造价与招标代理费", _fmt_money(o_parts[1]), _fmt_pct(o_parts[1], total_inv), _unit_cost(o_parts[1]), "施工监理、全过程造价咨询及招标代理服务"],
         ["2.3", "专项评估、检测及建设单位管理费", _fmt_money(o_parts[2]), _fmt_pct(o_parts[2], total_inv), _unit_cost(o_parts[2]), "环评/交评/水评/绿建/抗震专项审查、检测及建设管理"],
-        ["三", "第三部分 基本预备费（5%）", _fmt_money(contingency), _fmt_pct(contingency, total_inv), _unit_cost(contingency), "按（一 + 二）× 5% 确定性计取"],
-        ["合计", "项目估算总投资（一+二+三）", _fmt_money(total_inv), "100.00%" if total_inv is not None else "—", _unit_cost(total_inv), "CECA/GC 1-2015 · 与全篇 SlotChip 唯一口径 0 误差一致"],
+        ["三", "第三部分 基本预备费（5%）", _fmt_money(contingency), _fmt_pct(contingency, total_inv), _unit_cost(contingency), "按（一 + 二）× 5% 计取"],
+        ["合计", "项目估算总投资（一+二+三）", _fmt_money(total_inv), "100.00%" if total_inv is not None else "—", _unit_cost(total_inv), "依据 CECA/GC 1-2015 汇总核算"],
     ]
-    t3_note = "注：分项按行业经验比例参考拆算，各项之和与估算总投资严格闭合（0 误差）。"
+    t3_note = "注：分项按行业经验比例参考拆算，各项之和与估算总投资一致。"
     if ren_cost is not None and ren_subsidy is not None:
         t3_note += f" 其中可再生能源专项投资 {_fmt_money(ren_cost)} 万元已计入工程费用，依据京发改〔2023〕1309号可申报30%市政府固定资产投资补助 {_fmt_money(ren_subsidy)} 万元。"
 
@@ -2213,7 +2213,7 @@ def recalc_project(
                 "slot_key": dk,
                 "value": new_val,
                 "status": new_status,
-                "source_file": "calc.py 确定性计算" if new_val is not None else "资料不足（缺失传播）",
+                "source_file": "系统公式自动核算" if new_val is not None else "待补充基础参数",
             }
         )
         if old_val != new_val:

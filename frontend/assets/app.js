@@ -1268,10 +1268,46 @@
 
   /* ==================== DYNAMIC ISLAND VITALS & PRE-WRITE GATE ==================== */
 
+  function isSlotMissingOrWaived(s) {
+    return Boolean(s && (s.status === 'missing' || s.status === 'waived'));
+  }
+
+  function isTextSlot(slot) {
+    if (!slot) return false;
+    const tp = String(slot.type || slot.value_type || slot.data_type || '').toLowerCase();
+    if (tp === 'text' || tp === 'string' || tp === 'str') return true;
+    if (tp === 'number' || tp === 'float' || tp === 'int' || tp === 'integer') return false;
+    const key = String(slot.slot_key || '').toLowerCase();
+    return /(?:_name|_nature|_star|_type|_level|_desc|_address|_location|_owner|_mode|_source|_grade|_category)$/.test(key);
+  }
+
+  function getSlotInputPlaceholder(slot) {
+    if (!slot) return '请输入参数值';
+    const key = String(slot.slot_key || '');
+    const examples = {
+      project_unit_name: '例：北京市朝阳区教育委员会',
+      project_unit_nature: '例：区级政府教育行政主管部门（机关法人），负责规划建设与运维移交',
+      green_star: '例：三星 / 二星',
+    };
+    if (examples[key]) return examples[key];
+    if (isTextSlot(slot)) return `请输入${slot.label || '真实文字内容'}`;
+    const u = cleanUnit(slot.unit);
+    return `输入数值${u ? ` (${u})` : ''}`;
+  }
+
+  function parseSlotInputValue(slot, raw) {
+    const trimmed = String(raw ?? '').trim();
+    if (!trimmed) return null;
+    if (isTextSlot(slot)) return trimmed;
+    const num = Number(trimmed);
+    return !Number.isNaN(num) ? num : trimmed;
+  }
+
   function computePendingCounts() {
     const uploadedFilesCount = (STATE.files || []).filter((f) => f && f.status !== 'missing').length;
     const pendingDiffs = (STATE.files || []).reduce((sum, f) => sum + (f.pending_diffs_count || 0), 0);
-    const missingSlots = (STATE.slots || []).filter((s) => s && s.status === 'missing' && !s.formula);
+    // Strict pre-write gate: treat any legacy status==='waived' identically to missing
+    const missingSlots = (STATE.slots || []).filter((s) => isSlotMissingOrWaived(s) && !s.formula);
     const pendingInterfacesList = (STATE.interfaces || []).filter((x) => x && x.status !== 'signed');
     const pendingInterfaces = pendingInterfacesList.length;
     const undraftedBlocks = (STATE.chapters || []).reduce((sum, c) => sum + (c.pending_blocks || 0), 0);
@@ -1310,7 +1346,7 @@
     if (c.missingSlots.length > 0) {
       const names = c.missingSlots.slice(0, 3).map((s) => s.label || s.slot_key).join('、');
       const more = c.missingSlots.length > 3 ? ` 等 ${c.missingSlots.length} 项` : '';
-      parts.push(`${c.missingSlots.length} 项参数待补齐/确认留白（${names}${more}）`);
+      parts.push(`${c.missingSlots.length} 项参数待补齐（${names}${more}）`);
     }
     if (c.pendingInterfaces > 0) parts.push(`${c.pendingInterfaces} 项跨专业接口待签认`);
     return parts.join(' · ');
@@ -1325,7 +1361,7 @@
         return `<p><strong>${escHtml(cleanTitle)}：</strong>已导入 ${counts.uploadedFilesCount} 份核心提资文件且写前参数已全部核定齐备，可立即点击「✨ AI 写本章」或下方按钮生成符合 304 号文与强条规范的正文。</p>`;
       }
       const summary = formatPreWriteBlockerSummary(counts);
-      return `<p><strong>${escHtml(cleanTitle)}：</strong>已导入 ${counts.uploadedFilesCount} 份提资文件，尚有 ${counts.preWriteBlockers} 项写前待处理项（${escHtml(summary)}），逐项处理或确认暂留白后即可启动 AI 写稿。</p>`;
+      return `<p><strong>${escHtml(cleanTitle)}：</strong>已导入 ${counts.uploadedFilesCount} 份提资文件，尚有 ${counts.preWriteBlockers} 项写前待处理项（${escHtml(summary)}），请上传补充材料或补齐全部真实参数后再启动 AI 写稿。</p>`;
     }
     return block.html_content || '';
   }
@@ -1437,7 +1473,7 @@
         <div class="pw-row">
           <div class="pw-row-main">
             <strong>上传立项批复、方案说明或投资估算可自动批量抽取参数</strong>
-            <span class="pw-row-sub">也可直接在下方逐项手工填入参数值或确认暂留白</span>
+            <span class="pw-row-sub">也可直接在下方逐项手工填入真实参数值保存</span>
           </div>
           <button type="button" class="btn btn-xs btn-terra" onclick="closeModal();openUploadScopeModal()">＋ 上传提资</button>
         </div>
@@ -1446,25 +1482,31 @@
     const slotsSection = c.missingSlots.length ? `
       <div class="pw-section">
         <div class="pw-sec-head">
-          <span>${diffFiles.length ? '二、' : ''}缺失关键参数（填入真实值或确认暂留白）</span>
-          <span class="pill warn">${c.missingSlots.length} 项待处理</span>
+          <span>${diffFiles.length ? '二、' : ''}待补齐关键参数（请上传补充材料或填入真实值保存）</span>
+          <span style="display:inline-flex;align-items:center;gap:6px;">
+            <button type="button" class="btn btn-xs" onclick="closeModal();openUploadScopeModal()">📎 上传补充材料</button>
+            <span class="pill warn">${c.missingSlots.length} 项待补齐</span>
+          </span>
         </div>
         ${c.missingSlots.map((s) => {
+          const isTxt = isTextSlot(s);
           const u = cleanUnit(s.unit);
+          const ph = getSlotInputPlaceholder(s);
+          const btnLbl = isTxt ? '填入保存' : '填入重算';
           return `
-            <div class="pw-row pw-slot-row" data-pw-slot="${escAttr(s.slot_key)}">
+            <div class="pw-row pw-slot-row ${isTxt ? 'is-text-slot' : ''}" data-pw-slot="${escAttr(s.slot_key)}">
               <div class="pw-row-main">
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                   <strong>${escHtml(s.label || s.slot_key)}</strong>
                   <code class="pw-key-tag">${escHtml(s.slot_key)}</code>
-                  ${s.group_name ? `<span class="pill neutral" style="font-size:10px;padding:1px 6px;">${escHtml(s.group_name)}</span>` : ''}
+                  ${(s.group_name || s.group) ? `<span class="pill neutral" style="font-size:10px;padding:1px 6px;">${escHtml(s.group_name || s.group)}</span>` : ''}
+                  ${u ? `<span class="pill ok" style="font-size:10px;padding:1px 6px;">${escHtml(u)}</span>` : ''}
                 </div>
-                <span class="pw-row-sub">如现阶段尚无实测/批复数据，可点「暂留白确认」（绝不填假数 0）</span>
+                <span class="pw-row-sub">${isTxt ? '必填文字信息：请依据立项批复或委托书如实填写并保存' : '必填工程参数：请上传补充提资或填入真实数值完成重算'}</span>
               </div>
-              <div class="pw-slot-controls">
-                <input type="text" class="pw-slot-input" id="pw-slot-inp-${escAttr(s.slot_key)}" placeholder="输入数值${u ? ` (${escAttr(u)})` : ''}" onkeydown="if(event.key==='Enter'){resolvePreWriteSlot('${escJsArg(s.slot_key)}');}" />
-                <button type="button" class="btn btn-xs btn-dark" id="pw-fill-btn-${escAttr(s.slot_key)}" onclick="resolvePreWriteSlot('${escJsArg(s.slot_key)}')">填入重算</button>
-                <button type="button" class="btn btn-xs" id="pw-waive-btn-${escAttr(s.slot_key)}" onclick="waivePreWriteSlot('${escJsArg(s.slot_key)}')" title="确认本阶段暂缺数据，以留白方式放行写作（不填假数 0）">暂留白确认</button>
+              <div class="pw-slot-controls ${isTxt ? 'is-text-controls' : ''}">
+                <input type="text" class="pw-slot-input ${isTxt ? 'pw-slot-input-text' : ''}" id="pw-slot-inp-${escAttr(s.slot_key)}" placeholder="${escAttr(ph)}" onkeydown="if(event.key==='Enter'){resolvePreWriteSlot('${escJsArg(s.slot_key)}');}" />
+                <button type="button" class="btn btn-xs btn-dark" id="pw-fill-btn-${escAttr(s.slot_key)}" onclick="resolvePreWriteSlot('${escJsArg(s.slot_key)}')">${btnLbl}</button>
               </div>
             </div>`;
         }).join('')}
@@ -1520,44 +1562,23 @@
   }
 
   async function resolvePreWriteSlot(slotKey) {
+    const slot = STATE.slotMap[slotKey];
+    const isTxt = isTextSlot(slot);
     const inp = $(`pw-slot-inp-${slotKey}`);
     const raw = (inp ? inp.value : '').trim();
     if (!raw) {
-      toast('请输入参数数值，或点击「暂留白确认」');
+      toast(isTxt ? '请输入真实文字内容后再保存' : '请输入真实参数数值后再保存');
       if (inp) inp.focus();
       return;
     }
-    const num = Number(raw);
-    const val = !Number.isNaN(num) ? num : raw;
+    const val = parseSlotInputValue(slot, raw);
     const btn = $(`pw-fill-btn-${slotKey}`);
     if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>'; }
     try {
-      await updateSlotValue(slotKey, val, { source_file: '写前清单补录', skipReloadChecklist: true });
+      await updateSlotValue(slotKey, val, { status: 'confirmed', source_file: '写前清单补录' });
       await refreshAllAfterPreWriteChange();
     } finally {
-      if (btn) { btn.disabled = false; btn.textContent = '填入重算'; }
-    }
-  }
-
-  async function waivePreWriteSlot(slotKey, waived = true) {
-    const btn = $(`pw-waive-btn-${slotKey}`);
-    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>'; }
-    try {
-      const res = await apiFetch(projApi(`slots/${encodeURIComponent(slotKey)}`), {
-        method: 'PATCH',
-        body: { waived: Boolean(waived), status: waived ? 'waived' : 'missing' },
-      });
-      applySlotsPayload(res);
-      await refreshAllAfterPreWriteChange();
-      fetchProvenance();
-      const s = STATE.slotMap[slotKey];
-      toast(waived
-        ? `✓ 已将「${(s && s.label) || slotKey}」确认为暂留白（绝不填假数 0）`
-        : `已将「${(s && s.label) || slotKey}」恢复为待补充`);
-    } catch (err) {
-      toast(`操作失败：${err.message}`, 3500);
-    } finally {
-      if (btn) { btn.disabled = false; btn.textContent = '暂留白确认'; }
+      if (btn) { btn.disabled = false; btn.textContent = isTxt ? '填入保存' : '填入重算'; }
     }
   }
 
@@ -3165,10 +3186,10 @@
           <div>
             <span class="nba-step">写前待办</span>
             <strong style="margin-left:6px;">请先上传项目基础提资文件</strong>
-            <span style="color:var(--ink-2);">（上传立项批复、方案说明或估算书自动抽取参数，或打开清单逐项手填）</span>
+            <span style="color:var(--ink-2);">（上传立项批复、方案说明或估算书自动抽取参数，或打开清单逐项填入真实值）</span>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <button class="btn btn-sm" onclick="openPreWriteChecklistModal({ clearContinuation: true })">逐项手填/留白</button>
+            <button class="btn btn-sm" onclick="openPreWriteChecklistModal({ clearContinuation: true })">逐项手填补齐</button>
             <button class="btn btn-sm btn-terra" onclick="openUploadScopeModal()">＋ 上传提资 →</button>
           </div>
         </div>`;
@@ -3272,7 +3293,7 @@
       const key = el.getAttribute('data-slot-key') || el.getAttribute('data-slot');
       if (key && STATE.slotMap[key]) {
         const s = STATE.slotMap[key];
-        const isMissing = s.value === null || s.value === undefined || s.status === 'missing';
+        const isMissing = s.value === null || s.value === undefined || isSlotMissingOrWaived(s);
         el.classList.toggle('missing', isMissing);
         el.classList.toggle('updated', STATE.changedSlotKeys.has(key));
         if (isMissing) {
@@ -3420,9 +3441,10 @@
       || meta.missing_slot
       || (Array.isArray(meta.missing_slots) ? meta.missing_slots[0] : null);
     const slot = slotKey ? STATE.slotMap[slotKey] : null;
-    const slotStillMissing = Boolean(slot && slot.status === 'missing');
-    const reason = meta.reason || meta.prompt || meta.message || (slot ? `缺少「${slot.label}」原始依据，暂留白不编造` : '当前段落存在待补齐资料或待确认事项');
-    const unit = cleanUnit((slot && slot.unit) || meta.unit || '');
+    const slotStillMissing = Boolean(slot && (slot.status === 'missing' || slot.status === 'waived'));
+    const isTxt = isTextSlot(slot);
+    const reason = meta.reason || meta.prompt || meta.message || (slot ? `缺少「${slot.label}」原始依据，请上传补充材料或填入真实值` : '当前段落存在待补齐资料或待确认事项');
+    const ph = slot ? getSlotInputPlaceholder(slot) : `直接补录数值${cleanUnit(meta.unit || '') ? ` (${cleanUnit(meta.unit || '')})` : ''}`;
 
     return `
       <div class="blank-card" contenteditable="false">
@@ -3433,9 +3455,8 @@
         <div class="blank-desc">${escHtml(reason)}</div>
         ${slotKey && slotStillMissing ? `
           <div class="blank-fill-row">
-            <input type="text" class="blank-input" id="blank-input-${escAttr(block.id)}" placeholder="直接补录数值${unit ? ` (${escAttr(unit)})` : ''}" onkeydown="if(event.key==='Enter'){fillBlankSlot('${escAttr(block.id)}','${escAttr(slotKey)}');}" />
-            <button class="btn btn-sm btn-dark" onclick="fillBlankSlot('${escAttr(block.id)}','${escAttr(slotKey)}')">填入并 0.1s 重算</button>
-            <button class="btn btn-sm" onclick="waivePreWriteSlot('${escJsArg(slotKey)}')">暂留白确认</button>
+            <input type="text" class="blank-input ${isTxt ? 'blank-input-text' : ''}" id="blank-input-${escAttr(block.id)}" placeholder="${escAttr(ph)}" onkeydown="if(event.key==='Enter'){fillBlankSlot('${escAttr(block.id)}','${escAttr(slotKey)}');}" />
+            <button class="btn btn-sm btn-dark" onclick="fillBlankSlot('${escAttr(block.id)}','${escAttr(slotKey)}')">${isTxt ? '填入保存' : '填入并 0.1s 重算'}</button>
           </div>` : `
           <div class="blank-fill-row">
             <button class="btn btn-sm btn-slate" id="btn-blank-ai-${escAttr(block.id)}" onclick="aiRewriteBlankBlock('${escAttr(block.id)}')">✨ 尝试 AI 补全本段</button>
@@ -3966,16 +3987,17 @@
   }
 
   async function fillBlankSlot(blockId, slotKey) {
+    const slot = STATE.slotMap[slotKey];
+    const isTxt = isTextSlot(slot);
     const inp = $(`blank-input-${blockId}`);
     const raw = (inp ? inp.value : '').trim();
     if (!raw) {
-      toast('请输入补录的参数值');
+      toast(isTxt ? '请输入真实文字内容' : '请输入补录的参数值');
       return;
     }
-    const num = Number(raw);
-    const val = (!Number.isNaN(num) && raw !== '') ? num : raw;
+    const val = parseSlotInputValue(slot, raw);
     try {
-      await updateSlotValue(slotKey, val, { source_file: '手工留白补录' });
+      await updateSlotValue(slotKey, val, { status: 'confirmed', source_file: '手工留白补录' });
       // Try targeted AI fill_blank rewrite so stale placeholder prose is cleanly updated; fallback to stage=ready
       const rw = await apiFetch(projApi(`blocks/${encodeURIComponent(blockId)}/rewrite`), {
         method: 'POST',
@@ -4139,9 +4161,9 @@
         <button class="btn btn-sm" onclick="closePopover();inspectFactProvenance('${escAttr(slotKey)}')">📄 溯源</button>`;
     } else {
       $('pop-controls').innerHTML = `
-        <input type="text" id="pop-input" class="blank-input" style="width:110px;" value="${escAttr(slot.value ?? '')}" onkeydown="if(event.key==='Enter'){applyPopoverEdit('${escAttr(slotKey)}');}" />
+        <input type="text" id="pop-input" class="blank-input" style="${isTextSlot(slot) ? 'width:210px;' : 'width:110px;'}" value="${escAttr(slot.value ?? '')}" placeholder="${escAttr(getSlotInputPlaceholder(slot))}" onkeydown="if(event.key==='Enter'){applyPopoverEdit('${escAttr(slotKey)}');}" />
         ${dispUnit ? `<span style="font-size:11.5px;color:var(--ink-3);">${escHtml(dispUnit)}</span>` : ''}
-        <button class="btn btn-sm btn-dark" onclick="applyPopoverEdit('${escAttr(slotKey)}')">更新联动</button>
+        <button class="btn btn-sm btn-dark" onclick="applyPopoverEdit('${escAttr(slotKey)}')">${isTextSlot(slot) ? '保存更新' : '更新联动'}</button>
         <button class="btn btn-sm" onclick="closePopover();inspectFactProvenance('${escAttr(slotKey)}')">📄 溯源</button>`;
     }
 
@@ -4159,10 +4181,9 @@
   async function applyPopoverEdit(slotKey) {
     const raw = ($('pop-input')?.value || '').trim();
     if (raw === '') return;
-    const num = Number(raw);
-    const val = !Number.isNaN(num) ? num : raw;
+    const val = parseSlotInputValue(STATE.slotMap[slotKey], raw);
     closePopover();
-    await updateSlotValue(slotKey, val, { source_file: '正文微编辑' });
+    await updateSlotValue(slotKey, val, { status: 'confirmed', source_file: '正文微编辑' });
   }
 
   async function updateSlotValue(slotKey, value, extra = {}) {
@@ -4216,7 +4237,10 @@
       const slot = STATE.slotMap[slotKey];
       const triggered = (res.triggered_interfaces && res.triggered_interfaces.length)
         ? ` · 触发 ${res.triggered_interfaces.length} 项跨专业接口单` : '';
-      toast(`已更新「${(slot && slot.label) || slotKey} = ${formatNum(value)}」，全篇联动重算完成${triggered}`);
+      const dispVal = isTextSlot(slot)
+        ? (String(value ?? '').length > 26 ? `${String(value).slice(0, 26)}…` : String(value ?? ''))
+        : formatNum(value);
+      toast(`已更新「${(slot && slot.label) || slotKey} = ${dispVal}」${isTextSlot(slot) ? '并同步保存' : '，全篇联动重算完成'}${triggered}`);
     } catch (err) {
       if (err && (err.status === 409 || String(err.message || '').includes('LOCKED') || String(err.message || '').includes('冻结'))) {
         toast('🔒 该参数已冻结锁定，请先点击 🔒 解锁后再修改', 3800);
@@ -4493,23 +4517,23 @@
           <tbody>
             ${list.map((s) => {
               const isDerived = s.status === 'derived' || Boolean(s.formula);
-              const isWaived = s.status === 'waived';
-              const isMissing = !isWaived && (s.value === null || s.value === undefined || s.status === 'missing');
+              const isTxt = isTextSlot(s);
+              const isMissing = s.value === null || s.value === undefined || isSlotMissingOrWaived(s);
               const statusMap = {
                 confirmed: ['ok', '已确认'],
                 derived: ['neutral', '自动派生'],
                 missing: ['warn', '待补充'],
-                waived: ['neutral', '已暂留白'],
+                waived: ['warn', '待补充'],
                 conflict: ['err', '存在冲突'],
               };
               const [pCls, pTxt] = statusMap[s.status] || ['neutral', s.status || '正常'];
               const valCell = isDerived
                 ? `<strong title="${escAttr(s.formula ? '公式：' + s.formula : '自动计算')}">${isMissing ? 'MISSING' : formatNum(s.value)}</strong>`
-                : `<input type="text" class="param-inline-input ${isMissing ? 'missing' : ''} ${s.locked ? 'is-locked' : ''}"
+                : `<input type="text" class="param-inline-input ${isMissing ? 'missing' : ''} ${s.locked ? 'is-locked' : ''} ${isTxt ? 'is-text-param' : ''}"
                      value="${escAttr(s.value ?? '')}"
-                     placeholder="${isWaived ? '已暂留白（可填值确认）' : '待补充'}"
+                     placeholder="${escAttr(isTxt ? getSlotInputPlaceholder(s) : '待补充')}"
                      ${s.locked ? 'disabled title="🔒 该参数已冻结锁定，请先点击右侧 🔒 解锁后再修改"' : ''}
-                     onchange="updateSlotValue('${escAttr(s.slot_key)}', this.value.trim()==='' ? null : (isNaN(Number(this.value)) ? this.value.trim() : Number(this.value)))" />`;
+                     onchange="updateSlotValue('${escAttr(s.slot_key)}', ${isTxt ? "this.value.trim()==='' ? null : this.value.trim()" : "this.value.trim()==='' ? null : (isNaN(Number(this.value)) ? this.value.trim() : Number(this.value))"}, { status: 'confirmed' })" />`;
               return `
                 <tr>
                   <td>
@@ -10675,7 +10699,6 @@
     closeModal,
     openPreWriteChecklistModal,
     resolvePreWriteSlot,
-    waivePreWriteSlot,
     resolvePreWriteInterface,
     continuePendingWriteFromChecklist,
     showUploadProgressModal,

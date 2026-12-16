@@ -121,6 +121,8 @@ DEFAULT_CHAPTERS: List[Dict[str, Any]] = [
 ]
 
 DEFAULT_SLOT_SCHEMA: List[Dict[str, Any]] = [
+    {"slot_key": "project_unit_name", "group_name": "项目基础信息", "label": "项目单位名称", "type": "text", "unit": "", "required": True, "formula": ""},
+    {"slot_key": "project_unit_nature", "group_name": "项目基础信息", "label": "项目单位性质与职责", "type": "text", "unit": "", "required": True, "formula": ""},
     {"slot_key": "class_count", "group_name": "办学规模", "label": "办学规模", "unit": "班", "formula": ""},
     {"slot_key": "students_per_class", "group_name": "办学规模", "label": "每班人数上限", "unit": "人/班", "formula": ""},
     {"slot_key": "total_students", "group_name": "办学规模", "label": "在校生总数", "unit": "人", "formula": "class_count × students_per_class", "derived": True},
@@ -147,6 +149,8 @@ DEFAULT_SLOT_SCHEMA: List[Dict[str, Any]] = [
 ]
 
 DEFAULT_HOSPITAL_SLOT_SCHEMA: List[Dict[str, Any]] = [
+    {"slot_key": "project_unit_name", "group_name": "项目基础信息", "label": "项目单位名称", "type": "text", "unit": "", "required": True, "formula": ""},
+    {"slot_key": "project_unit_nature", "group_name": "项目基础信息", "label": "项目单位性质与职责", "type": "text", "unit": "", "required": True, "formula": ""},
     {"slot_key": "bed_count", "group_name": "医疗规模", "label": "总床位数", "unit": "床", "formula": ""},
     {"slot_key": "outpatient_daily", "group_name": "医疗规模", "label": "日门急诊量", "unit": "人次/日", "formula": ""},
     {"slot_key": "site_area", "group_name": "用地与建筑", "label": "总用地面积", "unit": "m²", "formula": ""},
@@ -206,6 +210,8 @@ DEFAULT_HOSPITAL_STANDARDS_KB: List[Dict[str, Any]] = [
 ]
 
 DEFAULT_INDUSTRIAL_PARK_SLOT_SCHEMA: List[Dict[str, Any]] = [
+    {"slot_key": "project_unit_name", "group_name": "项目基础信息", "label": "项目单位名称", "type": "text", "unit": "", "required": True, "formula": ""},
+    {"slot_key": "project_unit_nature", "group_name": "项目基础信息", "label": "项目单位性质与职责", "type": "text", "unit": "", "required": True, "formula": ""},
     {"slot_key": "site_area_mu", "group_name": "用地与规模", "label": "项目占地面积(亩)", "unit": "亩", "formula": ""},
     {"slot_key": "site_area", "group_name": "用地与规模", "label": "总用地面积", "unit": "m²", "formula": "site_area_mu × 666.67", "derived": True},
     {"slot_key": "above_ground_area", "group_name": "用地与规模", "label": "地上建筑面积", "unit": "m²", "formula": ""},
@@ -563,6 +569,8 @@ def _default_liangma_demo() -> Dict[str, Any]:
             "is_demo": 1,
         },
         "slots": [
+            {"slot_key": "project_unit_name", "group_name": "项目基础信息", "label": "项目单位名称", "value": "北京市朝阳区教育委员会", "unit": "", "status": "confirmed", "owner": "human", "locked": 1, "source_file": "项目建设需求书_v1.pdf", "source_page": "P1", "source_quote": "项目单位（建设单位）名称：北京市朝阳区教育委员会。"},
+            {"slot_key": "project_unit_nature", "group_name": "项目基础信息", "label": "项目单位性质与职责", "value": "区级政府教育行政主管部门（机关法人），负责区域内公办义务教育及高中阶段学校规划建设、政府投资项目组织实施与建成后移交运维管理", "unit": "", "status": "confirmed", "owner": "human", "locked": 1, "source_file": "项目建设需求书_v1.pdf", "source_page": "P1", "source_quote": "项目单位性质与建设管理职责：区级政府教育行政主管部门（机关法人），统筹区域内公办学校规划建设与运维管理。"},
             {"slot_key": "class_count", "group_name": "办学规模", "label": "办学规模", "value": 24, "unit": "班", "status": "confirmed", "owner": "human", "locked": 1, "source_file": "项目建设需求书_v1.pdf", "source_page": "P2", "source_quote": "新建24班完全中学（清华附中朝阳将台校区），每班不超过45人。"},
             {"slot_key": "students_per_class", "group_name": "办学规模", "label": "每班人数上限", "value": 45, "unit": "人/班", "status": "confirmed", "owner": "human", "locked": 1, "source_file": "京教建〔2018〕11号", "source_page": "P1", "source_quote": "完全中学每班不超过45名学生。"},
             {"slot_key": "site_area", "group_name": "用地与建筑", "label": "总用地面积", "value": 24000, "unit": "m²", "status": "confirmed", "owner": "human", "locked": 1, "source_file": "2018规(朝)测字0024号_测量成果.pdf", "source_page": "P1", "source_quote": "朝阳区将台乡1016-031地块，A331基础教育用地，2.4公顷(24000m²)。"},
@@ -726,13 +734,35 @@ _PROCESS_DB_LOCKS: Dict[str, threading.RLock] = {}
 _PROCESS_LOCKS_GUARD = threading.Lock()
 _WAL_INITIALIZED: set = set()
 _BLOCK_SCHEMA_MIGRATED: set = set()
+_PACK_SLOTS_SYNCED: set = set()
+
+_TEXT_SLOT_KEYS: Set[str] = {
+    "project_unit_name",
+    "project_unit_nature",
+    "project_name",
+    "location",
+    "site_location",
+    "school_type",
+    "green_star",
+    "seismic_category",
+    "renewable_energy_type",
+    "land_nature",
+    "funding_source",
+    "construction_nature",
+    "hospital_level",
+    "park_industry_type",
+    "owner_unit",
+    "design_unit",
+    "remarks",
+    "note",
+}
 
 DEFAULT_TARGET_SCOPE: Dict[str, Any] = {"mode": "all", "chapters": [], "subsections": []}
 
 # Deterministic chapter -> bound slot keys map per industry pack (used by Upload target_scope filtering)
 PACK_CHAPTER_SLOTS: Dict[str, Dict[str, List[str]]] = {
     "edu-school": {
-        "ch01": ["class_count", "students_per_class", "total_students", "site_area", "total_area", "total_investment", "duration_months"],
+        "ch01": ["project_unit_name", "project_unit_nature", "class_count", "students_per_class", "total_students", "site_area", "total_area", "total_investment", "duration_months"],
         "ch02": ["class_count", "students_per_class", "total_students", "staff_count"],
         "ch03": ["class_count", "students_per_class", "primary_classes", "middle_classes", "total_students", "staff_count", "above_ground_area", "underground_area", "total_area", "land_per_student", "area_per_student", "civil_defense_area", "air_defense_area"],
         "ch04": ["site_area", "far", "building_density", "green_rate", "geotech_bearing", "soil_bearing_capacity", "seismic_intensity", "seismic_category", "building_height"],
@@ -744,7 +774,7 @@ PACK_CHAPTER_SLOTS: Dict[str, Dict[str, List[str]]] = {
         "ch10": ["class_count", "total_students", "site_area", "total_area", "total_investment", "duration_months"],
     },
     "hospital": {
-        "ch01": ["bed_count", "outpatient_daily", "site_area", "total_area", "total_investment", "duration_months"],
+        "ch01": ["project_unit_name", "project_unit_nature", "bed_count", "outpatient_daily", "site_area", "total_area", "total_investment", "duration_months"],
         "ch02": ["bed_count", "outpatient_daily"],
         "ch03": ["bed_count", "outpatient_daily", "above_ground_area", "underground_area", "total_area", "area_per_bed", "civil_defense_area"],
         "ch04": ["site_area", "far", "building_density", "green_rate", "geotech_bearing", "seismic_intensity", "seismic_category", "building_height"],
@@ -756,7 +786,7 @@ PACK_CHAPTER_SLOTS: Dict[str, Dict[str, List[str]]] = {
         "ch10": ["bed_count", "total_area", "total_investment", "duration_months"],
     },
     "industrial-park": {
-        "ch01": ["site_area_mu", "site_area", "total_area", "leasable_area", "total_investment", "dscr", "duration_months"],
+        "ch01": ["project_unit_name", "project_unit_nature", "site_area_mu", "site_area", "total_area", "leasable_area", "total_investment", "dscr", "duration_months"],
         "ch02": ["site_area_mu", "leasable_area", "occupancy_rate_pct"],
         "ch03": ["site_area_mu", "site_area", "above_ground_area", "underground_area", "total_area", "factory_area", "rd_office_area", "support_area", "leasable_area", "admin_land_ratio_pct", "far"],
         "ch04": ["site_area_mu", "site_area", "admin_land_ratio_pct", "far", "building_density", "green_rate", "geotech_bearing", "seismic_intensity", "building_height"],
@@ -1377,14 +1407,17 @@ class WorkbenchDB:
         if isinstance(raw_slots, list) and raw_slots:
             for item in raw_slots:
                 if isinstance(item, dict) and item.get("slot_key"):
+                    sk = str(item["slot_key"])
                     default_slots.append(
                         {
-                            "slot_key": str(item["slot_key"]),
+                            "slot_key": sk,
                             "group_name": str(item.get("group_name") or item.get("group") or "基础参数"),
-                            "label": str(item.get("label") or item["slot_key"]),
+                            "label": str(item.get("label") or sk),
+                            "type": str(item.get("type") or ("text" if sk in _TEXT_SLOT_KEYS else "number")),
                             "unit": str(item.get("unit") or ""),
                             "formula": str(item.get("formula") or ""),
                             "derived": bool(item.get("derived", False)),
+                            "required": bool(item.get("required", not bool(item.get("formula") or item.get("derived")))),
                         }
                     )
         elif isinstance(raw_slots, dict) and raw_slots:
@@ -1395,9 +1428,11 @@ class WorkbenchDB:
                             "slot_key": str(sk),
                             "group_name": str(sv.get("group_name") or sv.get("group") or "基础参数"),
                             "label": str(sv.get("label") or sk),
+                            "type": str(sv.get("type") or ("text" if str(sk) in _TEXT_SLOT_KEYS else "number")),
                             "unit": str(sv.get("unit") or ""),
                             "formula": str(sv.get("formula") or ""),
                             "derived": bool(sv.get("derived", False)),
+                            "required": bool(sv.get("required", not bool(sv.get("formula") or sv.get("derived")))),
                         }
                     )
         if not default_slots:
@@ -1669,8 +1704,57 @@ class WorkbenchDB:
             return None
         p = dict(row)
         p["is_demo"] = bool(p["is_demo"])
+        self.ensure_pack_slots(project_id, pack_id=p.get("pack_id") or "edu-school")
         p["stats"] = self.get_project_quick_stats(project_id)
         return p
+
+    def ensure_pack_slots(self, project_id: str, pack_id: Optional[str] = None) -> int:
+        """Losslessly backfill any newly added pack default_slots onto existing projects without overwriting existing slots."""
+        db_path = self.project_db_path(project_id)
+        if not db_path.exists():
+            return 0
+        eff_pack = pack_id
+        if not eff_pack:
+            with self._connect(self.config.meta_db_path, readonly=True) as conn:
+                row = conn.execute("SELECT pack_id FROM projects WHERE id = ?", (project_id,)).fetchone()
+            eff_pack = str(row["pack_id"]) if row and row["pack_id"] else "edu-school"
+        sync_key = (str(db_path.resolve()), eff_pack)
+        if sync_key in _PACK_SLOTS_SYNCED:
+            return 0
+
+        pack_data = self.load_pack(eff_pack)
+        default_slots = pack_data.get("default_slots") or []
+        inserted = 0
+        now = utc_now()
+        with self._get_lock(db_path):
+            if sync_key in _PACK_SLOTS_SYNCED:
+                return 0
+            with self._connect(db_path) as conn:
+                existing_keys = {r[0] for r in conn.execute("SELECT slot_key FROM project_slots").fetchall()}
+                for s in default_slots:
+                    sk = str(s.get("slot_key") or "").strip()
+                    if not sk or sk in existing_keys:
+                        continue
+                    cur = conn.execute(
+                        """
+                        INSERT OR IGNORE INTO project_slots (
+                            slot_key, group_name, label, value, num_value, unit, status, owner,
+                            locked, source_file, source_page, source_quote, formula, updated_at
+                        ) VALUES (?, ?, ?, NULL, NULL, ?, 'missing', 'ai', 0, '', '', '', ?, ?)
+                        """,
+                        (
+                            sk,
+                            str(s.get("group_name") or "基础参数"),
+                            str(s.get("label") or sk),
+                            str(s.get("unit") or ""),
+                            str(s.get("formula") or ""),
+                            now,
+                        ),
+                    )
+                    if cur.rowcount > 0:
+                        inserted += 1
+            _PACK_SLOTS_SYNCED.add(sync_key)
+        return inserted
 
     def get_project_quick_stats(self, project_id: str) -> Dict[str, Any]:
         db_path = self.project_db_path(project_id)
@@ -1680,6 +1764,9 @@ class WorkbenchDB:
             pending_blocks = conn.execute("SELECT COUNT(*) FROM document_blocks WHERE stage='pending'").fetchone()[0]
             pending_diffs = conn.execute("SELECT COUNT(*) FROM file_intake_diffs WHERE decision='pending' AND diff_kind != 'UNCHANGED'").fetchone()[0]
             open_lints = conn.execute("SELECT COUNT(*) FROM lint_findings WHERE status='open'").fetchone()[0]
+            missing_slots = conn.execute(
+                "SELECT COUNT(*) FROM project_slots WHERE status IN ('missing', 'waived') AND (formula IS NULL OR formula = '')"
+            ).fetchone()[0]
             slot_rows = conn.execute(
                 "SELECT slot_key, num_value, value FROM project_slots WHERE slot_key IN ('class_count','bed_count','site_area_mu','total_area','total_investment','dscr')"
             ).fetchall()
@@ -1687,6 +1774,7 @@ class WorkbenchDB:
         return {
             "pending_blocks": pending_blocks,
             "pending_diffs": pending_diffs,
+            "missing_slots": missing_slots,
             "open_lints": open_lints,
             "class_count": slots_map.get("class_count"),
             "bed_count": slots_map.get("bed_count"),
@@ -1796,6 +1884,8 @@ class WorkbenchDB:
         db_key = str(self.project_db_path(project_id).resolve())
         _WAL_INITIALIZED.discard(db_key)
         _BLOCK_SCHEMA_MIGRATED.discard(db_key)
+        for sk_pair in [k for k in _PACK_SLOTS_SYNCED if k[0] == db_key]:
+            _PACK_SLOTS_SYNCED.discard(sk_pair)
         self._db_path_to_pid.pop(db_key, None)
         self.bump_project_rev(project_id)
         pdir = self.project_dir(project_id)
@@ -1964,8 +2054,8 @@ class WorkbenchDB:
                     source_quote=sv.get("source_quote") or sv.get("quote") or "",
                     formula=sv.get("formula") or "",
                 )
-        # Ensure hvac_load_kw and renewable_energy_cost exist for Liangma-J demo
-        for key_fallback in ("hvac_load_kw", "renewable_energy_cost"):
+        # Ensure project_unit_name, project_unit_nature, hvac_load_kw and renewable_energy_cost exist for Liangma-J demo
+        for key_fallback in ("project_unit_name", "project_unit_nature", "hvac_load_kw", "renewable_energy_cost"):
             cur = self.get_slot(project_id, key_fallback)
             if not cur or cur.get("value") is None:
                 fb = next((x for x in fallback_demo["slots"] if x["slot_key"] == key_fallback), None)
@@ -2136,11 +2226,13 @@ class WorkbenchDB:
         d["value"] = val
         d["locked"] = bool(d["locked"])
         d["group"] = d.get("group_name") or "基础参数"
+        d["type"] = "text" if str(d.get("slot_key") or "") in _TEXT_SLOT_KEYS else "number"
         d["waived"] = d.get("status") == "waived"
         d["required"] = not bool(d.get("formula"))
         return d
 
     def list_slots(self, project_id: str) -> List[Dict[str, Any]]:
+        self.ensure_pack_slots(project_id)
         with self._connect(self.project_db_path(project_id), readonly=True) as conn:
             rows = conn.execute("SELECT * FROM project_slots ORDER BY rowid ASC").fetchall()
         return [self._row_to_slot(r) for r in rows]
@@ -2222,15 +2314,12 @@ class WorkbenchDB:
                 num_val = parse_numeric(val)
                 str_val = None if val is None else (str(format_slot_value(val)) if num_val is not None else str(val))
                 status = item.get("status") or ("derived" if val is not None else "missing")
-                src = item.get("source_file") or ("calc.py 确定性计算" if val is not None else "资料不足（缺失传播）")
+                src = item.get("source_file") or ("系统公式自动核算" if val is not None else "待补充基础参数")
                 existing = conn.execute(
                     "SELECT group_name, label, unit, locked, formula, status FROM project_slots WHERE slot_key = ?",
                     (sk,),
                 ).fetchone()
                 if existing:
-                    # Preserve human 'waived' status when derived value is still missing (never overwrite back to 'missing')
-                    if val is None and str(existing["status"] or "") == "waived":
-                        continue
                     conn.execute(
                         """
                         UPDATE project_slots

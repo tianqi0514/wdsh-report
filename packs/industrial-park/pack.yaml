@@ -19,6 +19,20 @@ default_folder_categories:
   - 04_参考历史报告（禁串数）
 
 default_slots:
+  - slot_key: project_unit_name
+    group_name: 项目基础信息
+    label: 项目单位名称
+    type: text
+    unit: ""
+    required: true
+    formula: ""
+  - slot_key: project_unit_nature
+    group_name: 项目基础信息
+    label: 项目单位性质与职责
+    type: text
+    unit: ""
+    required: true
+    formula: ""
   - slot_key: site_area_mu
     group_name: 用地与规模
     label: 规划净用地面积（亩）
@@ -409,7 +423,7 @@ subsection_groups:
         - 1.2 工业用地控制指标对标（容积率/投资强度/7%配套红线）与投资估算摘要
         - 1.3 地方政府专项债券收益融资自求平衡(DSCR)与综合可行性结论
       target_chars: 2800
-      required_slots: [site_area_mu, site_area, total_area, factory_area, rd_office_area, far, admin_land_ratio_pct, investment_intensity, total_investment, special_bond_amount, dscr, duration_months]
+      required_slots: [project_unit_name, project_unit_nature, site_area_mu, site_area, total_area, factory_area, rd_office_area, far, admin_land_ratio_pct, investment_intensity, total_investment, special_bond_amount, dscr, duration_months]
       required_clauses:
         - 发改投资规〔2023〕304号#总纲
         - 国务院令第712号#第9条
@@ -740,7 +754,7 @@ chapters:
           - 1.2 工业用地控制指标对标（容积率/投资强度/7%配套红线）与投资估算摘要
           - 1.3 地方政府专项债券收益融资自求平衡(DSCR)与综合可行性结论
         target_chars: 2800
-        required_slots: [site_area_mu, site_area, total_area, factory_area, rd_office_area, far, admin_land_ratio_pct, investment_intensity, total_investment, special_bond_amount, dscr, duration_months]
+        required_slots: [project_unit_name, project_unit_nature, site_area_mu, site_area, total_area, factory_area, rd_office_area, far, admin_land_ratio_pct, investment_intensity, total_investment, special_bond_amount, dscr, duration_months]
         required_clauses: ["发改投资规〔2023〕304号#总纲", "国务院令第712号#第9条", "自然资发〔2023〕72号#控制指标", "自然资发〔2023〕72号#7%红线", "财预〔2020〕94号#收益融资平衡", "国发〔2019〕26号#资本金比例"]
         schedule_tables: [T1, T3, T4]
         guidance: 提炼全篇核心数据形成主要技术经济指标总表，严格与第3章面积规模、第5章工程参数、第7章投资估算及专项债DSCR/FIRR/FNPV精确闭合，突出自然资发〔2023〕72号与财预〔2020〕94号合规结论。
