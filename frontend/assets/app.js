@@ -918,16 +918,6 @@
   function renderProjectMenu() {
     const listEl = $('proj-menu-list');
     if (!listEl) return;
-    const isSchool = !STATE.project || !STATE.project.pack_id || STATE.project.pack_id === 'edu-school';
-    if ($('import-sample-kit-label')) {
-      $('import-sample-kit-label').textContent = isSchool
-        ? '📦 载入学校全真模拟提资包 (5份)'
-        : '📦 载入示例提资包（请上传本行业真实文件）';
-    }
-    if ($('import-sample-kit-pill')) {
-      $('import-sample-kit-pill').textContent = isSchool ? '仅学校包' : '需上传';
-      $('import-sample-kit-pill').className = `pill ${isSchool ? 'ok' : 'neutral'}`;
-    }
     if (!STATE.projects.length) {
       listEl.innerHTML = `<div class="empty-hint" style="padding:10px;">暂无项目</div>`;
       return;
@@ -1422,7 +1412,7 @@
     const fileRoot = $('file-tree-root');
     if (fileRoot) {
       if (!STATE.fileGroups.length) {
-        fileRoot.innerHTML = `<div class="empty-hint">尚未上传提资文件，点击上方上传或从项目菜单「导入真实提资包」。</div>`;
+        fileRoot.innerHTML = `<div class="empty-hint">尚未上传提资文件，请点击上方上传按钮或直接拖拽文件至此处。</div>`;
       } else {
         fileRoot.innerHTML = STATE.fileGroups.map((grp) => {
           const isOpen = STATE.folderOpen[grp.folder] !== false;
@@ -2369,7 +2359,7 @@
       || STATE.files.find((f) => (f.diffs_count || 0) > 0)
       || STATE.files[0];
     if (!pendingFile) {
-      toast('当前项目暂无可核对的提资文件，请先上传或导入真实提资包');
+      toast('当前项目暂无可核对的提资文件，请先上传提资文件');
       switchLeftTab('files');
       return;
     }
