@@ -1,6 +1,8 @@
 """SQLite persistence layer (meta workbench.db + per-project 报告上下文.db) and pack loaders."""
 from __future__ import annotations
 
+import difflib
+import html as html_lib
 import json
 import math
 import re
@@ -795,8 +797,22 @@ class WorkbenchDB:
 
     def __init__(self, config: WorkbenchConfig):
         self.config = config
+        self._rev_lock = threading.Lock()
+        self._project_revs: Dict[str, int] = {}
+        self._db_path_to_pid: Dict[str, str] = {}
         self.config.ensure_dirs()
         self._init_meta_db()
+
+    def get_project_rev(self, project_id: str) -> int:
+        with self._rev_lock:
+            return self._project_revs.get(str(project_id), 0)
+
+    def bump_project_rev(self, project_id: str) -> int:
+        pid = str(project_id)
+        with self._rev_lock:
+            nxt = self._project_revs.get(pid, 0) + 1
+            self._project_revs[pid] = nxt
+            return nxt
 
     def _get_lock(self, db_path: Path) -> threading.RLock:
         key = str(db_path.resolve())
@@ -905,9 +921,28 @@ class WorkbenchDB:
             pass
 
     @contextmanager
-    def _connect(self, db_path: Path):
+    def _connect(self, db_path: Path, readonly: bool = False):
         db_path.parent.mkdir(parents=True, exist_ok=True)
         key = str(db_path.resolve())
+        is_meta = db_path.name == "workbench.db"
+
+        # Fast lock-free concurrent WAL reader path once WAL & schema are initialized
+        if (
+            readonly
+            and db_path.exists()
+            and key in _WAL_INITIALIZED
+            and (is_meta or key in _BLOCK_SCHEMA_MIGRATED)
+        ):
+            conn = sqlite3.connect(str(db_path), timeout=5.0, check_same_thread=False)
+            conn.row_factory = sqlite3.Row
+            try:
+                conn.execute("PRAGMA busy_timeout=30000")
+                conn.execute("PRAGMA query_only=ON")
+                yield conn
+            finally:
+                conn.close()
+            return
+
         lock = self._get_lock(db_path)
         with lock:
             conn = sqlite3.connect(str(db_path), timeout=30.0, check_same_thread=False)
@@ -919,12 +954,19 @@ class WorkbenchDB:
                 conn.execute("PRAGMA synchronous=NORMAL")
                 conn.execute("PRAGMA busy_timeout=30000")
                 conn.execute("PRAGMA foreign_keys=ON")
-                if db_path.name != "workbench.db":
+                if not is_meta:
                     self._ensure_block_columns(conn, key)
+                if readonly:
+                    conn.execute("PRAGMA query_only=ON")
                 yield conn
-                conn.commit()
+                if not readonly:
+                    conn.commit()
+                    pid_for_db = self._db_path_to_pid.get(key)
+                    if pid_for_db:
+                        self.bump_project_rev(pid_for_db)
             except Exception:
-                conn.rollback()
+                if not readonly:
+                    conn.rollback()
                 raise
             finally:
                 conn.close()
@@ -934,7 +976,9 @@ class WorkbenchDB:
         return self.config.projects_dir / safe_id
 
     def project_db_path(self, project_id: str) -> Path:
-        return self.project_dir(project_id) / "报告上下文.db"
+        p = self.project_dir(project_id) / "报告上下文.db"
+        self._db_path_to_pid[str(p.resolve())] = str(project_id)
+        return p
 
     def project_uploads_dir(self, project_id: str) -> Path:
         p = self.project_dir(project_id) / "uploads"
@@ -1578,7 +1622,7 @@ class WorkbenchDB:
         return self.seed_demo_project(project_id="liangma-demo")
 
     def list_projects(self) -> List[Dict[str, Any]]:
-        with self._connect(self.config.meta_db_path) as conn:
+        with self._connect(self.config.meta_db_path, readonly=True) as conn:
             rows = conn.execute(
                 "SELECT * FROM projects ORDER BY is_demo DESC, updated_at DESC"
             ).fetchall()
@@ -1594,7 +1638,7 @@ class WorkbenchDB:
         return result
 
     def get_project(self, project_id: str) -> Optional[Dict[str, Any]]:
-        with self._connect(self.config.meta_db_path) as conn:
+        with self._connect(self.config.meta_db_path, readonly=True) as conn:
             row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
         if not row:
             return None
@@ -1607,7 +1651,7 @@ class WorkbenchDB:
         db_path = self.project_db_path(project_id)
         if not db_path.exists():
             return {}
-        with self._connect(db_path) as conn:
+        with self._connect(db_path, readonly=True) as conn:
             pending_blocks = conn.execute("SELECT COUNT(*) FROM document_blocks WHERE stage='pending'").fetchone()[0]
             pending_diffs = conn.execute("SELECT COUNT(*) FROM file_intake_diffs WHERE decision='pending' AND diff_kind != 'UNCHANGED'").fetchone()[0]
             open_lints = conn.execute("SELECT COUNT(*) FROM lint_findings WHERE status='open'").fetchone()[0]
@@ -1727,6 +1771,8 @@ class WorkbenchDB:
         db_key = str(self.project_db_path(project_id).resolve())
         _WAL_INITIALIZED.discard(db_key)
         _BLOCK_SCHEMA_MIGRATED.discard(db_key)
+        self._db_path_to_pid.pop(db_key, None)
+        self.bump_project_rev(project_id)
         pdir = self.project_dir(project_id)
         if pdir.exists():
             shutil.rmtree(pdir, ignore_errors=True)
@@ -1742,6 +1788,7 @@ class WorkbenchDB:
                 )
             else:
                 conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+        self.bump_project_rev(project_id)
 
     # ==================== EXPORT COVER & TYPOGRAPHY SETTINGS ====================
 
@@ -1765,7 +1812,7 @@ class WorkbenchDB:
         }
 
     def get_export_settings(self, project_id: str) -> Dict[str, str]:
-        with self._connect(self.config.meta_db_path) as conn:
+        with self._connect(self.config.meta_db_path, readonly=True) as conn:
             row = conn.execute(
                 "SELECT export_settings_json FROM projects WHERE id = ?", (project_id,)
             ).fetchone()
@@ -2066,12 +2113,12 @@ class WorkbenchDB:
         return d
 
     def list_slots(self, project_id: str) -> List[Dict[str, Any]]:
-        with self._connect(self.project_db_path(project_id)) as conn:
+        with self._connect(self.project_db_path(project_id), readonly=True) as conn:
             rows = conn.execute("SELECT * FROM project_slots ORDER BY rowid ASC").fetchall()
         return [self._row_to_slot(r) for r in rows]
 
     def get_slot(self, project_id: str, slot_key: str) -> Optional[Dict[str, Any]]:
-        with self._connect(self.project_db_path(project_id)) as conn:
+        with self._connect(self.project_db_path(project_id), readonly=True) as conn:
             row = conn.execute("SELECT * FROM project_slots WHERE slot_key = ?", (slot_key,)).fetchone()
         return self._row_to_slot(row) if row else None
 
@@ -2250,7 +2297,7 @@ class WorkbenchDB:
         return result
 
     def get_chapter_blocks(self, project_id: str, chapter_id: str) -> List[Dict[str, Any]]:
-        with self._connect(self.project_db_path(project_id)) as conn:
+        with self._connect(self.project_db_path(project_id), readonly=True) as conn:
             rows = conn.execute(
                 "SELECT * FROM document_blocks WHERE chapter_id = ? ORDER BY seq ASC, id ASC",
                 (chapter_id,),
@@ -2258,14 +2305,14 @@ class WorkbenchDB:
         return [self._row_to_block(r) for r in rows]
 
     def get_all_blocks(self, project_id: str) -> List[Dict[str, Any]]:
-        with self._connect(self.project_db_path(project_id)) as conn:
+        with self._connect(self.project_db_path(project_id), readonly=True) as conn:
             rows = conn.execute(
                 "SELECT * FROM document_blocks ORDER BY chapter_id ASC, seq ASC, id ASC"
             ).fetchall()
         return [self._row_to_block(r) for r in rows]
 
     def get_block(self, project_id: str, block_id: str) -> Optional[Dict[str, Any]]:
-        with self._connect(self.project_db_path(project_id)) as conn:
+        with self._connect(self.project_db_path(project_id), readonly=True) as conn:
             row = conn.execute("SELECT * FROM document_blocks WHERE id = ?", (block_id,)).fetchone()
         return self._row_to_block(row) if row else None
 
@@ -2489,7 +2536,7 @@ class WorkbenchDB:
         return self.get_file(project_id, fid) or {"id": fid}
 
     def get_file(self, project_id: str, file_id: str) -> Optional[Dict[str, Any]]:
-        with self._connect(self.project_db_path(project_id)) as conn:
+        with self._connect(self.project_db_path(project_id), readonly=True) as conn:
             row = conn.execute("SELECT * FROM project_files WHERE id = ?", (file_id,)).fetchone()
             if not row:
                 return None
@@ -2502,7 +2549,7 @@ class WorkbenchDB:
         return d
 
     def list_files(self, project_id: str) -> List[Dict[str, Any]]:
-        with self._connect(self.project_db_path(project_id)) as conn:
+        with self._connect(self.project_db_path(project_id), readonly=True) as conn:
             rows = conn.execute("SELECT * FROM project_files ORDER BY uploaded_at DESC, rowid ASC").fetchall()
             diff_rows = conn.execute("SELECT file_id, decision, diff_kind FROM file_intake_diffs").fetchall()
         counts: Dict[str, Tuple[int, int]] = {}
@@ -2562,7 +2609,7 @@ class WorkbenchDB:
         return dict(row) if row else {"id": did}
 
     def list_file_diffs(self, project_id: str, file_id: Optional[str] = None) -> List[Dict[str, Any]]:
-        with self._connect(self.project_db_path(project_id)) as conn:
+        with self._connect(self.project_db_path(project_id), readonly=True) as conn:
             if file_id:
                 rows = conn.execute(
                     "SELECT * FROM file_intake_diffs WHERE file_id = ? ORDER BY rowid ASC",
@@ -2738,7 +2785,7 @@ class WorkbenchDB:
         return self._row_to_ref(row) if row else {"id": rid}
 
     def get_ref(self, project_id: str, ref_id: str) -> Optional[Dict[str, Any]]:
-        with self._connect(self.project_db_path(project_id)) as conn:
+        with self._connect(self.project_db_path(project_id), readonly=True) as conn:
             row = conn.execute("SELECT * FROM ref_sources WHERE id = ?", (ref_id,)).fetchone()
         return self._row_to_ref(row) if row else None
 
@@ -2756,7 +2803,7 @@ class WorkbenchDB:
         if adopted_only:
             sql += " AND adopted = 1"
         sql += " ORDER BY CASE ref_type WHEN 'uploaded' THEN 0 WHEN 'policy' THEN 1 WHEN 'standard' THEN 2 WHEN 'local' THEN 3 WHEN 'web' THEN 4 ELSE 5 END, adopted DESC, id ASC"
-        with self._connect(self.project_db_path(project_id)) as conn:
+        with self._connect(self.project_db_path(project_id), readonly=True) as conn:
             rows = conn.execute(sql, params).fetchall()
         return [self._row_to_ref(r) for r in rows]
 
@@ -2788,7 +2835,7 @@ class WorkbenchDB:
     # ==================== INTERFACES ====================
 
     def list_interfaces(self, project_id: str) -> List[Dict[str, Any]]:
-        with self._connect(self.project_db_path(project_id)) as conn:
+        with self._connect(self.project_db_path(project_id), readonly=True) as conn:
             rows = conn.execute(
                 "SELECT * FROM interface_contracts ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, created_at DESC"
             ).fetchall()
@@ -2856,14 +2903,14 @@ class WorkbenchDB:
         return d
 
     def list_rubrics(self, project_id: str) -> List[Dict[str, Any]]:
-        with self._connect(self.project_db_path(project_id)) as conn:
+        with self._connect(self.project_db_path(project_id), readonly=True) as conn:
             rows = conn.execute(
                 "SELECT * FROM review_rubrics ORDER BY is_team_pinned DESC, created_at DESC"
             ).fetchall()
         return [self._row_to_rubric(r) for r in rows]
 
     def get_rubric(self, project_id: str, rubric_id: str) -> Optional[Dict[str, Any]]:
-        with self._connect(self.project_db_path(project_id)) as conn:
+        with self._connect(self.project_db_path(project_id), readonly=True) as conn:
             row = conn.execute("SELECT * FROM review_rubrics WHERE id = ?", (rubric_id,)).fetchone()
         return self._row_to_rubric(row) if row else None
 
@@ -3031,7 +3078,7 @@ class WorkbenchDB:
         return out
 
     def list_lint_findings(self, project_id: str) -> List[Dict[str, Any]]:
-        with self._connect(self.project_db_path(project_id)) as conn:
+        with self._connect(self.project_db_path(project_id), readonly=True) as conn:
             rows = conn.execute("SELECT * FROM lint_findings ORDER BY rule_id ASC, rowid ASC").fetchall()
         out = []
         for r in rows:
@@ -3087,7 +3134,7 @@ class WorkbenchDB:
         return d
 
     def get_latest_wave_job(self, project_id: str) -> Optional[Dict[str, Any]]:
-        with self._connect(self.project_db_path(project_id)) as conn:
+        with self._connect(self.project_db_path(project_id), readonly=True) as conn:
             row = conn.execute("SELECT * FROM wave_jobs ORDER BY updated_at DESC, rowid DESC LIMIT 1").fetchone()
         if not row:
             return None
@@ -3117,7 +3164,7 @@ class WorkbenchDB:
         return self.get_latest_blind_review(project_id) or review
 
     def get_latest_blind_review(self, project_id: str) -> Optional[Dict[str, Any]]:
-        with self._connect(self.project_db_path(project_id)) as conn:
+        with self._connect(self.project_db_path(project_id), readonly=True) as conn:
             row = conn.execute("SELECT * FROM blind_reviews ORDER BY created_at DESC, rowid DESC LIMIT 1").fetchone()
         if not row:
             return None
@@ -3147,7 +3194,7 @@ class WorkbenchDB:
         return {"id": mid, "role": role, "content": content, "chapter_id": chapter_id, "block_id": block_id, "meta": meta or {}, "created_at": now}
 
     def list_chat_messages(self, project_id: str, limit: int = 50) -> List[Dict[str, Any]]:
-        with self._connect(self.project_db_path(project_id)) as conn:
+        with self._connect(self.project_db_path(project_id), readonly=True) as conn:
             rows = conn.execute(
                 "SELECT * FROM chat_messages ORDER BY id DESC LIMIT ?", (limit,)
             ).fetchall()
@@ -3178,7 +3225,7 @@ class WorkbenchDB:
             )
 
     def list_decisions(self, project_id: str, limit: int = 50) -> List[Dict[str, Any]]:
-        with self._connect(self.project_db_path(project_id)) as conn:
+        with self._connect(self.project_db_path(project_id), readonly=True) as conn:
             rows = conn.execute("SELECT * FROM decisions ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
         out = []
         for r in rows:
@@ -3194,6 +3241,70 @@ class WorkbenchDB:
         txt = re.sub(r"<[^>]+>", "", html or "")
         txt = re.sub(r"\s+", "", txt)
         return len(txt)
+
+    @staticmethod
+    def _html_to_diff_lines(html_str: str) -> List[str]:
+        """Convert block HTML into clean plain-text prose lines for unified_diff comparison."""
+        if not html_str:
+            return []
+        s = re.sub(r"(?i)<br\s*/?>", "\n", str(html_str))
+        s = re.sub(r"(?i)</(?:p|div|li|tr|h[1-6]|blockquote|pre|section|article|dt|dd)>", "\n", s)
+        s = re.sub(r"(?i)</(?:td|th)>", " | ", s)
+        s = re.sub(r"<[^>]+>", "", s)
+        s = html_lib.unescape(s)
+        lines: List[str] = []
+        for raw_ln in s.splitlines():
+            clean = re.sub(r"[ \t\r\f\v\u00a0\ufeff]+", " ", raw_ln).strip()
+            clean = re.sub(r"\s*\|\s*$", "", clean).strip()
+            if not clean:
+                continue
+            if len(clean) > 100:
+                # Split long prose paragraphs on Chinese/English sentence boundaries so single-sentence edits diff cleanly
+                parts = re.split(r"(?<=[。！？；])\s*", clean)
+                for p in parts:
+                    p_clean = p.strip()
+                    if p_clean:
+                        lines.append(p_clean)
+            else:
+                lines.append(clean)
+        return lines
+
+    @classmethod
+    def _build_block_text_diff(cls, snap_html: str, cur_html: str, status: str) -> Dict[str, List[str]]:
+        snap_lines = cls._html_to_diff_lines(snap_html)
+        cur_lines = cls._html_to_diff_lines(cur_html)
+        max_lines = 60
+        max_diff = 120
+
+        if status == "added":
+            added = cur_lines[:max_lines]
+            diff_lines = [f"+{ln}" for ln in added]
+            if len(cur_lines) > max_lines:
+                diff_lines.append(f"...（其余 {len(cur_lines) - max_lines} 行已省略）")
+            return {"removed_lines": [], "added_lines": added, "diff_lines": diff_lines}
+
+        if status == "removed":
+            removed = snap_lines[:max_lines]
+            diff_lines = [f"-{ln}" for ln in removed]
+            if len(snap_lines) > max_lines:
+                diff_lines.append(f"...（其余 {len(snap_lines) - max_lines} 行已省略）")
+            return {"removed_lines": removed, "added_lines": [], "diff_lines": diff_lines}
+
+        raw_diff = list(difflib.unified_diff(snap_lines, cur_lines, lineterm="", n=1))
+        # Skip the first two unified_diff file header lines ('--- ', '+++ ')
+        body_diff = [ln for ln in raw_diff if not ln.startswith("--- ") and not ln.startswith("+++ ") and ln not in {"---", "+++"}]
+        removed_lines = [ln[1:] for ln in body_diff if ln.startswith("-")][:max_lines]
+        added_lines = [ln[1:] for ln in body_diff if ln.startswith("+")][:max_lines]
+        diff_lines = body_diff[:max_diff]
+        if len(body_diff) > max_diff:
+            diff_lines.append(f"...（其余 {len(body_diff) - max_diff} 行差异已省略）")
+        if not diff_lines and (snap_html or "") != (cur_html or ""):
+            diff_lines = ["~ 正文格式/标记属性已更新（纯文本内容无行级增删）"]
+        return {
+            "removed_lines": removed_lines,
+            "added_lines": added_lines,
+            "diff_lines": diff_lines,
+        }
 
     def create_snapshot(
         self,
@@ -3284,7 +3395,7 @@ class WorkbenchDB:
         }
 
     def list_snapshots(self, project_id: str, limit: int = 50) -> List[Dict[str, Any]]:
-        with self._connect(self.project_db_path(project_id)) as conn:
+        with self._connect(self.project_db_path(project_id), readonly=True) as conn:
             rows = conn.execute(
                 "SELECT id, label, trigger_type, summary_json, created_at FROM project_snapshots ORDER BY created_at DESC, rowid DESC LIMIT ?",
                 (limit,),
@@ -3303,7 +3414,7 @@ class WorkbenchDB:
         return out
 
     def get_snapshot(self, project_id: str, snapshot_id: str, include_payload: bool = True) -> Optional[Dict[str, Any]]:
-        with self._connect(self.project_db_path(project_id)) as conn:
+        with self._connect(self.project_db_path(project_id), readonly=True) as conn:
             row = conn.execute(
                 "SELECT * FROM project_snapshots WHERE id = ?", (snapshot_id,)
             ).fetchone()
@@ -3359,6 +3470,7 @@ class WorkbenchDB:
             cb = cur_blocks.get(bid)
             if sb is None and cb is not None:
                 added_cnt += 1
+                tdiff = self._build_block_text_diff("", cb.get("html_content") or "", "added")
                 block_diffs.append(
                     {
                         "block_id": bid,
@@ -3367,10 +3479,14 @@ class WorkbenchDB:
                         "status": "added",
                         "snap_chars": 0,
                         "current_chars": self._strip_plain_len(cb.get("html_content") or ""),
+                        "removed_lines": tdiff["removed_lines"],
+                        "added_lines": tdiff["added_lines"],
+                        "diff_lines": tdiff["diff_lines"],
                     }
                 )
             elif sb is not None and cb is None:
                 removed_cnt += 1
+                tdiff = self._build_block_text_diff(sb.get("html_content") or "", "", "removed")
                 block_diffs.append(
                     {
                         "block_id": bid,
@@ -3379,6 +3495,9 @@ class WorkbenchDB:
                         "status": "removed",
                         "snap_chars": self._strip_plain_len(sb.get("html_content") or ""),
                         "current_chars": 0,
+                        "removed_lines": tdiff["removed_lines"],
+                        "added_lines": tdiff["added_lines"],
+                        "diff_lines": tdiff["diff_lines"],
                     }
                 )
             elif sb is not None and cb is not None:
@@ -3390,6 +3509,21 @@ class WorkbenchDB:
                 )
                 if changed:
                     modified_cnt += 1
+                    tdiff = self._build_block_text_diff(
+                        sb.get("html_content") or "",
+                        cb.get("html_content") or "",
+                        "modified",
+                    )
+                    if not tdiff["diff_lines"]:
+                        meta_notes: List[str] = []
+                        if (sb.get("title") or "") != (cb.get("title") or ""):
+                            meta_notes.append(f"标题：{sb.get('title') or ''} -> {cb.get('title') or ''}")
+                        if bool(sb.get("locked")) != bool(cb.get("locked")):
+                            meta_notes.append(f"锁定：{'已锁' if sb.get('locked') else '未锁'} -> {'已锁' if cb.get('locked') else '未锁'}")
+                        if (sb.get("stage") or "") != (cb.get("stage") or ""):
+                            meta_notes.append(f"阶段：{sb.get('stage') or ''} -> {cb.get('stage') or ''}")
+                        if meta_notes:
+                            tdiff["diff_lines"] = [f"~ {'；'.join(meta_notes)}"]
                     block_diffs.append(
                         {
                             "block_id": bid,
@@ -3398,6 +3532,9 @@ class WorkbenchDB:
                             "status": "modified",
                             "snap_chars": self._strip_plain_len(sb.get("html_content") or ""),
                             "current_chars": self._strip_plain_len(cb.get("html_content") or ""),
+                            "removed_lines": tdiff["removed_lines"],
+                            "added_lines": tdiff["added_lines"],
+                            "diff_lines": tdiff["diff_lines"],
                         }
                     )
 
@@ -3770,7 +3907,7 @@ class WorkbenchDB:
     def list_lock_audit(self, project_id: str, limit: int = 50) -> List[Dict[str, Any]]:
         """List newest-first lock/unlock audit trail from block_lock_logs."""
         lim = max(1, min(200, int(limit or 50)))
-        with self._connect(self.project_db_path(project_id)) as conn:
+        with self._connect(self.project_db_path(project_id), readonly=True) as conn:
             rows = conn.execute(
                 "SELECT * FROM block_lock_logs ORDER BY created_at DESC, rowid DESC LIMIT ?",
                 (lim,),
@@ -3876,14 +4013,14 @@ class WorkbenchDB:
         return d
 
     def list_schemes(self, project_id: str) -> List[Dict[str, Any]]:
-        with self._connect(self.project_db_path(project_id)) as conn:
+        with self._connect(self.project_db_path(project_id), readonly=True) as conn:
             rows = conn.execute(
                 "SELECT * FROM project_schemes ORDER BY created_at ASC, rowid ASC"
             ).fetchall()
         return [self._row_to_scheme(r) for r in rows]
 
     def get_scheme(self, project_id: str, scheme_id: str) -> Optional[Dict[str, Any]]:
-        with self._connect(self.project_db_path(project_id)) as conn:
+        with self._connect(self.project_db_path(project_id), readonly=True) as conn:
             row = conn.execute(
                 "SELECT * FROM project_schemes WHERE id = ?", (scheme_id,)
             ).fetchone()
@@ -3999,7 +4136,7 @@ class WorkbenchDB:
         return dict(row) if row else {"id": cid}
 
     def list_imported_comments(self, project_id: str, limit: int = 100) -> List[Dict[str, Any]]:
-        with self._connect(self.project_db_path(project_id)) as conn:
+        with self._connect(self.project_db_path(project_id), readonly=True) as conn:
             rows = conn.execute(
                 "SELECT * FROM imported_docx_comments ORDER BY created_at DESC, rowid DESC LIMIT ?",
                 (limit,),
@@ -4080,7 +4217,7 @@ class WorkbenchDB:
         return None
 
     def list_discussions(self, project_id: str, chapter_id: Optional[str] = None) -> List[Dict[str, Any]]:
-        with self._connect(self.project_db_path(project_id)) as conn:
+        with self._connect(self.project_db_path(project_id), readonly=True) as conn:
             if chapter_id:
                 rows = conn.execute(
                     "SELECT * FROM block_discussions WHERE chapter_id = ? ORDER BY created_at ASC, rowid ASC",
@@ -4093,7 +4230,7 @@ class WorkbenchDB:
         return [self._row_to_discussion(r, project_id) for r in rows]
 
     def get_discussion(self, project_id: str, discussion_id: str) -> Optional[Dict[str, Any]]:
-        with self._connect(self.project_db_path(project_id)) as conn:
+        with self._connect(self.project_db_path(project_id), readonly=True) as conn:
             row = conn.execute(
                 "SELECT * FROM block_discussions WHERE id = ?",
                 (str(discussion_id),),

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plate, PlateContent, usePlateEditor } from 'platejs/react';
+import { CopilotPlugin } from '@platejs/ai/react';
 import { cleanDocx } from '@platejs/docx';
 import { Sparkles, Bold, Italic, Underline, MessageSquarePlus, Lock, Slash, Check, X, Link as LinkIcon } from 'lucide-react';
 import { buildFull34KitPlugins } from './plugins/editorKit';
@@ -232,32 +233,58 @@ function replaceTextInNodes(
   return { nodes: walk(nodes), count };
 }
 
-export function PlateBlockEditor({ block }: { block: BlockRecord }) {
+export function PlateBlockEditor({
+  block,
+  htmlOverride,
+}: {
+  block: BlockRecord;
+  htmlOverride?: string;
+}) {
   const {
     projectId,
     chapterId,
     slotMap,
     callbacks,
     handlesRef,
+    localHtmlOverridesRef,
+    pendingFocusRef,
+    pendingExecRef,
     setActiveBlockId,
     setActiveFormat,
     addDiscussion,
     setActiveDiscussionId,
     setFindOpen,
     suggestionMode,
-    setSuggestionMode,
   } = usePlateWorkbench();
 
   const locked = Boolean(block.locked);
+  const effectiveInitialHtml = htmlOverride !== undefined ? htmlOverride : (block.html_content || '');
   const initialNodes = useMemo(
-    () => deserializeHtmlToPlate(block.html_content || ''),
+    () => deserializeHtmlToPlate(effectiveInitialHtml),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [block.id]
   );
 
+  const lockedRef = useRef<boolean>(locked);
+  lockedRef.current = locked;
+  const isComposingRef = useRef<boolean>(false);
+  const slotMapRef = useRef(slotMap);
+  slotMapRef.current = slotMap;
+  const callbacksRef = useRef(callbacks);
+  callbacksRef.current = callbacks;
+  const projectIdRef = useRef(projectId);
+  projectIdRef.current = projectId;
+  const chapterIdRef = useRef(chapterId);
+  chapterIdRef.current = chapterId;
+
   const baselineHtmlRef = useRef<string>('');
   const lastServerHtmlRef = useRef<string>(block.html_content || '');
   const dirtyRef = useRef<boolean>(false);
+  const blurTimerRef = useRef<number | null>(null);
+  const copilotTimerRef = useRef<number | null>(null);
+  const inflightSaveRef = useRef<Promise<boolean> | null>(null);
+  const lastSelectionRef = useRef<any>(null);
+  const lastTextSigRef = useRef<string>('');
   const suggestionModeRef = useRef<boolean>(suggestionMode);
   suggestionModeRef.current = suggestionMode;
 
@@ -286,9 +313,10 @@ export function PlateBlockEditor({ block }: { block: BlockRecord }) {
         projectId,
         chapterId,
         blockId: block.id,
-        locked,
+        lockedRef,
+        isComposingRef,
       }),
-    [projectId, chapterId, block.id, locked]
+    [projectId, chapterId, block.id]
   );
 
   const editor = usePlateEditor({
@@ -299,23 +327,47 @@ export function PlateBlockEditor({ block }: { block: BlockRecord }) {
 
   // Record clean serialized baseline right after mount so pure focus/blur NEVER fires false PATCH/lock!
   useEffect(() => {
-    const { html } = serializePlateToHtml(editor.children, slotMap);
+    const { html } = serializePlateToHtml(editor.children, slotMapRef.current);
     baselineHtmlRef.current = html;
     lastServerHtmlRef.current = block.html_content || '';
+    lastTextSigRef.current = html;
     dirtyRef.current = false;
+    return () => {
+      if (blurTimerRef.current !== null) {
+        window.clearTimeout(blurTimerRef.current);
+        blurTimerRef.current = null;
+      }
+      if (copilotTimerRef.current !== null) {
+        window.clearTimeout(copilotTimerRef.current);
+        copilotTimerRef.current = null;
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [block.id]);
 
-  // Sync external server updates (e.g., AI write chapter, acceptSuggestion, recalc) when not dirty
+  // [SYNC-05] Re-sync clean baseline when slotMap changes via updateSlots() so untouched blocks NEVER mark dirty!
+  useEffect(() => {
+    if (!dirtyRef.current) {
+      try {
+        const { html } = serializePlateToHtml(editor.children, slotMap);
+        baselineHtmlRef.current = html;
+        lastTextSigRef.current = html;
+      } catch (_) {}
+    }
+  }, [slotMap, editor]);
+
+  // [SYNC-09] Sync external server updates (e.g., AI write chapter, acceptSuggestion, recalc, restore) when not dirty
   useEffect(() => {
     const serverHtml = block.html_content || '';
     if (serverHtml !== lastServerHtmlRef.current && !dirtyRef.current) {
       lastServerHtmlRef.current = serverHtml;
+      localHtmlOverridesRef.current.delete(block.id);
       const nextNodes = deserializeHtmlToPlate(serverHtml);
       try {
         editor.tf.setValue(nextNodes);
-        const { html } = serializePlateToHtml(nextNodes, slotMap);
+        const { html } = serializePlateToHtml(nextNodes, slotMapRef.current);
         baselineHtmlRef.current = html;
+        lastTextSigRef.current = html;
       } catch (_) {}
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -328,29 +380,138 @@ export function PlateBlockEditor({ block }: { block: BlockRecord }) {
     } catch (_) {}
   }, [editor, suggestionMode, locked]);
 
-  const flushSave = useCallback(async () => {
-    if (!dirtyRef.current || locked) return;
-    const { html, slotKeys, refIds } = serializePlateToHtml(editor.children, slotMap);
+  const clearCopilotTimer = useCallback(() => {
+    if (copilotTimerRef.current !== null) {
+      window.clearTimeout(copilotTimerRef.current);
+      copilotTimerRef.current = null;
+    }
+  }, []);
+
+  // [LIFE-P1-1] Reliable automatic Copilot GhostText trigger after Chinese IME / insert_text pause
+  const scheduleCopilotAfterPause = useCallback(() => {
+    clearCopilotTimer();
+    if (lockedRef.current || isComposingRef.current) return;
+    copilotTimerRef.current = window.setTimeout(() => {
+      copilotTimerRef.current = null;
+      if (lockedRef.current || isComposingRef.current) return;
+      try {
+        if (!editor.selection) return;
+        if (editor.api?.isExpanded?.()) return;
+        if (!editor.api?.isAt?.({ end: true })) return;
+        const blockAbove = editor.api?.block?.();
+        if (!blockAbove || !blockAbove[0]) return;
+        const text = String(editor.api?.string?.(blockAbove[1]) || '').trim();
+        if (text.length < 6) return;
+        const copOpts = editor.getOptions?.({ key: 'copilot' }) || {};
+        if (copOpts.suggestionText || copOpts.isLoading) return;
+        const triggerFn =
+          editor.getApi?.(CopilotPlugin)?.copilot?.triggerSuggestion ||
+          editor.api?.copilot?.triggerSuggestion;
+        if (typeof triggerFn === 'function') {
+          triggerFn();
+        }
+      } catch (_) {}
+    }, 320);
+  }, [clearCopilotTimer, editor]);
+
+  // [RACE-01 / RACE-02 / RACE-03] Atomic flushSave: cancels blur timer, captures projectId/locked, NEVER clears dirty until save succeeds!
+  const flushSave = useCallback(async (): Promise<boolean> => {
+    if (blurTimerRef.current !== null) {
+      window.clearTimeout(blurTimerRef.current);
+      blurTimerRef.current = null;
+    }
+    if (inflightSaveRef.current) {
+      try {
+        await inflightSaveRef.current;
+      } catch (_) {}
+    }
+    if (!dirtyRef.current || lockedRef.current) return true;
+    const { html, slotKeys, refIds } = serializePlateToHtml(editor.children, slotMapRef.current);
     if (html === baselineHtmlRef.current) {
       dirtyRef.current = false;
-      callbacks.onDirtyChange?.(block.id, false);
-      return;
+      callbacksRef.current.onDirtyChange?.(block.id, false);
+      return true;
     }
-    dirtyRef.current = false;
-    baselineHtmlRef.current = html;
-    lastServerHtmlRef.current = html;
-    callbacks.onDirtyChange?.(block.id, false);
-    await callbacks.onSaveBlock?.(block.id, html, { slotKeys, refIds });
-  }, [block.id, callbacks, editor, locked, slotMap]);
+    // Preserve latest edited HTML for seamless static preview handoff
+    localHtmlOverridesRef.current.set(block.id, html);
+    const snapProjectId = projectIdRef.current;
+    const snapChapterId = chapterIdRef.current;
+    const snapLocked = lockedRef.current;
+
+    const run = (async (): Promise<boolean> => {
+      try {
+        const res = await callbacksRef.current.onSaveBlock?.(block.id, html, {
+          slotKeys,
+          refIds,
+          projectId: snapProjectId,
+          chapterId: snapChapterId,
+          locked: snapLocked,
+        });
+        if (res === false) {
+          // Keep dirtyRef=true so recovery blur/flush retries without silent data loss!
+          dirtyRef.current = true;
+          callbacksRef.current.onDirtyChange?.(block.id, true);
+          return false;
+        }
+        baselineHtmlRef.current = html;
+        lastServerHtmlRef.current = html;
+        const latestHtml = serializePlateToHtml(editor.children, slotMapRef.current).html;
+        const stillDirty = latestHtml !== html;
+        dirtyRef.current = stillDirty;
+        callbacksRef.current.onDirtyChange?.(block.id, stillDirty);
+        return true;
+      } catch (_) {
+        dirtyRef.current = true;
+        callbacksRef.current.onDirtyChange?.(block.id, true);
+        return false;
+      } finally {
+        inflightSaveRef.current = null;
+      }
+    })();
+
+    inflightSaveRef.current = run;
+    return run;
+  }, [block.id, editor, localHtmlOverridesRef]);
 
   const markDirtyAndSync = useCallback(() => {
-    const { html } = serializePlateToHtml(editor.children, slotMap);
+    if (editor.selection) {
+      lastSelectionRef.current = editor.selection;
+    }
+    const { html } = serializePlateToHtml(editor.children, slotMapRef.current);
     const isNowDirty = html !== baselineHtmlRef.current;
+    const textChanged = html !== lastTextSigRef.current;
+    lastTextSigRef.current = html;
     dirtyRef.current = isNowDirty;
-    callbacks.onDirtyChange?.(block.id, isNowDirty);
+    if (isNowDirty) {
+      localHtmlOverridesRef.current.set(block.id, html);
+    }
+    callbacksRef.current.onDirtyChange?.(block.id, isNowDirty);
     setHasSuggestions(hasAnySuggestionMarks(editor.children));
-    setActiveFormat(readEditorFormatState(editor, locked, suggestionModeRef.current));
-  }, [block.id, callbacks, editor, locked, setActiveFormat, slotMap]);
+    setActiveFormat(readEditorFormatState(editor, lockedRef.current, suggestionModeRef.current));
+    if (textChanged && isNowDirty && !isComposingRef.current && !lockedRef.current) {
+      scheduleCopilotAfterPause();
+    }
+  }, [block.id, editor, localHtmlOverridesRef, scheduleCopilotAfterPause, setActiveFormat]);
+
+  // [TBL-07] Restore remembered table-cell / inline selection if an external popover stole focus
+  const restoreSelectionOrFallback = useCallback(() => {
+    const tf = editor.tf as any;
+    if (!editor.selection && lastSelectionRef.current) {
+      const saved = lastSelectionRef.current;
+      try {
+        const aOk = saved?.anchor?.path && editor.api?.hasPath?.(saved.anchor.path);
+        const fOk = saved?.focus?.path && editor.api?.hasPath?.(saved.focus.path);
+        if (aOk && fOk) {
+          tf.select(saved);
+          return;
+        }
+      } catch (_) {}
+    }
+    if (!editor.selection && editor.children.length > 0) {
+      const endPt = editor.api?.end?.([editor.children.length - 1]);
+      if (endPt) tf.select(endPt);
+    }
+  }, [editor]);
 
   const openAiMenu = useCallback(
     (initialTool?: string, initialPrompt?: string) => {
@@ -436,10 +597,14 @@ export function PlateBlockEditor({ block }: { block: BlockRecord }) {
       return;
     }
     try {
-      if (linkSelectionRef.current) {
-        try {
+      try {
+        if (linkSelectionRef.current) {
           editor.tf.select(linkSelectionRef.current);
-        } catch (_) {}
+        } else {
+          restoreSelectionOrFallback();
+        }
+      } catch (_) {
+        restoreSelectionOrFallback();
       }
       ensureEditableParagraphAfterVoid(editor);
       const labelText = linkTextDraft.trim() || safeUrl;
@@ -502,10 +667,8 @@ export function PlateBlockEditor({ block }: { block: BlockRecord }) {
       }
 
       try {
-        // Ensure selection exists inside editor when triggered from toolbar
-        if (!editor.selection && editor.children.length > 0) {
-          tf.select(editor.api.end([editor.children.length - 1]));
-        }
+        // [TBL-07] Restore remembered table-cell / cursor selection when external popover blurred editor
+        restoreSelectionOrFallback();
 
         if (['bold', 'italic', 'underline', 'strikethrough', 'superscript', 'subscript', 'code'].includes(cmd)) {
           tf.toggleMark(cmd);
@@ -732,16 +895,16 @@ export function PlateBlockEditor({ block }: { block: BlockRecord }) {
         return false;
       }
     },
-    [callbacks, editor, flushSave, locked, markDirtyAndSync, openAiMenu]
+    [callbacks, editor, flushSave, locked, markDirtyAndSync, openAiMenu, restoreSelectionOrFallback]
   );
 
-  // Register handle into shared workbench registry
+  // Register handle into shared workbench registry + fulfill lazy activation focus & queued execs
   useEffect(() => {
     const handle: PlateBlockHandle = {
       blockId: block.id,
       editor,
-      getHtml: () => serializePlateToHtml(editor.children, slotMap),
-      getFormatState: () => readEditorFormatState(editor, locked, suggestionModeRef.current),
+      getHtml: () => serializePlateToHtml(editor.children, slotMapRef.current),
+      getFormatState: () => readEditorFormatState(editor, lockedRef.current, suggestionModeRef.current),
       exec: execCmd,
       focus: () => {
         try {
@@ -754,7 +917,7 @@ export function PlateBlockEditor({ block }: { block: BlockRecord }) {
       toggleSuggestionMode: () => {
         const next = !suggestionModeRef.current;
         try {
-          editor.setOption({ key: 'suggestion' } as any, 'isSuggesting', next && !locked);
+          editor.setOption({ key: 'suggestion' } as any, 'isSuggesting', next && !lockedRef.current);
         } catch (_) {}
         return next;
       },
@@ -762,6 +925,44 @@ export function PlateBlockEditor({ block }: { block: BlockRecord }) {
       flushSave,
     };
     handlesRef.current.set(block.id, handle);
+
+    // Fulfill pending focus / table-cell jump from lazy preview click
+    if (pendingFocusRef.current && pendingFocusRef.current.blockId === block.id) {
+      const req = pendingFocusRef.current;
+      pendingFocusRef.current = null;
+      window.setTimeout(() => {
+        try {
+          if (req.tableCell) {
+            const tblIdx = (editor.children || []).findIndex((n: any) => n?.type === NODE_TYPES.table);
+            if (tblIdx >= 0) {
+              const targetPath = [tblIdx, req.tableCell.row, req.tableCell.col];
+              if (editor.api?.hasPath?.(targetPath)) {
+                const pt = editor.api?.end?.(targetPath) || editor.api?.start?.(targetPath);
+                if (pt) {
+                  editor.tf.select(pt);
+                  lastSelectionRef.current = editor.selection;
+                }
+              }
+            }
+          }
+          editor.tf.focus();
+        } catch (_) {}
+      }, 10);
+    }
+
+    // Drain any exec() queued while this block was lazily mounting
+    if (pendingExecRef.current.length) {
+      const mine = pendingExecRef.current.filter((item) => item.blockId === block.id);
+      if (mine.length) {
+        pendingExecRef.current = pendingExecRef.current.filter((item) => item.blockId !== block.id);
+        window.setTimeout(() => {
+          mine.forEach((item) => {
+            execCmd(item.cmd, item.payload);
+          });
+        }, 15);
+      }
+    }
+
     return () => {
       handlesRef.current.delete(block.id);
     };
@@ -774,6 +975,8 @@ export function PlateBlockEditor({ block }: { block: BlockRecord }) {
     handlesRef,
     locked,
     openAiMenu,
+    pendingExecRef,
+    pendingFocusRef,
     setFindOpen,
     slotMap,
   ]);
@@ -803,6 +1006,10 @@ export function PlateBlockEditor({ block }: { block: BlockRecord }) {
   }, [aiMenuOpen, locked]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    // [IME-06] Never hijack keys while Chinese/CJK IME composition is active!
+    if (e.nativeEvent?.isComposing || (e as any).keyCode === 229 || isComposingRef.current) {
+      return;
+    }
     // ⌘J / Ctrl+J -> Official Plate AI Command Menu!
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j') {
       e.preventDefault();
@@ -915,13 +1122,21 @@ export function PlateBlockEditor({ block }: { block: BlockRecord }) {
           readOnly={locked}
           spellCheck={false}
           onFocus={() => {
+            if (blurTimerRef.current !== null) {
+              window.clearTimeout(blurTimerRef.current);
+              blurTimerRef.current = null;
+            }
+            if (editor.selection) lastSelectionRef.current = editor.selection;
             setActiveBlockId(block.id);
             const fmt = readEditorFormatState(editor, locked, suggestionModeRef.current);
             setActiveFormat(fmt);
             callbacks.onFocusBlock?.(block.id, fmt);
           }}
           onBlur={() => {
-            setTimeout(() => {
+            if (editor.selection) lastSelectionRef.current = editor.selection;
+            if (blurTimerRef.current !== null) window.clearTimeout(blurTimerRef.current);
+            blurTimerRef.current = window.setTimeout(() => {
+              blurTimerRef.current = null;
               setFloatRect(null);
               if (!hasAnySuggestionMarks(editor.children)) {
                 flushSave();
@@ -929,7 +1144,23 @@ export function PlateBlockEditor({ block }: { block: BlockRecord }) {
             }, 120);
           }}
           onMouseUp={() => {
+            if (editor.selection) lastSelectionRef.current = editor.selection;
             setTimeout(updateSelectionBubble, 15);
+          }}
+          onKeyUp={() => {
+            if (editor.selection) lastSelectionRef.current = editor.selection;
+          }}
+          onCompositionStart={() => {
+            isComposingRef.current = true;
+            clearCopilotTimer();
+            try {
+              editor.api?.copilot?.triggerSuggestion?.cancel?.();
+            } catch (_) {}
+          }}
+          onCompositionEnd={() => {
+            isComposingRef.current = false;
+            markDirtyAndSync();
+            scheduleCopilotAfterPause();
           }}
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}
@@ -1054,6 +1285,7 @@ export function PlateBlockEditor({ block }: { block: BlockRecord }) {
               value={commentDraft}
               onChange={(e) => setCommentDraft(e.target.value)}
               onKeyDown={(e) => {
+                if (e.nativeEvent?.isComposing || (e as any).keyCode === 229) return;
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
                   submitInlineComment();
@@ -1113,6 +1345,7 @@ export function PlateBlockEditor({ block }: { block: BlockRecord }) {
                 if (linkErr) setLinkErr('');
               }}
               onKeyDown={(e) => {
+                if (e.nativeEvent?.isComposing || (e as any).keyCode === 229) return;
                 if (e.key === 'Enter') {
                   e.preventDefault();
                   submitInlineLink();
@@ -1129,6 +1362,7 @@ export function PlateBlockEditor({ block }: { block: BlockRecord }) {
               value={linkTextDraft}
               onChange={(e) => setLinkTextDraft(e.target.value)}
               onKeyDown={(e) => {
+                if (e.nativeEvent?.isComposing || (e as any).keyCode === 229) return;
                 if (e.key === 'Enter') {
                   e.preventDefault();
                   submitInlineLink();

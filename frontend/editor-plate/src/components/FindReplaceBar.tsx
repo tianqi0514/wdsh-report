@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Search, Replace, ChevronUp, ChevronDown, X } from 'lucide-react';
+import { deserializeHtmlToPlate } from '../htmlCodec';
 import { usePlateWorkbench } from '../context';
 
 interface MatchEntry {
@@ -42,6 +43,7 @@ function collectMatchesInNodes(
 
 export function FindReplaceBar() {
   const {
+    blocks,
     findOpen,
     setFindOpen,
     findQuery,
@@ -49,8 +51,9 @@ export function FindReplaceBar() {
     replaceQuery,
     setReplaceQuery,
     handlesRef,
+    localHtmlOverridesRef,
     activeBlockId,
-    setActiveBlockId,
+    activateBlock,
     callbacks,
   } = usePlateWorkbench();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -71,7 +74,7 @@ export function FindReplaceBar() {
         h.editor.setOption({ key: 'findReplace' } as any, 'search', findOpen ? findQuery : '');
       } catch (_) {}
     });
-  }, [findOpen, findQuery, handlesRef, scanTick]);
+  }, [findOpen, findQuery, handlesRef, scanTick, activeBlockId]);
 
   const matches = useMemo<MatchEntry[]>(() => {
     if (!findOpen || !findQuery) return [];
@@ -79,27 +82,20 @@ export function FindReplaceBar() {
     const qLen = findQuery.length;
     const found: MatchEntry[] = [];
 
-    // Order handles by DOM order so prev/next flows top-to-bottom naturally
-    const domOrderedIds: string[] = [];
-    try {
-      document.querySelectorAll('[data-plate-block-id]').forEach((el) => {
-        const bid = el.getAttribute('data-plate-block-id');
-        if (bid && handlesRef.current.has(bid) && !domOrderedIds.includes(bid)) {
-          domOrderedIds.push(bid);
-        }
-      });
-    } catch (_) {}
-    handlesRef.current.forEach((_h, bid) => {
-      if (!domOrderedIds.includes(bid)) domOrderedIds.push(bid);
-    });
-
-    for (const bid of domOrderedIds) {
-      const h = handlesRef.current.get(bid);
-      if (!h) continue;
-      collectMatchesInNodes(h.editor?.children || [], qLower, qLen, bid, [], found);
+    // Scan ALL expanded chapter blocks in exact order (mounted live Plate + lazy static previews!)
+    const expanded = (blocks || []).filter((b) => !b.is_collapsed);
+    for (const blk of expanded) {
+      const h = handlesRef.current.get(blk.id);
+      if (h) {
+        collectMatchesInNodes(h.editor?.children || [], qLower, qLen, blk.id, [], found);
+      } else {
+        const rawHtml = localHtmlOverridesRef.current.get(blk.id) ?? blk.html_content ?? '';
+        const ast = deserializeHtmlToPlate(rawHtml);
+        collectMatchesInNodes(ast, qLower, qLen, blk.id, [], found);
+      }
     }
     return found;
-  }, [findOpen, findQuery, handlesRef, scanTick]);
+  }, [blocks, findOpen, findQuery, handlesRef, localHtmlOverridesRef, scanTick]);
 
   useEffect(() => {
     if (!matches.length) {
@@ -113,13 +109,40 @@ export function FindReplaceBar() {
     (entry: MatchEntry | undefined) => {
       if (!entry) return;
       const h = handlesRef.current.get(entry.blockId);
-      if (!h) return;
-      setActiveBlockId(entry.blockId);
+      if (!h) {
+        // Activate lazy block cleanly and scroll it into view
+        activateBlock(entry.blockId, { focus: true });
+        setTimeout(() => {
+          const mounted = handlesRef.current.get(entry.blockId);
+          if (mounted) {
+            try {
+              mounted.editor.setOption({ key: 'findReplace' } as any, 'search', findQuery);
+              if (mounted.editor.api?.hasPath?.(entry.path)) {
+                mounted.editor.tf.select({
+                  anchor: { path: entry.path, offset: entry.startOffset },
+                  focus: { path: entry.path, offset: entry.endOffset },
+                });
+              }
+              mounted.focus();
+            } catch (_) {}
+          }
+          const blockEl = document.querySelector(`[data-plate-block-id="${CSS.escape(entry.blockId)}"]`);
+          if (blockEl) {
+            const hitEl = blockEl.querySelector('.plate-find-hit') || blockEl;
+            hitEl.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          }
+        }, 40);
+        return;
+      }
+
+      activateBlock(entry.blockId, { focus: false });
       try {
-        h.editor.tf.select({
-          anchor: { path: entry.path, offset: entry.startOffset },
-          focus: { path: entry.path, offset: entry.endOffset },
-        });
+        if (h.editor.api?.hasPath?.(entry.path)) {
+          h.editor.tf.select({
+            anchor: { path: entry.path, offset: entry.startOffset },
+            focus: { path: entry.path, offset: entry.endOffset },
+          });
+        }
         h.focus();
         const blockEl = document.querySelector(`[data-plate-block-id="${CSS.escape(entry.blockId)}"]`);
         if (blockEl) {
@@ -128,7 +151,7 @@ export function FindReplaceBar() {
         }
       } catch (_) {}
     },
-    [handlesRef, setActiveBlockId]
+    [activateBlock, findQuery, handlesRef]
   );
 
   const navigateMatch = useCallback(
@@ -150,7 +173,11 @@ export function FindReplaceBar() {
     const h =
       (targetBlockId && handlesRef.current.get(targetBlockId)) ||
       handlesRef.current.values().next().value;
-    if (!h) return;
+    if (!h) {
+      if (targetBlockId) activateBlock(targetBlockId, { focus: true });
+      callbacks.onNotify?.('正在激活目标段落，请再次点击替换');
+      return;
+    }
     if (h.getFormatState().locked) {
       callbacks.onNotify?.('🔒 当前段落已人工锁定，无法执行替换，请先解锁');
       return;
@@ -185,6 +212,7 @@ export function FindReplaceBar() {
             setScanTick((t) => t + 1);
           }}
           onKeyDown={(e) => {
+            if (e.nativeEvent?.isComposing || (e as any).keyCode === 229) return;
             if (e.key === 'Escape') {
               setFindOpen(false);
             } else if (e.key === 'Enter') {
@@ -233,6 +261,7 @@ export function FindReplaceBar() {
           value={replaceQuery}
           onChange={(e) => setReplaceQuery(e.target.value)}
           onKeyDown={(e) => {
+            if (e.nativeEvent?.isComposing || (e as any).keyCode === 229) return;
             if (e.key === 'Enter') replaceInActive(false);
             if (e.key === 'Escape') setFindOpen(false);
           }}

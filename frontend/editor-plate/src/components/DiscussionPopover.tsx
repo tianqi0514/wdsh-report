@@ -74,6 +74,7 @@ export function BlockDiscussionsStrip({ blockId }: { blockId: string }) {
                 value={draft}
                 onChange={(e) => setReplyMap((prev) => ({ ...prev, [d.id]: e.target.value }))}
                 onKeyDown={(e) => {
+                  if (e.nativeEvent?.isComposing || (e as any).keyCode === 229) return;
                   if (e.key === 'Enter' && draft.trim()) {
                     e.preventDefault();
                     replyDiscussion(d.id, draft.trim(), '项目总工');

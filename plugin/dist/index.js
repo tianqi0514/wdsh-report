@@ -151,6 +151,21 @@ function startInternalEngine() {
   };
 }
 
+function buildWeakEtag(size, mtimeMs) {
+  const s = Number(size || 0).toString(16);
+  const m = Math.trunc(Number(mtimeMs || 0)).toString(16);
+  return `W/"${s}-${m}"`;
+}
+
+function matchesIfNoneMatch(headerVal, etag) {
+  if (!headerVal || !etag) return false;
+  const raw = String(headerVal).trim();
+  if (!raw) return false;
+  if (raw === '*') return true;
+  const target = String(etag).replace(/^W\//i, '');
+  return raw.split(',').some((part) => part.trim().replace(/^W\//i, '') === target);
+}
+
 async function resolveStaticFile(subPath) {
   let decoded;
   try {
@@ -169,7 +184,7 @@ async function resolveStaticFile(subPath) {
     if (!info.isFile()) return null;
     const ext = path.extname(fullPath).toLowerCase();
     const contentType = MIME_TYPES[ext] || 'application/octet-stream';
-    return { fullPath, contentType };
+    return { fullPath, contentType, size: info.size, mtimeMs: info.mtimeMs };
   } catch {
     return null;
   }
@@ -189,7 +204,10 @@ export async function apply(ctx) {
     };
 
     try {
-      const rejected = await connection.requestRejection(req);
+      const rejected =
+        typeof connection?.requestRejection === 'function'
+          ? await connection.requestRejection(req)
+          : (await connection?.admit?.(req))?.rejection;
       if (rejected !== undefined) return end(rejected);
       if (req.headers['sec-fetch-site'] === 'cross-site') return end(403);
 
@@ -203,7 +221,7 @@ export async function apply(ctx) {
 
       const subPath = parsed.pathname.slice(mount.length + 1);
 
-      // Serve static assets dynamically from dist/site/
+      // Serve static assets dynamically from dist/site/ with ETag + 304 Not Modified negotiated caching
       if (!subPath.startsWith('api/')) {
         if (req.method !== 'GET' && req.method !== 'HEAD') {
           return end(405, { allow: 'GET, HEAD' });
@@ -212,13 +230,25 @@ export async function apply(ctx) {
         if (!resolved) {
           return end(404);
         }
-        const body = await readFile(resolved.fullPath);
-        res.writeHead(200, {
-          'content-type': resolved.contentType,
-          'content-length': body.length,
+        const etag = buildWeakEtag(resolved.size, resolved.mtimeMs);
+        const lastModified = new Date(resolved.mtimeMs).toUTCString();
+        const staticHeaders = {
+          etag,
+          'last-modified': lastModified,
           'cache-control': 'private, no-cache',
+          vary: 'Accept-Encoding',
           'x-content-type-options': 'nosniff',
           'content-security-policy': "frame-ancestors 'self'",
+        };
+        if (matchesIfNoneMatch(req.headers['if-none-match'], etag)) {
+          res.writeHead(304, staticHeaders);
+          return res.end();
+        }
+        const body = await readFile(resolved.fullPath);
+        res.writeHead(200, {
+          ...staticHeaders,
+          'content-type': resolved.contentType,
+          'content-length': body.length,
         });
         return res.end(req.method === 'HEAD' ? undefined : body);
       }

@@ -181,6 +181,31 @@
     window.__w1212_toast_timer = setTimeout(() => el.classList.remove('show'), duration);
   }
 
+  function handleAuthExpired() {
+    if (STATE.authExpiredRedirecting) return;
+    STATE.authExpiredRedirecting = true;
+    toast('🔒 登录会话已过期，正在跳转登录页…', 4000);
+    let nextPath = '/';
+    try {
+      const topLoc = (window.top && window.top.location) ? window.top.location : window.location;
+      const cand = `${topLoc.pathname || '/'}${topLoc.search || ''}`;
+      if (cand.startsWith('/') && !cand.startsWith('//')) nextPath = cand;
+    } catch (_) {
+      const cand = `${window.location.pathname || '/'}${window.location.search || ''}`;
+      if (cand.startsWith('/') && !cand.startsWith('//')) nextPath = cand;
+    }
+    const loginUrl = `/login?next=${encodeURIComponent(nextPath)}`;
+    setTimeout(() => {
+      try {
+        if (window.top && window.top.location) {
+          window.top.location.href = loginUrl;
+          return;
+        }
+      } catch (_) {}
+      window.location.href = loginUrl;
+    }, 600);
+  }
+
   async function apiFetch(path, options = {}) {
     const cleanPath = String(path).replace(/^\/+/, '');
     const opts = { credentials: 'same-origin', ...options };
@@ -189,6 +214,9 @@
       opts.body = JSON.stringify(opts.body);
     }
     const resp = await fetch(cleanPath, opts);
+    if (resp.status === 401) {
+      handleAuthExpired();
+    }
     const ct = (resp.headers.get('content-type') || '').toLowerCase();
     let payload = null;
     if (ct.includes('application/json')) {
@@ -212,6 +240,10 @@
     try {
       if (startToast) toast(startToast, 3500);
       const resp = await fetch(cleanPath, { credentials: 'same-origin' });
+      if (resp.status === 401) {
+        handleAuthExpired();
+        throw new Error('登录会话已过期，请重新登录');
+      }
       if (!resp.ok) {
         let msg = `导出失败 (HTTP ${resp.status})`;
         try {
@@ -302,8 +334,17 @@
         return;
       }
 
+      // [LIFE-P1-4] Honor ?project=<id> URL deep-link directly without booting default demo first!
+      const urlProjId = (() => {
+        try {
+          return (new URLSearchParams(window.location.search).get('project') || '').trim();
+        } catch (_) {
+          return '';
+        }
+      })();
       const savedId = localStorage.getItem(STORAGE_PROJ_KEY);
-      const chosen = STATE.projects.find((p) => p.id === savedId)
+      const chosen = (urlProjId && STATE.projects.find((p) => p.id === urlProjId))
+        || STATE.projects.find((p) => p.id === savedId)
         || STATE.projects.find((p) => p.is_demo)
         || STATE.projects[0];
 
@@ -323,7 +364,27 @@
     } catch (_) {}
   }
 
+  async function flushPlateDirtyBeforeNav() {
+    if (
+      isPlateModeEnabled() &&
+      window.PlateBlockBridge &&
+      typeof window.PlateBlockBridge.flushAllDirty === 'function'
+    ) {
+      try {
+        return await window.PlateBlockBridge.flushAllDirty();
+      } catch (_) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   async function selectProject(projectId, opts = {}) {
+    // [RACE-01] Flush any dirty Plate edits on the previous project before switching
+    if (STATE.projectId && STATE.projectId !== projectId) {
+      await flushPlateDirtyBeforeNav();
+    }
+    STATE.stage2Token = (STATE.stage2Token || 0) + 1;
     STATE.projectId = projectId;
     STATE.project = STATE.projects.find((p) => p.id === projectId) || null;
     localStorage.setItem(STORAGE_PROJ_KEY, projectId);
@@ -379,112 +440,150 @@
   }
 
   async function loadProjectWorkspace() {
-    const tasks = await Promise.allSettled([
+    const myToken = (STATE.stage2Token = (STATE.stage2Token || 0) + 1);
+    const myProjId = STATE.projectId;
+
+    // [LIFE-P1-3] Stage 1: Critical-path 4 APIs ONLY so editor becomes interactive 60%+ faster!
+    const stage1 = await Promise.allSettled([
       apiFetch(projApi('slots')),
       apiFetch(projApi('chapters')),
       apiFetch(projApi('files')),
       apiFetch(projApi('refs')),
-      apiFetch(projApi('audit/lint')),
-      apiFetch(projApi('audit/rubrics')),
-      apiFetch(projApi('interfaces')),
-      apiFetch(projApi('audit/blind-review')),
-      apiFetch(projApi('ai/chat')),
-      apiFetch(projApi('ai/waves/status')),
-      apiFetch(projApi('tables')),
-      apiFetch(projApi('metrics/quality')),
-      apiFetch(projApi('charts')),
-      apiFetch(projApi('refs/precedence')),
-      apiFetch(projApi('settings/export')),
-      apiFetch(projApi('provenance')),
-      apiFetch(projApi('scope-options')),
-      apiFetch(projApi('schemes')),
-      apiFetch(projApi('import-docx-comments')),
     ]);
+    if (myToken !== STATE.stage2Token || STATE.projectId !== myProjId) return;
 
-    const val = (i) => (tasks[i].status === 'fulfilled' ? tasks[i].value : null);
+    const v1 = (i) => (stage1[i].status === 'fulfilled' ? stage1[i].value : null);
 
-    const slotsData = val(0);
+    const slotsData = v1(0);
     if (slotsData) applySlotsPayload(slotsData);
 
-    const chData = val(1);
+    const chData = v1(1);
     STATE.chapters = (chData && chData.chapters) || [];
 
-    const filesData = val(2);
+    const filesData = v1(2);
     applyFilesPayload(filesData);
 
-    const refsData = val(3);
+    const refsData = v1(3);
     if (refsData) {
       STATE.refs = refsData.refs || [];
       STATE.refElapsedMs = refsData.elapsed_ms ?? null;
       indexRefs(STATE.refs);
     }
 
-    const lintData = val(4);
-    if (lintData) STATE.lint = lintData;
-
-    const rubData = val(5);
-    STATE.rubrics = (rubData && rubData.rubrics) || [];
-
-    const ifaceData = val(6);
-    STATE.interfaces = (ifaceData && ifaceData.interfaces) || [];
-
-    const blindData = val(7);
-    STATE.blindReview = (blindData && blindData.review) || null;
-
-    const chatData = val(8);
-    STATE.chatMessages = (chatData && chatData.messages) || [];
-
-    const waveData = val(9);
-    STATE.waveJob = (waveData && waveData.job) || null;
-    if (STATE.waveJob && (STATE.waveJob.status === 'running' || STATE.waveJob.status === 'queued')) {
-      startWavePolling();
-    }
-
-    const tablesData = val(10);
-    STATE.standardTables = (tablesData && Array.isArray(tablesData.tables)) ? tablesData.tables : [];
-
-    const qualData = val(11);
-    STATE.qualityMetrics = qualData || null;
-
-    const chartsData = val(12);
-    STATE.standardCharts = (chartsData && Array.isArray(chartsData.charts)) ? chartsData.charts : [];
-
-    const precData = val(13);
-    STATE.refPrecedence = precData || null;
-
-    const expSetData = val(14);
-    STATE.exportSettings = (expSetData && (expSetData.settings || expSetData)) || null;
-    if (STATE.exportSettings && (STATE.exportSettings.default_export_mode === 'review' || STATE.exportSettings.default_export_mode === 'clean')) {
-      STATE.exportMode = STATE.exportSettings.default_export_mode;
-    }
-
-    const provData = val(15);
-    STATE.provenance = provData || null;
-
-    const scopeData = val(16);
-    STATE.scopeOptions = scopeData || null;
-
-    const schemesRes = val(17);
-    STATE.schemesData = schemesRes || null;
-
-    const commentsRes = val(18);
-    if (commentsRes && Array.isArray(commentsRes.comments)) {
-      STATE.importedComments = commentsRes.comments;
-      saveCachedComments(STATE.projectId, STATE.importedComments);
-    }
-
     // Choose initial chapter (prefer ch05 for Liangma-J demo, else first chapter)
     const defaultCh = STATE.chapters.find((c) => c.id === 'ch05' && STATE.project && STATE.project.is_demo)
       || STATE.chapters[0];
     if (defaultCh) {
-      await loadChapter(defaultCh.id, { skipViewSwitch: true });
+      await loadChapter(defaultCh.id, { skipViewSwitch: true, skipFlush: true });
     } else {
       STATE.activeChapter = null;
       STATE.blocks = [];
+      renderLeftRail();
+      renderVitals();
       renderEditor();
     }
+    // Render lightweight Stage 1 chrome (avoid redundant 2nd renderEditor!)
+    renderLensBar();
+    renderFactStrip();
+    renderParamsTable();
+    renderRefsList();
+    renderCopilotQuickChips();
+    syncDraftModeUi();
+    syncRibbonLockButton();
 
-    renderAllViews();
+    // [LIFE-P1-3] Stage 2: Deferred non-critical workspace hydration in 2 smooth background batches (+80ms)
+    setTimeout(async () => {
+      if (myToken !== STATE.stage2Token || STATE.projectId !== myProjId) return;
+      const batchA = await Promise.allSettled([
+        apiFetch(projApi('audit/lint')),
+        apiFetch(projApi('audit/rubrics')),
+        apiFetch(projApi('interfaces')),
+        apiFetch(projApi('ai/chat')),
+        apiFetch(projApi('charts')),
+        apiFetch(projApi('refs/precedence')),
+        apiFetch(projApi('settings/export')),
+      ]);
+      if (myToken !== STATE.stage2Token || STATE.projectId !== myProjId) return;
+      const va = (i) => (batchA[i].status === 'fulfilled' ? batchA[i].value : null);
+
+      const lintData = va(0);
+      if (lintData) STATE.lint = lintData;
+      const rubData = va(1);
+      if (rubData) STATE.rubrics = rubData.rubrics || [];
+      const ifaceData = va(2);
+      if (ifaceData) STATE.interfaces = ifaceData.interfaces || [];
+      const chatData = va(3);
+      if (chatData) STATE.chatMessages = chatData.messages || [];
+      const chartsData = va(4);
+      if (chartsData && Array.isArray(chartsData.charts)) {
+        STATE.standardCharts = chartsData.charts;
+        updateInlineChapterChartsStrip();
+        if (STATE.view === 'params') renderStandardCharts();
+      }
+      const precData = va(5);
+      if (precData) STATE.refPrecedence = precData;
+      const expSetData = va(6);
+      if (expSetData) {
+        STATE.exportSettings = expSetData.settings || expSetData;
+        if (STATE.exportSettings && (STATE.exportSettings.default_export_mode === 'review' || STATE.exportSettings.default_export_mode === 'clean')) {
+          STATE.exportMode = STATE.exportSettings.default_export_mode;
+        }
+      }
+      renderAuditPanel();
+      renderChatStream();
+      syncExportModeUi();
+      if (STATE.view === 'refs') renderRefsPrecedenceBar();
+
+      const batchB = await Promise.allSettled([
+        apiFetch(projApi('audit/blind-review')),
+        apiFetch(projApi('ai/waves/status')),
+        apiFetch(projApi('tables')),
+        apiFetch(projApi('metrics/quality')),
+        apiFetch(projApi('provenance')),
+        apiFetch(projApi('scope-options')),
+        apiFetch(projApi('schemes')),
+        apiFetch(projApi('import-docx-comments')),
+      ]);
+      if (myToken !== STATE.stage2Token || STATE.projectId !== myProjId) return;
+      const vb = (i) => (batchB[i].status === 'fulfilled' ? batchB[i].value : null);
+
+      const blindData = vb(0);
+      if (blindData) STATE.blindReview = blindData.review || null;
+      const waveData = vb(1);
+      if (waveData) {
+        STATE.waveJob = waveData.job || null;
+        if (STATE.waveJob && (STATE.waveJob.status === 'running' || STATE.waveJob.status === 'queued')) {
+          startWavePolling();
+        }
+      }
+      const tablesData = vb(2);
+      if (tablesData && Array.isArray(tablesData.tables)) STATE.standardTables = tablesData.tables;
+      const qualData = vb(3);
+      if (qualData) STATE.qualityMetrics = qualData;
+      const provData = vb(4);
+      if (provData) STATE.provenance = provData;
+      const scopeData = vb(5);
+      if (scopeData) STATE.scopeOptions = scopeData;
+      const schemesRes = vb(6);
+      if (schemesRes) STATE.schemesData = schemesRes;
+      const commentsRes = vb(7);
+      if (commentsRes && Array.isArray(commentsRes.comments)) {
+        STATE.importedComments = commentsRes.comments;
+        saveCachedComments(myProjId, STATE.importedComments);
+      }
+
+      renderVitals();
+      renderBlindReview();
+      renderQualityMetrics();
+      renderDocxCommentsList();
+      updateProvenanceCounts();
+      if (STATE.view === 'params') {
+        renderStandardTables();
+        renderSchemesView();
+      }
+      if (STATE.view === 'progress') renderProgressView();
+      if (STATE.rightTab === 'inspector' && STATE.provActiveCat === 'other') renderOtherProvenance();
+    }, 80);
   }
 
   function applySlotsPayload(data) {
@@ -540,29 +639,44 @@
           else STATE.userEditedBlocks.delete(bid);
         },
         onSaveBlock: async (bid, cleanHtml, meta) => {
-          const blk = STATE.blocks.find((b) => b.id === bid);
-          if (!blk || blk.is_collapsed) return;
-          STATE.dirtySnapshots[bid] = cleanHtml;
-          STATE.userEditedBlocks.delete(bid);
+          const targetProjectId = (meta && meta.projectId) || STATE.projectId;
+          if (!targetProjectId) return false;
+          const isCurrentProject = targetProjectId === STATE.projectId;
+          const blk = isCurrentProject ? STATE.blocks.find((b) => b.id === bid) : null;
+          if (blk && blk.is_collapsed) return true;
+          const explicitLocked = (meta && typeof meta.locked === 'boolean')
+            ? meta.locked
+            : Boolean(blk && blk.locked);
           try {
-            // Preserve explicit block lock state so editing/undo/redo/paste/AI never mid-edit self-locks!
-            const body = { html_content: cleanHtml, locked: Boolean(blk.locked) };
+            // [RACE-01 / RACE-02] Use captured projectId + locked; NEVER silently drop or prematurely clear dirty!
+            const body = { html_content: cleanHtml, locked: explicitLocked };
             if (meta && Array.isArray(meta.slotKeys)) body.slot_keys = meta.slotKeys;
             if (meta && Array.isArray(meta.refIds)) body.ref_ids = meta.refIds;
-            const res = await apiFetch(projApi(`blocks/${encodeURIComponent(bid)}`), {
-              method: 'PATCH',
-              body,
-            });
-            if (res && res.block) replaceLocalBlock(res.block);
-            if (res && res.vitals) STATE.vitals = { ...STATE.vitals, ...res.vitals };
-            renderVitals();
-            syncRibbonLockButton();
-            fetchQualityMetrics(false);
-            fetchProvenance();
+            const res = await apiFetch(
+              `api/projects/${encodeURIComponent(targetProjectId)}/blocks/${encodeURIComponent(bid)}`,
+              { method: 'PATCH', body }
+            );
+            if (isCurrentProject) {
+              STATE.dirtySnapshots[bid] = cleanHtml;
+              STATE.userEditedBlocks.delete(bid);
+              if (res && res.block && STATE.blocks.some((b) => b.id === res.block.id)) {
+                replaceLocalBlock(res.block);
+              }
+              if (res && res.vitals) STATE.vitals = { ...STATE.vitals, ...res.vitals };
+              renderVitals();
+              syncRibbonLockButton();
+              fetchQualityMetrics(false);
+              fetchProvenance();
+            }
             toast('✓ 已实时保存正文编辑（点击 🔒 可锁定防 AI 覆盖）');
+            return true;
           } catch (err) {
             toast(`保存段落失败：${err.message}`, 3500);
+            return false;
           }
+        },
+        onAuthExpired: () => {
+          handleAuthExpired();
         },
         onSlotClick: (slotKey) => {
           if (slotKey) inspectSlot(slotKey);
@@ -667,6 +781,10 @@
 
   async function loadChapter(chapterId, opts = {}) {
     if (!chapterId) return;
+    // [RACE-01] Flush any unsaved Plate edits BEFORE switching/reloading chapters!
+    if (!opts.skipFlush && STATE.activeChapterId) {
+      await flushPlateDirtyBeforeNav();
+    }
     STATE.activeChapterId = chapterId;
     if (!opts.skipViewSwitch && STATE.view !== 'editor') {
       switchView('editor', { skipReload: true });
@@ -2496,6 +2614,7 @@
       </div>
       ${renderChapterInterfacesBanner()}
       ${blocksHtml || `<div class="info-card empty-hint">本章暂无正文段落。点击右上角「✨ AI 写本章」生成符合 304 号文与强条规范的初稿，或点击「＋ 新增段落」手动编写。</div>`}
+      <div id="ch-charts-strip-host">${renderChapterInlineChartsStrip(ch.id)}</div>
     `;
 
     // Sync dirty snapshots (native mode) OR mount/sync Plate AI micro-editors (Plate mode)
@@ -2668,6 +2787,8 @@
   }
 
   async function toggleBlockLock(blockId) {
+    // [RACE-03] Flush unsaved Plate edits BEFORE toggling lock so locked view NEVER flashes stale text!
+    await flushPlateDirtyBeforeNav();
     const block = STATE.blocks.find((b) => b.id === blockId);
     if (!block) return;
     const nextLocked = !block.locked;
@@ -2697,6 +2818,7 @@
 
   async function batchLockChapter(action) {
     if (!STATE.projectId || !STATE.activeChapterId || STATE.isBatchLocking) return;
+    await flushPlateDirtyBeforeNav();
     STATE.isBatchLocking = true;
     const btn = action === 'unlock_all' ? $('btn-chapter-unlock-all') : $('btn-chapter-lock-ready');
     if (btn) btn.disabled = true;
@@ -2804,6 +2926,7 @@
   }
 
   async function aiRewriteBlankBlock(blockId) {
+    await flushPlateDirtyBeforeNav();
     const btn = $(`btn-blank-ai-${blockId}`);
     if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> AI 补全中…'; }
     toast('正在调用 AI 结合已确认槽位与强条定向补全本段…', 5000);
@@ -2988,6 +3111,7 @@
 
   async function triggerWriteCurrentChapter() {
     if (!STATE.activeChapterId || STATE.isWritingChapter) return;
+    await flushPlateDirtyBeforeNav();
     STATE.isWritingChapter = true;
     const mode = STATE.draftMode || 'full';
     const modeLabel = mode === 'detailed' ? '报批详稿（分节深化）' : '精炼初稿';
@@ -3950,6 +4074,61 @@
       STATE.standardCharts = (res && Array.isArray(res.charts)) ? res.charts : [];
       renderStandardCharts();
     } catch (_) {}
+  }
+
+  function renderChapterInlineChartsStrip(chId) {
+    if (!chId) return '';
+    const charts = (STATE.standardCharts || []).filter(
+      (c) => String(c.chapter_id || '').toLowerCase() === String(chId).toLowerCase()
+    );
+    if (!charts.length) return '';
+    return `
+      <details class="ch-charts-strip" id="ch-charts-strip-${escAttr(chId)}" open>
+        <summary class="ch-charts-summary">
+          <span>📊 本章配套工程图表预览（${charts.length} 幅 · 同步嵌入导出 Word）</span>
+          <span style="font-size:11px;color:var(--ink-3);font-weight:500;">点击缩略图放大查看</span>
+        </summary>
+        <div class="ch-charts-grid">
+          ${charts.map((c) => {
+            const pngPath = c.png_url
+              ? String(c.png_url).replace(/^\/?(apps\/1212zz-writing\/)?/, '')
+              : projApi(`charts/${encodeURIComponent(c.id)}.png`);
+            const label = `${c.fig_no || c.id} ${c.title || ''}`.trim();
+            const thumbSrc = c.svg
+              ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(String(c.svg))}`
+              : pngPath;
+            return `
+              <div class="ch-chart-card">
+                <div class="ch-chart-head">
+                  <span class="pill ok">${escHtml(c.fig_no || c.id)}</span>
+                  <span class="ch-chart-title" title="${escAttr(label)}">${escHtml(c.title || c.id)}</span>
+                  <button class="btn btn-xs" onclick="downloadBinary('${escJsArg(pngPath)}', '${escJsArg((c.fig_no || c.id) + '.png')}')">PNG</button>
+                </div>
+                <div class="ch-chart-img-wrap" onclick="openChartLightbox('${escJsArg(pngPath)}', '${escJsArg(label)}')">
+                  <img class="ch-chart-thumb" loading="lazy" src="${escAttr(thumbSrc)}" alt="${escAttr(label)}" />
+                </div>
+              </div>`;
+          }).join('')}
+        </div>
+      </details>`;
+  }
+
+  function updateInlineChapterChartsStrip() {
+    const host = $('ch-charts-strip-host');
+    if (!host || !STATE.activeChapterId) return;
+    host.innerHTML = renderChapterInlineChartsStrip(STATE.activeChapterId);
+  }
+
+  function openChartLightbox(pngPath, title) {
+    $('modal-title').textContent = `📊 ${title || '工程统计图预览'}`;
+    $('modal-body').innerHTML = `
+      <div style="text-align:center;padding:6px 0;">
+        <img src="${escAttr(pngPath)}" alt="${escAttr(title || '')}" style="max-width:100%;max-height:70vh;border-radius:10px;border:1px solid rgba(20,21,21,0.1);background:#fff;" />
+      </div>`;
+    $('modal-foot').innerHTML = `
+      <button class="btn btn-slate" onclick="downloadBinary('${escJsArg(pngPath)}', '${escJsArg((title || 'chart') + '.png')}')">⬇ 下载高清 PNG</button>
+      <button class="btn btn-dark" onclick="closeModal()">关闭</button>`;
+    openModal();
   }
 
   function renderStandardCharts() {
@@ -8247,13 +8426,32 @@
                   ${bDiffs.map((bd) => {
                     const stCls = bd.status === 'added' ? 'green' : (bd.status === 'removed' ? 'err' : 'warn');
                     const stTxt = bd.status === 'added' ? '当前新增' : (bd.status === 'removed' ? '当前已删' : '内容变动');
+                    const diffLines = Array.isArray(bd.diff_lines) ? bd.diff_lines : [];
+                    const removedLines = Array.isArray(bd.removed_lines) ? bd.removed_lines : [];
+                    const addedLines = Array.isArray(bd.added_lines) ? bd.added_lines : [];
+                    let proseDiffHtml = '';
+                    if (diffLines.length) {
+                      const shown = diffLines.slice(0, 24);
+                      proseDiffHtml = `<div class="snap-diff-lines">${shown.map((ln) => {
+                        const s = String(ln || '');
+                        const cls = s.startsWith('+') && !s.startsWith('+++')
+                          ? 'add'
+                          : (s.startsWith('-') && !s.startsWith('---') ? 'del' : (s.startsWith('@@') ? 'hunk' : 'ctx'));
+                        return `<div class="snap-diff-line ${cls}">${escHtml(s)}</div>`;
+                      }).join('')}${diffLines.length > 24 ? `<div class="snap-diff-line hunk">… 另有 ${diffLines.length - 24} 行变动</div>` : ''}</div>`;
+                    } else if (removedLines.length || addedLines.length) {
+                      proseDiffHtml = `<div class="snap-diff-lines">${removedLines.slice(0, 10).map((ln) => `<div class="snap-diff-line del">- ${escHtml(ln)}</div>`).join('')}${addedLines.slice(0, 10).map((ln) => `<div class="snap-diff-line add">+ ${escHtml(ln)}</div>`).join('')}</div>`;
+                    }
                     return `
-                      <div class="snap-diff-row">
-                        <span>${escHtml(bd.chapter_id || '')} · <strong>${escHtml(bd.title || bd.block_id)}</strong></span>
-                        <span style="display:inline-flex;gap:5px;align-items:center;">
-                          <span class="pill ${stCls}">${stTxt}</span>
-                          <span style="color:var(--ink-3);font-size:11px;">快照 ${bd.snap_chars ?? 0}字 → 当前 ${bd.current_chars ?? 0}字</span>
-                        </span>
+                      <div class="snap-diff-block-item">
+                        <div class="snap-diff-row">
+                          <span>${escHtml(bd.chapter_id || '')} · <strong>${escHtml(bd.title || bd.block_id)}</strong></span>
+                          <span style="display:inline-flex;gap:5px;align-items:center;">
+                            <span class="pill ${stCls}">${stTxt}</span>
+                            <span style="color:var(--ink-3);font-size:11px;">快照 ${bd.snap_chars ?? 0}字 → 当前 ${bd.current_chars ?? 0}字</span>
+                          </span>
+                        </div>
+                        ${proseDiffHtml}
                       </div>`;
                   }).join('')}
                 </div>` : ''}
@@ -8674,6 +8872,13 @@
   }
 
   function bindGlobalEvents() {
+    // [RACE-01] Best-effort flush of dirty Plate edits before tab/page unload
+    window.addEventListener('beforeunload', () => {
+      if (isPlateModeEnabled() && window.PlateBlockBridge && typeof window.PlateBlockBridge.flushAllDirty === 'function') {
+        try { window.PlateBlockBridge.flushAllDirty(); } catch (_) {}
+      }
+    });
+
     // Prevent mousedown on atomic SlotChip / CitationPill from focusing/blurring parent contenteditable
     document.addEventListener('mousedown', (e) => {
       const atomic = e.target.closest ? e.target.closest('.slot-chip, .cite-pill') : null;
@@ -9032,6 +9237,7 @@
     cancelRestoreSnapshot,
     confirmRestoreSnapshot,
     closeModal,
+    openChartLightbox,
     jumpToBlock,
     jumpToNextPending,
     closeSelBubble,

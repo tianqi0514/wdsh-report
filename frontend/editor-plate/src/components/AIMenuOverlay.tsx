@@ -497,6 +497,7 @@ export function AIMenuOverlay({
           value={promptInput}
           onChange={(e) => setPromptInput(e.target.value)}
           onKeyDown={(e) => {
+            if (e.nativeEvent?.isComposing || (e as any).keyCode === 229) return;
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault();
               submitCommand();

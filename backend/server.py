@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import email.parser
 import email.policy
+import hashlib
 import html as html_lib
 import json
 import math
@@ -12,6 +13,7 @@ import os
 import re
 import signal
 import sys
+import threading
 import time
 import urllib.parse
 from html.parser import HTMLParser
@@ -713,6 +715,9 @@ class WorkbenchApp:
         self.config = config
         self.db = WorkbenchDB(config)
         self.standards_graph = StandardsGraphEngine(config.packs_dir)
+        self._read_cache_lock = threading.Lock()
+        self._read_cache: Dict[Tuple[str, str], Tuple[int, str, bytes]] = {}
+        self._read_cache_max = 256
         if ai_engine is not None:
             self.ai = ai_engine
         elif AIEngine is not None:
@@ -722,6 +727,54 @@ class WorkbenchApp:
 
         if auto_seed_demo:
             self.db.ensure_demo_seeded()
+
+    def invalidate_project_cache(self, project_id: str) -> None:
+        pid = str(project_id)
+        self.db.bump_project_rev(pid)
+        with self._read_cache_lock:
+            stale_keys = [k for k in self._read_cache if k[0] == pid]
+            for k in stale_keys:
+                self._read_cache.pop(k, None)
+
+    def _cached_json_get(
+        self,
+        proj: Dict[str, Any],
+        cache_key: str,
+        compute_fn: Any,
+    ) -> Tuple[int, str, bytes, Dict[str, str]]:
+        """Serve pure-computation read-only GET endpoints from project_rev-versioned RAM cache."""
+        pid = str(proj["id"])
+        rev = self.db.get_project_rev(pid)
+        upd_at = str(proj.get("updated_at") or "")
+        full_key = (pid, cache_key)
+        with self._read_cache_lock:
+            hit = self._read_cache.get(full_key)
+            if hit is not None and hit[0] == rev and hit[1] == upd_at:
+                return (
+                    200,
+                    "application/json; charset=utf-8",
+                    hit[2],
+                    {"Cache-Control": "no-store", "X-Read-Cache": "HIT"},
+                )
+
+        data = compute_fn()
+        payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        # Double-check project_rev after compute so an in-flight write can never be overwritten with stale data
+        if self.db.get_project_rev(pid) == rev:
+            with self._read_cache_lock:
+                if len(self._read_cache) >= self._read_cache_max:
+                    try:
+                        oldest = next(iter(self._read_cache))
+                        self._read_cache.pop(oldest, None)
+                    except StopIteration:
+                        pass
+                self._read_cache[full_key] = (rev, upd_at, payload)
+        return (
+            200,
+            "application/json; charset=utf-8",
+            payload,
+            {"Cache-Control": "no-store", "X-Read-Cache": "MISS"},
+        )
 
     def _require_project(self, project_id: str) -> Dict[str, Any]:
         proj = self.db.get_project(project_id)
@@ -1232,7 +1285,31 @@ class WorkbenchApp:
                     self.db.set_block_suggestion(project_id, bid, s_obj)
                     sug_by_bid[bid] = (s_obj, True, merged_fb)
 
+        # Preload existing Plate inline discussions for idempotent, non-destructive bidirectional sync
+        existing_discussions = self.db.list_discussions(project_id)
+        existing_by_id: Dict[str, Dict[str, Any]] = {
+            str(d.get("id") or ""): d for d in existing_discussions if d.get("id")
+        }
+        existing_texts_by_block: Dict[str, Dict[str, str]] = {}
+        for d in existing_discussions:
+            d_bid = str(d.get("block_id") or "").strip()
+            d_id = str(d.get("id") or "").strip()
+            if not d_id:
+                continue
+            bmap = existing_texts_by_block.setdefault(d_bid, {})
+            all_lines: List[str] = []
+            for cm in d.get("comments") or []:
+                if isinstance(cm, dict):
+                    t_norm = re.sub(r"\s+", " ", str(cm.get("text") or cm.get("content") or "")).strip()
+                    if t_norm:
+                        bmap.setdefault(t_norm, d_id)
+                        all_lines.append(t_norm)
+            if all_lines:
+                bmap.setdefault(" ".join(all_lines), d_id)
+
         results: List[Dict[str, Any]] = []
+        synced_discussions_count = 0
+        synced_discussion_ids: List[str] = []
         for item in matched:
             bid = item["block_id"]
             suggestion_obj, suggestion_created, fb_reason = sug_by_bid.get(bid, (None, False, ""))
@@ -1252,12 +1329,92 @@ class WorkbenchApp:
                     "ai_fallback_reason": fb_reason,
                 },
             )
+
+            # Sync imported Word comment idempotently into block_discussions (never clobber existing Plate discussions)
+            raw_cmt_text = str(item.get("comment_text") or "").strip()
+            is_resolved = raw_cmt_text.startswith("[已解决]")
+            clean_cmt_text = re.sub(r"^\[已解决\]\s*", "", raw_cmt_text).strip() or raw_cmt_text
+            raw_lines = [ln.strip() for ln in clean_cmt_text.splitlines() if ln.strip()]
+            primary_text = raw_lines[0] if raw_lines else clean_cmt_text
+            norm_primary = re.sub(r"\s+", " ", primary_text).strip()
+            norm_full = re.sub(r"\s+", " ", clean_cmt_text).strip()
+
+            sig = "|".join(
+                [
+                    str(item.get("chapter_id") or "").strip(),
+                    str(bid or "").strip(),
+                    str(item.get("author") or "").strip(),
+                    norm_primary,
+                ]
+            )
+            stable_disc_id = "disc_docx_" + hashlib.sha256(sig.encode("utf-8")).hexdigest()[:12]
+
+            blk_existing_map = existing_texts_by_block.get(str(bid or "").strip(), {})
+            discussion_id = ""
+            discussion_created = False
+            if stable_disc_id in existing_by_id:
+                discussion_id = stable_disc_id
+            elif norm_primary and norm_primary in blk_existing_map:
+                discussion_id = blk_existing_map[norm_primary]
+            elif norm_full and norm_full in blk_existing_map:
+                discussion_id = blk_existing_map[norm_full]
+            elif norm_primary:
+                cmt_entries: List[Dict[str, Any]] = [
+                    {
+                        "id": f"cmt_{stable_disc_id}_0",
+                        "author": str(item.get("author") or "审校专家").strip() or "审校专家",
+                        "text": primary_text,
+                        "created_at": str(item.get("date") or utc_now()),
+                        "source": "docx_import",
+                        "filename": filename,
+                    }
+                ]
+                for r_idx, extra_ln in enumerate(raw_lines[1:], start=1):
+                    m_rep = re.match(r"^↳\s*([^：:]+)[：:]\s*(.+)$", extra_ln)
+                    if m_rep:
+                        r_auth, r_body = m_rep.group(1).strip(), m_rep.group(2).strip()
+                    else:
+                        r_auth, r_body = str(item.get("author") or "审校专家").strip() or "审校专家", extra_ln
+                    if r_body:
+                        cmt_entries.append(
+                            {
+                                "id": f"cmt_{stable_disc_id}_{r_idx}",
+                                "author": r_auth,
+                                "text": r_body,
+                                "created_at": str(item.get("date") or utc_now()),
+                                "source": "docx_import",
+                                "filename": filename,
+                            }
+                        )
+                created_disc = self.db.create_discussion(
+                    project_id,
+                    {
+                        "id": stable_disc_id,
+                        "chapter_id": item["chapter_id"],
+                        "block_id": bid,
+                        "anchor_text": str(item.get("anchor_text") or "")[:600],
+                        "resolved": is_resolved,
+                        "comments": cmt_entries,
+                    },
+                )
+                discussion_id = str(created_disc.get("id") or stable_disc_id)
+                discussion_created = True
+                synced_discussions_count += 1
+                synced_discussion_ids.append(discussion_id)
+                existing_by_id[discussion_id] = created_disc
+                bmap = existing_texts_by_block.setdefault(str(bid or "").strip(), {})
+                bmap[norm_primary] = discussion_id
+                if norm_full:
+                    bmap[norm_full] = discussion_id
+
             results.append(
                 {
                     **item,
                     "id": persisted["id"],
                     "status": persisted.get("status", "pending"),
                     "suggestion_id": persisted.get("suggestion_id", ""),
+                    "discussion_id": discussion_id,
+                    "discussion_created": discussion_created,
                     "ai_fallback_reason": fb_reason,
                     "suggestion_created": suggestion_created,
                     "suggestion": suggestion_obj,
@@ -1266,6 +1423,8 @@ class WorkbenchApp:
 
         return {
             "imported_count": len(results),
+            "synced_discussions_count": synced_discussions_count,
+            "synced_discussion_ids": synced_discussion_ids,
             "filename": filename,
             "comments": results,
         }
@@ -1281,6 +1440,25 @@ class WorkbenchApp:
         body: bytes,
     ) -> Tuple[int, str, bytes, Dict[str, str]]:
         """Dispatch REST API request; returns (status_code, content_type, body_bytes, extra_headers)."""
+        try:
+            return self._handle_api_inner(method, raw_path, query, headers, body)
+        finally:
+            if method in {"POST", "PUT", "PATCH", "DELETE"}:
+                p_clean = raw_path
+                if p_clean.startswith("/apps/1212zz-writing/"):
+                    p_clean = p_clean[len("/apps/1212zz-writing") :]
+                m_mut = re.match(r"^/api/projects/([^/]+)", p_clean)
+                if m_mut:
+                    self.invalidate_project_cache(urllib.parse.unquote(m_mut.group(1)))
+
+    def _handle_api_inner(
+        self,
+        method: str,
+        raw_path: str,
+        query: Dict[str, List[str]],
+        headers: Dict[str, str],
+        body: bytes,
+    ) -> Tuple[int, str, bytes, Dict[str, str]]:
         # Strip optional plugin mount prefix so both /api/* and /apps/1212zz-writing/api/* work
         path = raw_path
         if path.startswith("/apps/1212zz-writing/"):
@@ -1416,32 +1594,36 @@ class WorkbenchApp:
 
         # ---- v0.7.0 PROVENANCE & SCOPED UPLOAD OPTIONS ----
         if sub == "/provenance" and method == "GET":
-            self._require_project(pid)
+            proj = self._require_project(pid)
             category = (query.get("category", ["all"])[0] or "all").strip()
             slot_key = (query.get("slot_key", [""])[0] or "").strip() or None
             code = (query.get("code", [""])[0] or "").strip() or None
             clause = (query.get("clause", [""])[0] or "").strip() or None
             block_id = (query.get("block_id", [""])[0] or "").strip() or None
-            prov = provenance_mod.build_project_provenance(
-                self.db,
-                pid,
-                category=category,
-                slot_key=slot_key,
-                code=code,
-                clause=clause,
-                block_id=block_id,
-                standards_graph=self.standards_graph,
+            cache_k = f"provenance|{category}|{slot_key or ''}|{code or ''}|{clause or ''}|{block_id or ''}"
+            return self._cached_json_get(
+                proj,
+                cache_k,
+                lambda: provenance_mod.build_project_provenance(
+                    self.db,
+                    pid,
+                    category=category,
+                    slot_key=slot_key,
+                    code=code,
+                    clause=clause,
+                    block_id=block_id,
+                    standards_graph=self.standards_graph,
+                ),
             )
-            return _ok(prov)
 
         if sub == "/scope-options" and method == "GET":
-            self._require_project(pid)
-            return _ok(self.db.get_scope_options(pid))
+            proj = self._require_project(pid)
+            return self._cached_json_get(proj, "scope-options", lambda: self.db.get_scope_options(pid))
 
         # ---- v0.8.0 WHAT-IF MULTI-SCHEME COMPARATOR ----
         if sub == "/schemes" and method == "GET":
-            self._require_project(pid)
-            return _ok(schemes_mod.evaluate_schemes(self.db, pid))
+            proj = self._require_project(pid)
+            return self._cached_json_get(proj, "schemes", lambda: schemes_mod.evaluate_schemes(self.db, pid))
 
         if sub == "/schemes" and method == "POST":
             self._require_project(pid)
@@ -1847,21 +2029,29 @@ class WorkbenchApp:
 
         if sub == "/tables" and method == "GET":
             proj = self._require_project(pid)
-            slots = self.db.list_slots(pid)
-            vitals = calc_mod.compute_vitals(self.db, pid)
-            refs = self.db.list_refs(pid)
-            tables = calc_mod.build_standard_tables(
-                slots,
-                vitals=vitals,
-                refs=refs,
-                pack_id=proj.get("pack_id") or "edu-school",
-            )
-            return _ok({"tables": tables, "vitals": vitals})
+
+            def _compute_tables() -> Dict[str, Any]:
+                slots = self.db.list_slots(pid)
+                vitals = calc_mod.compute_vitals(self.db, pid)
+                refs = self.db.list_refs(pid)
+                tables = calc_mod.build_standard_tables(
+                    slots,
+                    vitals=vitals,
+                    refs=refs,
+                    pack_id=proj.get("pack_id") or "edu-school",
+                )
+                return {"tables": tables, "vitals": vitals}
+
+            return self._cached_json_get(proj, "tables", _compute_tables)
 
         # ---- DETERMINISTIC CHARTS (SVG + HIGH-DPI PNG) ----
         if sub == "/charts" and method == "GET":
-            self._require_project(pid)
-            return _ok(charts_mod.build_project_charts(self.db, pid, include_png_bytes=False))
+            proj = self._require_project(pid)
+            return self._cached_json_get(
+                proj,
+                "charts",
+                lambda: charts_mod.build_project_charts(self.db, pid, include_png_bytes=False),
+            )
 
         m_chart_png = re.match(r"^/charts/([A-Za-z0-9_\-]+?)(?:\.png)?$", sub, flags=re.IGNORECASE)
         if m_chart_png and method == "GET":
@@ -1935,8 +2125,12 @@ class WorkbenchApp:
             )
 
         if sub == "/import-docx-comments" and method == "GET":
-            self._require_project(pid)
-            return _ok({"comments": self.db.list_imported_comments(pid)})
+            proj = self._require_project(pid)
+            return self._cached_json_get(
+                proj,
+                "import-docx-comments",
+                lambda: {"comments": self.db.list_imported_comments(pid)},
+            )
 
         if sub == "/import-docx-comments" and method == "POST":
             self._require_project(pid)

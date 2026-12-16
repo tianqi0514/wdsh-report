@@ -197,12 +197,13 @@ export interface BuildEditorPluginsOptions {
   projectId: string;
   chapterId: string;
   blockId: string;
-  locked: boolean;
+  lockedRef: React.MutableRefObject<boolean>;
+  isComposingRef: React.MutableRefObject<boolean>;
   onTriggerAiMenu?: () => void;
 }
 
 export function buildFull34KitPlugins(opts: BuildEditorPluginsOptions): any[] {
-  const { projectId, chapterId, blockId, locked } = opts;
+  const { projectId, chapterId, blockId, lockedRef, isComposingRef } = opts;
   const copilotApi = `api/projects/${encodeURIComponent(projectId)}/ai/plate-copilot`;
 
   return [
@@ -352,7 +353,7 @@ export function buildFull34KitPlugins(opts: BuildEditorPluginsOptions): any[] {
     AIChatPlugin,
     CopilotPlugin.configure(({ api, editor }: any) => ({
       options: {
-        debounceDelay: 500,
+        debounceDelay: 450,
         completeOptions: {
           api: copilotApi,
           credentials: 'same-origin',
@@ -377,7 +378,7 @@ export function buildFull34KitPlugins(opts: BuildEditorPluginsOptions): any[] {
           },
         },
         autoTriggerQuery: ({ editor: ed }: any) => {
-          if (locked) return false;
+          if (lockedRef.current || isComposingRef.current) return false;
           if (ed.getOptions?.({ key: 'copilot' })?.suggestionText) return false;
           if (!ed?.selection) return false;
           if (ed.api?.isExpanded?.()) return false;
@@ -385,17 +386,18 @@ export function buildFull34KitPlugins(opts: BuildEditorPluginsOptions): any[] {
           const blockAbove = ed.api?.block?.();
           if (!blockAbove || !blockAbove[0]) return false;
           const text = String(ed.api?.string?.(blockAbove[1]) || '').trim();
-          return text.length >= 8;
+          return text.length >= 6;
         },
         triggerQuery: ({ editor: ed }: any) => {
-          if (locked) return false;
+          if (lockedRef.current || isComposingRef.current) return false;
+          if (ed.getOptions?.({ key: 'copilot' })?.suggestionText) return false;
           if (!ed?.selection) return false;
           if (ed.api?.isExpanded?.()) return false;
           if (!ed.api?.isAt?.({ end: true })) return false;
           const blockAbove = ed.api?.block?.();
           if (!blockAbove || !blockAbove[0]) return false;
           const text = String(ed.api?.string?.(blockAbove[1]) || '').trim();
-          return text.length >= 8;
+          return text.length >= 6;
         },
         getPrompt: ({ editor: ed }: any) => {
           try {

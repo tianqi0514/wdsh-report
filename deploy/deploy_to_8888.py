@@ -18,6 +18,7 @@ Safety guarantees:
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import os
@@ -37,6 +38,8 @@ PLUGIN_NAME = "workdsh-plugin-1212zz-writing"
 DEFAULT_HOST = os.environ.get("W1212_SSH_HOST", "").strip()
 DEFAULT_USER = os.environ.get("W1212_SSH_USER", "root").strip() or "root"
 DEFAULT_PASS = os.environ.get("W1212_SSH_PASS", "")
+DEFAULT_AUTH_USER = (os.environ.get("W1212_AUTH_USER") or os.environ.get("AUTH_BOOTSTRAP_USER") or "").strip()
+DEFAULT_AUTH_PASS = os.environ.get("W1212_AUTH_PASS") or os.environ.get("AUTH_BOOTSTRAP_PASSWORD") or ""
 
 REMOTE_STAGE_ROOT = "/srv/1212zz-writing"
 REMOTE_DSH_HOME = "/srv/kenlin-dsh-docker/data/dsh"
@@ -207,14 +210,16 @@ def build_plugin_bundle(out_dir: Path, version_override: Optional[str] = None) -
         return ti
 
     npm_tgz = out_dir / f"{PLUGIN_NAME}-npm.tgz"
-    with tarfile.open(npm_tgz, "w:gz", format=tarfile.USTAR_FORMAT) as tf:
-        for p in sorted(pkg_dir.rglob("*")):
-            if not p.is_file():
-                continue
-            if "__pycache__" in p.parts or p.name.endswith((".pyc", ".pyo")) or p.name.startswith("._"):
-                continue
-            rel = p.relative_to(pkg_dir)
-            tf.add(p, arcname=f"package/{rel.as_posix()}", filter=_clean_tarinfo)
+    with npm_tgz.open("wb") as raw_out:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw_out, mtime=0) as gz_out:
+            with tarfile.open(fileobj=gz_out, mode="w", format=tarfile.USTAR_FORMAT) as tf:
+                for p in sorted(pkg_dir.rglob("*")):
+                    if not p.is_file():
+                        continue
+                    if "__pycache__" in p.parts or p.name.endswith((".pyc", ".pyo")) or p.name.startswith("._"):
+                        continue
+                    rel = p.relative_to(pkg_dir)
+                    tf.add(p, arcname=f"package/{rel.as_posix()}", filter=_clean_tarinfo)
 
     tgz_size_bytes = npm_tgz.stat().st_size
     max_tgz_bytes = 20 * 1024 * 1024  # 20 MB ceiling for WorkDSH offline workbench archive
@@ -279,6 +284,7 @@ class SSHClient:
 
 REMOTE_DEPLOY_HELPER = r'''
 import hashlib
+import http.cookiejar
 import json
 import os
 import re
@@ -289,11 +295,14 @@ import sys
 import tarfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
 
 ARGS = json.loads(sys.argv[1])
+AUTH_USER = globals().get("_INJECTED_AUTH_USER", "")
+AUTH_PASS = globals().get("_INJECTED_AUTH_PASS", "")
 PLUGIN_NAME = ARGS["plugin_name"]
 TGZ_PATH = Path(ARGS["remote_tgz"])
 TGZ_SHA256 = ARGS["tgz_sha256"]
@@ -365,22 +374,191 @@ def wait_container_healthy(timeout_s: int = 210) -> str:
     raise RuntimeError(f"kenlin-dsh did not become healthy within {timeout_s}s (last={last_status})")
 
 
-def verify_workbench_http(timeout_s: int = 60) -> dict:
-    """Authenticate via Platform() and verify /apps/1212zz-writing/ and /api/health return 200."""
+def probe_internal_engine_health(timeout_s: int = 45) -> dict:
+    """Directly verify the 1212zz internal Python backend inside kenlin-dsh on 127.0.0.1:18912."""
     deadline = time.time() + timeout_s
+    last_err = None
+    probe_py = (
+        "import json, urllib.request; "
+        "r = urllib.request.urlopen('http://127.0.0.1:18912/api/health', timeout=8); "
+        "print(r.read().decode('utf-8'))"
+    )
+    while time.time() < deadline:
+        try:
+            raw = subprocess.check_output(
+                [
+                    "docker", "exec", "kenlin-dsh",
+                    "/app/knowledge/knowledge-processing-expert/.venv/bin/python", "-B", "-c", probe_py,
+                ],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=12,
+            ).strip()
+            data = json.loads(raw)
+            if isinstance(data, dict) and data.get("ok") is True:
+                return data
+            last_err = f"unexpected internal health: {raw[:200]}"
+        except Exception as exc:
+            last_err = str(exc)
+        time.sleep(2.0)
+    raise RuntimeError(f"Internal 1212zz engine health probe failed (127.0.0.1:18912): {last_err}")
+
+
+def probe_auth_gateway(timeout_s: int = 45) -> dict:
+    """Verify kenlin-auth-gateway health, post-restart token auto-heal, 302 login gate, and optional login flow."""
+    try:
+        raw_info = subprocess.check_output(["docker", "inspect", "kenlin-auth-gateway"], text=True, timeout=10)
+        info = json.loads(raw_info)[0]
+    except Exception:
+        return {"present": False}
+
+    nets = (info.get("NetworkSettings") or {}).get("Networks") or {}
+    gw_ip = next((n.get("IPAddress") for n in nets.values() if isinstance(n, dict) and n.get("IPAddress")), "")
+    if not gw_ip:
+        raise RuntimeError("kenlin-auth-gateway container has no reachable bridge IP")
+
+    gw_base = f"http://{gw_ip}:8888"
+    no_proxy = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    # 1. Wait for gateway container health + /auth/health reporting upstream_ready & token_loaded
+    deadline = time.time() + timeout_s
+    gw_health = None
     last_err = None
     while time.time() < deadline:
         try:
+            with no_proxy.open(gw_base + "/auth/health", timeout=8) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            if data.get("ok") is True and data.get("upstream_ready") is True and data.get("token_loaded") is True:
+                gw_health = data
+                break
+            last_err = f"gateway not ready yet: {data}"
+        except Exception as exc:
+            last_err = str(exc)
+        time.sleep(2.0)
+    if gw_health is None:
+        raise RuntimeError(f"kenlin-auth-gateway failed readiness check: {last_err}")
+
+    # 2. Verify unauthenticated request to workbench is cleanly gated by 302 -> /login
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    no_redir = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+    unauth_status = None
+    unauth_location = ""
+    try:
+        with no_redir.open(gw_base + "/apps/1212zz-writing/", timeout=10) as resp:
+            unauth_status = resp.status
+    except urllib.error.HTTPError as e:
+        unauth_status = e.code
+        unauth_location = str(e.headers.get("Location") or "")
+
+    out = {
+        "present": True,
+        "container_health": ((info.get("State") or {}).get("Health") or {}).get("Status", "unknown"),
+        "health": gw_health,
+        "unauth_gate_status": unauth_status,
+        "unauth_gate_login_redirect": "/login" in unauth_location,
+        "authenticated_probe": None,
+    }
+
+    # 3. Optional end-to-end authenticated probe through kenlin-auth-gateway when credentials are provided via env
+    if AUTH_USER and AUTH_PASS:
+        cj = http.cookiejar.CookieJar()
+        auth_opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            urllib.request.HTTPCookieProcessor(cj),
+        )
+        login_req = urllib.request.Request(
+            gw_base + "/auth/login",
+            data=json.dumps({"username": AUTH_USER, "password": AUTH_PASS}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            method="POST",
+        )
+        with auth_opener.open(login_req, timeout=15) as lresp:
+            if lresp.status != 200:
+                raise RuntimeError(f"Gateway /auth/login returned HTTP {lresp.status}")
+        with auth_opener.open(gw_base + "/apps/1212zz-writing/", timeout=15) as presp:
+            p_status = presp.status
+            p_etag = presp.headers.get("ETag") or presp.headers.get("etag") or ""
+            presp.read(2048)
+        etag_304 = False
+        if p_etag:
+            r304 = urllib.request.Request(
+                gw_base + "/apps/1212zz-writing/",
+                headers={"If-None-Match": p_etag},
+            )
+            try:
+                with auth_opener.open(r304, timeout=10) as r2:
+                    etag_304 = r2.status == 304
+            except urllib.error.HTTPError as e:
+                etag_304 = e.code == 304
+        with auth_opener.open(gw_base + "/apps/1212zz-writing/api/health", timeout=15) as hresp:
+            h_data = json.loads(hresp.read().decode("utf-8"))
+        if p_status != 200 or not h_data.get("ok"):
+            raise RuntimeError(f"Gateway authenticated workbench check failed: page={p_status}, health={h_data}")
+        out["authenticated_probe"] = {
+            "page_status": p_status,
+            "etag_present": bool(p_etag),
+            "etag_304_verified": etag_304,
+            "health_ok": bool(h_data.get("ok")),
+            "health_version": h_data.get("version"),
+        }
+    return out
+
+
+def verify_workbench_http(timeout_s: int = 75) -> dict:
+    """Verify internal 1212zz engine, WorkDSH internal plugin route (incl. ETag/304), and kenlin-auth-gateway."""
+    internal_health = probe_internal_engine_health(timeout_s=min(45, timeout_s))
+
+    deadline = time.time() + timeout_s
+    last_err = None
+    page_status = None
+    health_res = None
+    etag_val = ""
+    etag_304_ok = False
+    while time.time() < deadline:
+        try:
             api = Platform()
-            html_res = api.request("/apps/1212zz-writing/", raw=True, timeout=15)
+            origin_host = urllib.parse.urlsplit(api.origin).netloc
+            r_page = urllib.request.Request(
+                api.access + "/apps/1212zz-writing/",
+                headers={"Host": origin_host, "Origin": api.origin},
+            )
+            with api.opener.open(r_page, timeout=15) as resp:
+                page_status = resp.status
+                etag_val = resp.headers.get("ETag") or resp.headers.get("etag") or ""
+                resp.read(2048)
+            if etag_val:
+                r_304 = urllib.request.Request(
+                    api.access + "/apps/1212zz-writing/",
+                    headers={"Host": origin_host, "Origin": api.origin, "If-None-Match": etag_val},
+                )
+                try:
+                    with api.opener.open(r_304, timeout=10) as r2:
+                        etag_304_ok = r2.status == 304
+                except urllib.error.HTTPError as e:
+                    etag_304_ok = e.code == 304
             health_res = api.request("/apps/1212zz-writing/api/health", timeout=15)
-            if html_res.get("status") == 200 and isinstance(health_res, dict) and health_res.get("ok") is True:
-                return {"page_status": 200, "health": health_res}
-            last_err = f"unexpected response: page={html_res}, health={health_res}"
+            if page_status == 200 and isinstance(health_res, dict) and health_res.get("ok") is True:
+                break
+            last_err = f"unexpected response: page={page_status}, health={health_res}"
         except Exception as exc:
             last_err = str(exc)
         time.sleep(2.5)
-    raise RuntimeError(f"Workbench HTTP verification failed: {last_err}")
+
+    if not (page_status == 200 and isinstance(health_res, dict) and health_res.get("ok") is True):
+        raise RuntimeError(f"Workbench HTTP verification failed: {last_err}")
+
+    gw_info = probe_auth_gateway(timeout_s=45)
+    return {
+        "page_status": page_status,
+        "etag_present": bool(etag_val),
+        "etag_304_verified": etag_304_ok,
+        "internal_engine_ok": bool(internal_health.get("ok")),
+        "health": health_res,
+        "auth_gateway": gw_info,
+    }
 
 
 def main() -> None:
@@ -509,6 +687,7 @@ def main() -> None:
     if not preview_resp["value"].get("compatible"):
         raise RuntimeError(f"Workbench package reported incompatible: {preview_resp}")
 
+    archive_file = ARCHIVES_DIR / f"{pkg_meta['sha256']}.tgz"
     prep_resp = api.request(
         "/api/workdsh-workbench-offline-prepare",
         {
@@ -537,23 +716,33 @@ def main() -> None:
     if prep_val["kind"] == "update" and prep_val.get("expectedInstalledHash"):
         import_payload["expectedInstalledHash"] = prep_val["expectedInstalledHash"]
 
-    import_resp = api.request(
-        "/api/workdsh-workbench-import",
-        import_payload,
-        timeout=240,
-    )
+    import_resp = None
+    try:
+        import_resp = api.request(
+            "/api/workdsh-workbench-import",
+            import_payload,
+            timeout=360,
+        )
+    except (TimeoutError, OSError, urllib.error.URLError):
+        # WorkDSH pnpm import may finish right around socket timeout; reconcile via official recover=True!
+        import_resp = {"ok": True, "value": {"state": "unknown"}}
+
     if not import_resp.get("ok"):
         raise RuntimeError(f"workbench-import failed: {import_resp}")
 
-    # If pnpm idle timeout caused state='unknown' after unpacking into node_modules/pnpm-lock.yaml,
-    # run WorkDSH's official recover=True reconciliation to finalize archive retention!
+    # If pnpm idle timeout caused state='unknown', run WorkDSH's official recover=True reconciliation
+    # so WorkDSH commits the retained archive entry into its internal store!
     imp_val = import_resp.get("value") or {}
     if imp_val.get("state") == "unknown":
         rec_payload = dict(import_payload)
         rec_payload["recover"] = True
-        rec_resp = api.request("/api/workdsh-workbench-import", rec_payload, timeout=120)
+        rec_resp = api.request("/api/workdsh-workbench-import", rec_payload, timeout=180)
         if not rec_resp.get("ok") or (rec_resp.get("value") or {}).get("state") != "succeeded":
             raise RuntimeError(f"workbench-import recover failed: {rec_resp}")
+
+    # Never overwrite package.json dependency to an archive that does not exist in .workdsh-workbench-archives!
+    if not archive_file.is_file():
+        raise RuntimeError(f"Expected WorkDSH retained archive missing: {archive_file}")
 
     # Ensure profiles/preview/package.json dependencies & bundles reflect the installed archive (preserve 0600)
     pkg_data = json.loads(PKG_JSON.read_text(encoding="utf-8"))
@@ -566,23 +755,24 @@ def main() -> None:
     tmp_pkg.replace(PKG_JSON)
 
     act_val = {}
-    try:
-        act_resp = api.request(
-            "/api/workdsh-workbench-activation",
-            {
-                "developmentId": prep_val["importId"],
-                "packageName": pkg_meta["packageName"],
-                "version": pkg_meta["version"],
-                "workbenchId": workbench_id,
-                "sha256": pkg_meta["sha256"],
-                "enabled": True,
-            },
-            timeout=120,
-        )
-        act_val = act_resp.get("value") or {}
-    except Exception:
-        # Activation may trigger an immediate DSH reload/restart before sending the response body
-        pass
+    if prep_val.get("importId"):
+        try:
+            act_resp = api.request(
+                "/api/workdsh-workbench-activation",
+                {
+                    "developmentId": prep_val["importId"],
+                    "packageName": pkg_meta["packageName"],
+                    "version": pkg_meta["version"],
+                    "workbenchId": workbench_id,
+                    "sha256": pkg_meta["sha256"],
+                    "enabled": True,
+                },
+                timeout=120,
+            )
+            act_val = act_resp.get("value") or {}
+        except Exception:
+            # Activation may trigger an immediate DSH reload/restart before sending the response body
+            pass
 
     # Ensure bundle is idempotently registered in dsh.profile.bundles before restart
     pkg_data = json.loads(PKG_JSON.read_text(encoding="utf-8"))
@@ -596,7 +786,11 @@ def main() -> None:
     # 7. Restart kenlin-dsh cleanly if needed (or requested) & wait for healthy
     need_restart = (not SKIP_RESTART) and (act_val.get("pendingRestart") or not act_val.get("confirmed") or True)
     if need_restart:
-        running_before_restart = active_sessions()
+        try:
+            running_before_restart = active_sessions()
+        except Exception:
+            # Activation may have already triggered an immediate DSH reload/restart
+            running_before_restart = []
         if running_before_restart and not FORCE_RESTART:
             raise RuntimeError(f"Active sessions appeared before restart: {len(running_before_restart)}")
         subprocess.run(["docker", "restart", "kenlin-dsh"], check=True, stdout=subprocess.DEVNULL, timeout=120)
@@ -694,6 +888,8 @@ def main() -> int:
     parser.add_argument("--host", default=DEFAULT_HOST, help="Target WorkDSH host IP/hostname (or set W1212_SSH_HOST env)")
     parser.add_argument("--user", default=DEFAULT_USER, help="SSH username (or set W1212_SSH_USER env, default: root)")
     parser.add_argument("--password", default=DEFAULT_PASS, help="Optional SSH password (or set W1212_SSH_PASS env; omit to use SSH keys)")
+    parser.add_argument("--auth-user", default=DEFAULT_AUTH_USER, help="Optional kenlin-auth-gateway username for E2E login probe (or W1212_AUTH_USER / AUTH_BOOTSTRAP_USER)")
+    parser.add_argument("--auth-password", default=DEFAULT_AUTH_PASS, help="Optional kenlin-auth-gateway password for E2E login probe (or W1212_AUTH_PASS / AUTH_BOOTSTRAP_PASSWORD)")
     parser.add_argument("--version", default=None, help="Override plugin package version for updates (e.g. 0.6.1)")
     parser.add_argument("--package-only", action="store_true", help="Only build & validate local bundle")
     parser.add_argument("--dry-run", action="store_true", help="Run remote backup/snapshot/session check without mutating")
@@ -746,7 +942,12 @@ def main() -> int:
             ensure_ascii=False,
         )
         remote_cmd = f"python3 - {shlex.quote(payload)}"
-        output = ssh.run(remote_cmd, stdin_text=REMOTE_DEPLOY_HELPER, timeout=420)
+        # Pass optional gateway probe credentials strictly via stdin preamble (never argv/ps/logs)
+        stdin_preamble = (
+            f"_INJECTED_AUTH_USER = {json.dumps(args.auth_user or '')}\n"
+            f"_INJECTED_AUTH_PASS = {json.dumps(args.auth_password or '')}\n"
+        )
+        output = ssh.run(remote_cmd, stdin_text=stdin_preamble + REMOTE_DEPLOY_HELPER, timeout=540)
         print("[4/4] Remote deployment receipt:")
         print(output.strip())
 

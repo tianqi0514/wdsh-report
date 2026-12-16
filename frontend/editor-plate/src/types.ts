@@ -34,8 +34,15 @@ export interface HostCallbacks {
   onSaveBlock?: (
     blockId: string,
     cleanHtml: string,
-    meta: { slotKeys: string[]; refIds: string[] }
-  ) => Promise<void> | void;
+    meta: {
+      slotKeys: string[];
+      refIds: string[];
+      projectId?: string;
+      chapterId?: string;
+      locked?: boolean;
+    }
+  ) => Promise<boolean | void> | boolean | void;
+  onAuthExpired?: () => void;
   onSlotClick?: (slotKey: string, rect?: DOMRect) => void;
   onSlotDblClick?: (slotKey: string, rect?: DOMRect) => void;
   onCiteClick?: (info: {
@@ -96,6 +103,7 @@ export interface PlateBlockBridgeAPI {
   getHtml: (blockId: string) => string | null;
   getFormatState: (blockId?: string | null) => FormatState | null;
   focusBlock: (blockId: string) => boolean;
+  flushAllDirty: () => Promise<boolean>;
   unmountChapter: () => void;
 }
 

@@ -1,5 +1,5 @@
 import React, { createContext, useContext } from 'react';
-import type { FormatState, HostCallbacks, PlateDiscussion, SlotRecord } from './types';
+import type { BlockRecord, FormatState, HostCallbacks, PlateDiscussion, SlotRecord } from './types';
 
 export interface PlateBlockHandle {
   blockId: string;
@@ -13,18 +13,23 @@ export interface PlateBlockHandle {
   addCommentOnSelection: () => void;
   toggleSuggestionMode: () => boolean;
   isDirty: () => boolean;
-  flushSave: () => Promise<void>;
+  flushSave: () => Promise<boolean>;
 }
 
 export interface PlateWorkbenchContextValue {
   projectId: string;
   chapterId: string;
+  blocks: BlockRecord[];
   slotMap: Record<string, SlotRecord>;
   changedSlotKeys: Set<string>;
   activeBlockId: string | null;
   setActiveBlockId: (bid: string | null) => void;
+  activateBlock: (bid: string, opts?: { focus?: boolean; tableCell?: { row: number; col: number } | null }) => void;
   callbacks: HostCallbacks;
   handlesRef: React.MutableRefObject<Map<string, PlateBlockHandle>>;
+  localHtmlOverridesRef: React.MutableRefObject<Map<string, string>>;
+  pendingFocusRef: React.MutableRefObject<{ blockId: string; tableCell?: { row: number; col: number } | null } | null>;
+  pendingExecRef: React.MutableRefObject<Array<{ blockId: string; cmd: string; payload?: any }>>;
   activeFormat: FormatState | null;
   setActiveFormat: (fmt: FormatState | null) => void;
   discussions: PlateDiscussion[];

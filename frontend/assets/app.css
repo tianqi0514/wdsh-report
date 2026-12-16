@@ -54,35 +54,18 @@ html, body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   overflow: hidden;
-  background: linear-gradient(135deg, #DDE3E8 0%, #ECEEF1 46%, #E8DDD7 100%);
+  background:
+    radial-gradient(circle at 12% 10%, rgba(100, 134, 149, 0.24), rgba(100, 134, 149, 0) 42%),
+    radial-gradient(circle at 88% 88%, rgba(216, 104, 67, 0.18), rgba(216, 104, 67, 0) 44%),
+    linear-gradient(135deg, #DDE3E8 0%, #ECEEF1 46%, #E8DDD7 100%);
   position: relative;
 }
 
-/* Soft Luminous Ambient Orbs behind Liquid Glass */
+/* Static ambient backdrop (zero continuous GPU repaint overhead) */
 body::before, body::after {
-  content: "";
-  position: fixed;
-  border-radius: 50%;
-  pointer-events: none;
-  z-index: 0;
-  filter: blur(80px);
-  opacity: 0.55;
-  animation: floatOrb 22s ease-in-out infinite alternate;
-}
-body::before {
-  width: 580px; height: 580px; left: -120px; top: -110px;
-  background: radial-gradient(circle, rgba(100, 134, 149, 0.55), rgba(100, 134, 149, 0) 70%);
-}
-body::after {
-  width: 620px; height: 620px; right: -130px; bottom: -140px;
-  background: radial-gradient(circle, rgba(216, 104, 67, 0.42), rgba(216, 104, 67, 0) 70%);
-  animation-delay: -10s;
+  display: none;
 }
 
-@keyframes floatOrb {
-  0% { transform: translate(0, 0) scale(1); }
-  100% { transform: translate(40px, 28px) scale(1.08); }
-}
 @keyframes glassPop {
   0% { opacity: 0; transform: translateY(8px) scale(0.97); }
   100% { opacity: 1; transform: translateY(0) scale(1); }
@@ -125,9 +108,9 @@ body::after {
 /* ==================== TOP BAR ==================== */
 .global-bar {
   height: auto; min-height: 52px; margin: 10px 12px 0; border-radius: 18px;
-  background: var(--glass-bar);
-  backdrop-filter: blur(36px) saturate(190%);
-  -webkit-backdrop-filter: blur(36px) saturate(190%);
+  background: rgba(255, 255, 255, 0.86);
+  backdrop-filter: blur(14px) saturate(150%);
+  -webkit-backdrop-filter: blur(14px) saturate(150%);
   border: 1px solid rgba(255, 255, 255, 0.72);
   box-shadow: 0 8px 28px rgba(15, 23, 30, 0.06), var(--glass-rim);
   padding: 6px 12px;
@@ -312,14 +295,14 @@ body::after {
 .body-grid.left-collapsed .left-rail, .body-grid.right-collapsed .right-rail { border: none; opacity: 0; pointer-events: none; }
 
 .left-rail, .workspace, .right-rail {
-  background: var(--glass-panel);
-  backdrop-filter: blur(36px) saturate(185%);
-  -webkit-backdrop-filter: blur(36px) saturate(185%);
+  background: rgba(255, 255, 255, 0.82);
+  backdrop-filter: blur(12px) saturate(145%);
+  -webkit-backdrop-filter: blur(12px) saturate(145%);
   border: 1px solid rgba(255, 255, 255, 0.72);
   box-shadow: var(--glass-shadow), var(--glass-rim);
   border-radius: 20px; display: flex; flex-direction: column; overflow: hidden;
 }
-.workspace { background: rgba(246, 248, 250, 0.48); min-width: 0; }
+.workspace { background: rgba(246, 248, 250, 0.74); backdrop-filter: none; -webkit-backdrop-filter: none; min-width: 0; }
 
 /* ==================== LEFT RAIL ==================== */
 .left-switch { display: flex; padding: 9px 10px; gap: 4px; border-bottom: 1px solid var(--glass-border); background: rgba(255, 255, 255, 0.26); }
@@ -1754,6 +1737,110 @@ body::after {
 .block-body.plate-host {
   padding-left: 16px;
   min-height: 30px;
+}
+
+/* [LIFE-P2-2] Snapshot prose-level line diff */
+.snap-diff-block-item {
+  border-bottom: 1px solid rgba(20, 21, 21, 0.06);
+  padding-bottom: 6px;
+  margin-bottom: 6px;
+}
+.snap-diff-block-item:last-child { border-bottom: none; margin-bottom: 0; padding-bottom: 0; }
+.snap-diff-lines {
+  margin-top: 5px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(246, 248, 250, 0.94);
+  border: 1px solid rgba(20, 21, 21, 0.08);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  line-height: 1.55;
+  max-height: 220px;
+  overflow: auto;
+}
+.snap-diff-line {
+  white-space: pre-wrap;
+  word-break: break-word;
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+.snap-diff-line.del {
+  background: rgba(239, 68, 68, 0.12);
+  color: #991b1b;
+}
+.snap-diff-line.add {
+  background: rgba(34, 197, 94, 0.13);
+  color: #166534;
+}
+.snap-diff-line.hunk {
+  color: var(--tone-slate-deep);
+  font-weight: 600;
+}
+.snap-diff-line.ctx {
+  color: var(--ink-2);
+}
+
+/* [LIFE-P2-3] Chapter inline charts preview strip (ch03 / ch07) */
+.ch-charts-strip {
+  margin-top: 18px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.88);
+  border: 1px solid rgba(100, 134, 149, 0.22);
+  box-shadow: 0 4px 14px rgba(15, 23, 30, 0.04);
+}
+.ch-charts-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+  user-select: none;
+}
+.ch-charts-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+  margin-top: 10px;
+}
+.ch-chart-card {
+  border-radius: 10px;
+  border: 1px solid rgba(20, 21, 21, 0.08);
+  background: #ffffff;
+  padding: 8px 10px;
+}
+.ch-chart-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 7px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.ch-chart-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ch-chart-img-wrap {
+  cursor: zoom-in;
+  border-radius: 7px;
+  overflow: hidden;
+  background: #fafbfc;
+  border: 1px solid rgba(20, 21, 21, 0.06);
+  text-align: center;
+}
+.ch-chart-thumb {
+  display: block;
+  width: 100%;
+  min-height: 140px;
+  max-height: 220px;
+  object-fit: contain;
 }
 
 /* Responsive adjustments */

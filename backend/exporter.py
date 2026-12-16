@@ -1,6 +1,7 @@
 """Real government-approval .docx report builder, Customer Data Request (.docx/.md), and Review Brief (.md)."""
 from __future__ import annotations
 
+import copy
 import html as html_lib
 from html.parser import HTMLParser
 import io
@@ -8,7 +9,7 @@ import json
 import re
 import zipfile
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import docx
 from docx.enum.table import WD_TABLE_ALIGNMENT
@@ -17,6 +18,7 @@ from docx.opc.constants import RELATIONSHIP_TYPE as DOCX_REL_TYPE
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
+from lxml import etree as lxml_etree
 
 from . import __version__
 from . import calc as calc_mod
@@ -1747,6 +1749,236 @@ def _add_quality_audit_trail_appendix(
         doc.add_paragraph("当前项目暂无段落锁定审计日志。")
 
 
+_XML_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+_R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_CT_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
+_PKG_REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
+_XML_SPACE_ATTR = "{http://www.w3.org/XML/1998/namespace}space"
+_COMMENTS_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"
+_COMMENTS_REL_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments"
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}")
+
+
+def _clean_xml_text(text: Any) -> str:
+    return _XML_CTRL_RE.sub("", str(text or ""))
+
+
+def _make_ooxml_text_run(text: str, rpr_template: Any = None) -> Any:
+    run = OxmlElement("w:r")
+    if rpr_template is not None:
+        run.append(copy.deepcopy(rpr_template))
+    t = OxmlElement("w:t")
+    t.set(_XML_SPACE_ATTR, "preserve")
+    t.text = _clean_xml_text(text)
+    run.append(t)
+    return run
+
+
+def _anchor_ooxml_comment_to_paragraph(paragraph: Any, comment_id: str, anchor_text: str = "") -> None:
+    """Insert valid OOXML w:commentRangeStart / w:commentRangeEnd / w:commentReference into paragraph."""
+    p_elem = paragraph._p
+    c_start = OxmlElement("w:commentRangeStart")
+    c_start.set(qn("w:id"), comment_id)
+    c_end = OxmlElement("w:commentRangeEnd")
+    c_end.set(qn("w:id"), comment_id)
+    c_ref_run = OxmlElement("w:r")
+    c_ref = OxmlElement("w:commentReference")
+    c_ref.set(qn("w:id"), comment_id)
+    c_ref_run.append(c_ref)
+
+    needle = _clean_xml_text(anchor_text).strip()
+    if len(needle) >= 2:
+        for idx, child in enumerate(list(p_elem)):
+            if child.tag != qn("w:r"):
+                continue
+            if (
+                child.find(qn("w:drawing")) is not None
+                or child.find(qn("w:fldChar")) is not None
+                or child.find(qn("w:commentReference")) is not None
+                or child.find(qn("w:object")) is not None
+            ):
+                continue
+            t_nodes = [n for n in child if n.tag == qn("w:t")]
+            if len(t_nodes) != 1:
+                continue
+            r_text = t_nodes[0].text or ""
+            pos = r_text.find(needle)
+            if pos < 0:
+                continue
+            rpr = child.find(qn("w:rPr"))
+            before = r_text[:pos]
+            mid = r_text[pos : pos + len(needle)]
+            after = r_text[pos + len(needle) :]
+            new_nodes: List[Any] = []
+            if before:
+                new_nodes.append(_make_ooxml_text_run(before, rpr))
+            new_nodes.append(c_start)
+            new_nodes.append(_make_ooxml_text_run(mid, rpr))
+            new_nodes.append(c_end)
+            new_nodes.append(c_ref_run)
+            if after:
+                new_nodes.append(_make_ooxml_text_run(after, rpr))
+            p_elem.remove(child)
+            for offset, node in enumerate(new_nodes):
+                p_elem.insert(idx + offset, node)
+            return
+
+    # Fallback: wrap all content runs in the paragraph while preserving w:pPr at index 0
+    start_idx = 1 if (len(p_elem) > 0 and p_elem[0].tag == qn("w:pPr")) else 0
+    p_elem.insert(start_idx, c_start)
+    p_elem.append(c_end)
+    p_elem.append(c_ref_run)
+
+
+def _select_anchor_paragraph(block_paras: List[Any], fallback_para: Any, anchor_text: str) -> Any:
+    needle = re.sub(r"\s+", " ", str(anchor_text or "")).strip()
+    if needle and block_paras:
+        needle_low = needle.lower()
+        for p in block_paras:
+            p_txt = re.sub(r"\s+", " ", p.text or "").strip().lower()
+            if needle_low in p_txt:
+                return p
+        short_needle = needle_low[:16]
+        if len(short_needle) >= 4:
+            for p in block_paras:
+                p_txt = re.sub(r"\s+", " ", p.text or "").strip().lower()
+                if short_needle in p_txt:
+                    return p
+    for p in block_paras:
+        if (p.text or "").strip():
+            return p
+    return fallback_para
+
+
+def _format_discussion_for_word(disc: Dict[str, Any], comment_id: str) -> Dict[str, Any]:
+    raw_cmts = disc.get("comments") if isinstance(disc.get("comments"), list) else []
+    valid_cmts = [c for c in raw_cmts if isinstance(c, dict)]
+    resolved = bool(disc.get("resolved"))
+    first_c = valid_cmts[0] if valid_cmts else {}
+
+    author = _clean_xml_text(first_c.get("author") or "专家审校").strip() or "专家审校"
+    raw_date = str(first_c.get("created_at") or first_c.get("createdAt") or disc.get("created_at") or "").strip()
+    date_str = raw_date if _ISO_DATE_RE.match(raw_date) else utc_now()
+    prefix = "[已解决] " if resolved else ""
+
+    lines: List[str] = []
+    if valid_cmts:
+        first_txt = _clean_xml_text(first_c.get("text") if first_c.get("text") is not None else first_c.get("content")).strip()
+        lines.append(f"{prefix}{first_txt or '（行内批注）'}")
+        for reply in valid_cmts[1:]:
+            r_author = _clean_xml_text(reply.get("author") or "审校人").strip() or "审校人"
+            r_txt = _clean_xml_text(reply.get("text") if reply.get("text") is not None else reply.get("content")).strip()
+            if r_txt:
+                lines.append(f"↳ {r_author}：{r_txt}")
+    else:
+        lines.append(f"{prefix}（行内批注）")
+
+    return {
+        "id": str(comment_id),
+        "author": author,
+        "initials": author[:2] or "审",
+        "date": date_str,
+        "lines": lines,
+        "anchor_text": _clean_xml_text(disc.get("anchor_text") or "").strip(),
+        "resolved": resolved,
+        "discussion_id": str(disc.get("id") or ""),
+    }
+
+
+def _build_comments_xml_bytes(comments_records: List[Dict[str, Any]]) -> bytes:
+    root = lxml_etree.Element(f"{{{_W_NS}}}comments", nsmap={"w": _W_NS, "r": _R_NS})
+    for rec in comments_records:
+        c_el = lxml_etree.SubElement(
+            root,
+            f"{{{_W_NS}}}comment",
+            {
+                f"{{{_W_NS}}}id": str(rec["id"]),
+                f"{{{_W_NS}}}author": _clean_xml_text(rec.get("author") or "专家审校"),
+                f"{{{_W_NS}}}date": _clean_xml_text(rec.get("date") or utc_now()),
+                f"{{{_W_NS}}}initials": _clean_xml_text(rec.get("initials") or "审"),
+            },
+        )
+        for ln in rec.get("lines") or ["（行内批注）"]:
+            p_el = lxml_etree.SubElement(c_el, f"{{{_W_NS}}}p")
+            r_el = lxml_etree.SubElement(p_el, f"{{{_W_NS}}}r")
+            t_el = lxml_etree.SubElement(r_el, f"{{{_W_NS}}}t")
+            t_el.set(_XML_SPACE_ATTR, "preserve")
+            t_el.text = _clean_xml_text(ln)
+    return lxml_etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+
+
+def _inject_word_comments_part(docx_bytes: bytes, comments_records: List[Dict[str, Any]]) -> bytes:
+    """Add word/comments.xml and register it in [Content_Types].xml & word/_rels/document.xml.rels."""
+    if not comments_records:
+        return docx_bytes
+    comments_xml = _build_comments_xml_bytes(comments_records)
+
+    in_buf = io.BytesIO(docx_bytes)
+    out_buf = io.BytesIO()
+    with zipfile.ZipFile(in_buf, "r") as zin, zipfile.ZipFile(out_buf, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+        has_doc_rels = "word/_rels/document.xml.rels" in set(zin.namelist())
+        for info in zin.infolist():
+            name = info.filename
+            if name == "word/comments.xml":
+                continue
+            raw = zin.read(name)
+            if name == "[Content_Types].xml":
+                ct_root = lxml_etree.fromstring(raw)
+                exists = any(
+                    el.attrib.get("PartName") == "/word/comments.xml"
+                    for el in ct_root.findall(f"{{{_CT_NS}}}Override")
+                )
+                if not exists:
+                    lxml_etree.SubElement(
+                        ct_root,
+                        f"{{{_CT_NS}}}Override",
+                        {
+                            "PartName": "/word/comments.xml",
+                            "ContentType": _COMMENTS_CONTENT_TYPE,
+                        },
+                    )
+                raw = lxml_etree.tostring(ct_root, xml_declaration=True, encoding="UTF-8", standalone=True)
+            elif name == "word/_rels/document.xml.rels":
+                rel_root = lxml_etree.fromstring(raw)
+                exists = any(
+                    el.attrib.get("Type") == _COMMENTS_REL_TYPE
+                    for el in rel_root.findall(f"{{{_PKG_REL_NS}}}Relationship")
+                )
+                if not exists:
+                    max_rid = 0
+                    for el in rel_root.findall(f"{{{_PKG_REL_NS}}}Relationship"):
+                        m_rid = re.match(r"^rId(\d+)$", el.attrib.get("Id") or "")
+                        if m_rid:
+                            max_rid = max(max_rid, int(m_rid.group(1)))
+                    lxml_etree.SubElement(
+                        rel_root,
+                        f"{{{_PKG_REL_NS}}}Relationship",
+                        {
+                            "Id": f"rId{max_rid + 1}",
+                            "Type": _COMMENTS_REL_TYPE,
+                            "Target": "comments.xml",
+                        },
+                    )
+                raw = lxml_etree.tostring(rel_root, xml_declaration=True, encoding="UTF-8", standalone=True)
+            zout.writestr(name, raw)
+
+        if not has_doc_rels:
+            rel_root = lxml_etree.Element(f"{{{_PKG_REL_NS}}}Relationships", nsmap={None: _PKG_REL_NS})
+            lxml_etree.SubElement(
+                rel_root,
+                f"{{{_PKG_REL_NS}}}Relationship",
+                {"Id": "rId1", "Type": _COMMENTS_REL_TYPE, "Target": "comments.xml"},
+            )
+            zout.writestr(
+                "word/_rels/document.xml.rels",
+                lxml_etree.tostring(rel_root, xml_declaration=True, encoding="UTF-8", standalone=True),
+            )
+        zout.writestr("word/comments.xml", comments_xml)
+
+    return out_buf.getvalue()
+
+
 def build_report_docx(
     db: WorkbenchDB,
     project_id: str,
@@ -1910,10 +2142,21 @@ def build_report_docx(
 
     # ===== 10 CHAPTERS BODY (WITH EMBEDDED CIECC DETERMINISTIC SCHEDULES T1..T5) =====
     table_counter: Dict[int, int] = {}
+    all_discussions: List[Dict[str, Any]] = db.list_discussions(project_id) if mode == "review" else []
+    discussions_by_block: Dict[str, List[Dict[str, Any]]] = {}
+    for d in all_discussions:
+        bid_key = str(d.get("block_id") or "").strip()
+        if bid_key:
+            discussions_by_block.setdefault(bid_key, []).append(d)
+    attached_disc_ids: Set[str] = set()
+    word_comments_records: List[Dict[str, Any]] = []
+    chapter_heading_paras: Dict[str, Any] = {}
+
     for ch in chapters:
         ch_num = int(ch["num"])
         ch_id = ch["id"]
-        doc.add_heading(f"第{ch_num}章 {ch['title']}", level=1)
+        h1_p = doc.add_heading(f"第{ch_num}章 {ch['title']}", level=1)
+        chapter_heading_paras[ch_id] = h1_p
 
         # Embed deterministic schedules for this chapter (T1 in ch01, T2 in ch03, T3 & T4 in ch07)
         ch_schedules = std_tables_by_ch.get(ch_id, [])
@@ -1939,10 +2182,11 @@ def build_report_docx(
                         title_clean,
                     ).strip() or blk["title"]
 
-                doc.add_heading(title_clean, level=2)
+                h2_p = doc.add_heading(title_clean, level=2)
                 if mode == "review" and (blk.get("stage") == "pending" or blk.get("blank_meta")):
                     _add_internal_review_callout(doc, blk)
 
+                para_start_idx = len(doc.paragraphs)
                 raw_html = blk.get("html_content", "")
                 eff_html = _strip_internal_clean_html(raw_html) if mode == "clean" else raw_html
                 _render_html_block_to_docx(
@@ -1954,6 +2198,18 @@ def build_report_docx(
                     block_title=title_clean,
                 )
 
+                if mode == "review":
+                    blk_discs = discussions_by_block.get(str(blk["id"])) or []
+                    if blk_discs:
+                        blk_paras = doc.paragraphs[para_start_idx:]
+                        for disc in blk_discs:
+                            cid = str(len(word_comments_records))
+                            rec = _format_discussion_for_word(disc, cid)
+                            target_p = _select_anchor_paragraph(blk_paras, h2_p, rec["anchor_text"])
+                            _anchor_ooxml_comment_to_paragraph(target_p, cid, anchor_text=rec["anchor_text"])
+                            word_comments_records.append(rec)
+                            attached_disc_ids.add(str(disc.get("id") or ""))
+
         # Render deterministic schedules and embedded high-DPI PNG charts (C1 after T2, C2 after T3, C3 after T5)
         for sched in ch_schedules:
             _render_standard_schedule(doc, sched)
@@ -1963,6 +2219,22 @@ def build_report_docx(
                 _render_chart_figure(doc, charts_by_id["C2"])
             elif sched.get("id") == "T5" and "C3" in charts_by_id:
                 _render_chart_figure(doc, charts_by_id["C3"])
+
+    # Attach any orphan discussions (e.g., deleted block or chapter-level comment) so zero discussions are lost
+    if mode == "review" and all_discussions:
+        fallback_first = next(iter(chapter_heading_paras.values()), None)
+        for disc in all_discussions:
+            did = str(disc.get("id") or "")
+            if did in attached_disc_ids:
+                continue
+            target_p = chapter_heading_paras.get(str(disc.get("chapter_id") or "")) or fallback_first
+            if target_p is None:
+                continue
+            cid = str(len(word_comments_records))
+            rec = _format_discussion_for_word(disc, cid)
+            _anchor_ooxml_comment_to_paragraph(target_p, cid, anchor_text=rec["anchor_text"])
+            word_comments_records.append(rec)
+            attached_disc_ids.add(did)
 
     # ===== APPENDIX: FULL SLOT REGISTRY & SENSITIVITY =====
     doc.add_page_break()
@@ -2020,10 +2292,13 @@ def build_report_docx(
 
     buf = io.BytesIO()
     doc.save(buf)
+    docx_bytes = buf.getvalue()
+    if mode == "review" and word_comments_records:
+        docx_bytes = _inject_word_comments_part(docx_bytes, word_comments_records)
     safe_proj = re.sub(r'[\\/:*?"<>|\s]+', "_", proj["name"])
     suffix = "_内部校审版" if mode == "review" else ""
     filename = f"{safe_proj}_可行性研究报告{suffix}.docx"
-    return filename, buf.getvalue()
+    return filename, docx_bytes
 
 
 def build_data_request(db: WorkbenchDB, project_id: str) -> Dict[str, Any]:

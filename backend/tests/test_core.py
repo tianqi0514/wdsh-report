@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.parse
@@ -4095,6 +4096,266 @@ chapter_pruning_map:
         finally:
             server.shutdown()
             server.server_close()
+
+    # ---- 29. v0.9.6: Bidirectional Word comments.xml <-> block_discussions, Snapshot Prose Diff, WAL & Read Cache ----
+    def test_v096_word_comments_roundtrip_snapshot_prose_diff_and_wal_cache(self) -> None:
+        proj = self.db.create_project("v096全闭环验收学校项目", pack_id="edu-school", location="北京市朝阳区")
+        pid = proj["id"]
+        self.db.upsert_slot(pid, "class_count", value=36, unit="班", status="confirmed", owner="human")
+        self.db.upsert_slot(pid, "site_area", value=24000, unit="m²", status="confirmed", owner="human")
+        self.db.upsert_slot(pid, "above_ground_area", value=26000, unit="m²", status="confirmed", owner="human")
+        calc_mod.recalc_project(self.db, pid, create_suggestions_for_locked=False)
+
+        ch01_blocks = self.db.get_chapter_blocks(pid, "ch01")
+        self.assertGreaterEqual(len(ch01_blocks), 1)
+        target_blk = ch01_blocks[0]
+        bid = target_blk["id"]
+        self.db.upsert_block(
+            pid,
+            {
+                "id": bid,
+                "chapter_id": "ch01",
+                "seq": target_blk.get("seq", 1),
+                "title": target_blk.get("title") or "1.1 项目背景与建设必要性",
+                "stage": "ready",
+                "owner": "human",
+                "locked": False,
+                "html_content": "<p>本项目拟建36班九年一贯制学校，定位为区域示范教育配套工程。</p><p>建设内容涵盖教学楼、实验楼及地下车库。</p>",
+            },
+        )
+
+        # 1. Verify SQLite WAL mode on both meta DB and project DB
+        with self.db._connect(self.db.config.meta_db_path, readonly=True) as conn:
+            self.assertEqual(str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower(), "wal")
+        with self.db._connect(self.db.project_db_path(pid), readonly=True) as conn:
+            self.assertEqual(str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower(), "wal")
+
+        # 2. [LIFE-P1-2] Create open + resolved Plate discussions and verify real OOXML word/comments.xml
+        d_open = self.db.create_discussion(
+            pid,
+            {
+                "id": "qa_c1",
+                "chapter_id": "ch01",
+                "block_id": bid,
+                "anchor_text": "36班九年一贯制学校",
+                "resolved": False,
+                "comments": [
+                    {"author": "张总工", "text": "请核对36班小学与初中配比口径"},
+                    {"author": "李工", "text": "已与教委核实为24班小学+12班初中"},
+                ],
+            },
+        )
+        d_res = self.db.create_discussion(
+            pid,
+            {
+                "id": "qa_c2",
+                "chapter_id": "ch01",
+                "block_id": bid,
+                "anchor_text": "地下车库",
+                "resolved": True,
+                "comments": [{"author": "王审校", "text": "地下车库人防配建面积已闭合"}],
+            },
+        )
+        self.assertEqual(d_open["id"], "qa_c1")
+        self.assertTrue(d_res["resolved"])
+
+        # Clean mode must NOT emit word/comments.xml
+        _fn_clean, clean_bytes = exporter.build_report_docx(self.db, pid, export_mode="clean")
+        with zipfile.ZipFile(io.BytesIO(clean_bytes), "r") as zf_clean:
+            self.assertNotIn("word/comments.xml", zf_clean.namelist())
+
+        # Review mode MUST emit valid OOXML word/comments.xml + anchors + [Content_Types] + rels
+        _fn_rev, rev_bytes = exporter.build_report_docx(self.db, pid, export_mode="review")
+        # python-docx must re-open cleanly with 0 errors
+        reopened_doc = docx.Document(io.BytesIO(rev_bytes))
+        self.assertGreater(len(reopened_doc.paragraphs), 5)
+
+        with zipfile.ZipFile(io.BytesIO(rev_bytes), "r") as zf_rev:
+            names = set(zf_rev.namelist())
+            self.assertIn("word/comments.xml", names)
+            comments_xml = zf_rev.read("word/comments.xml").decode("utf-8")
+            ct_xml = zf_rev.read("[Content_Types].xml").decode("utf-8")
+            rels_xml = zf_rev.read("word/_rels/document.xml.rels").decode("utf-8")
+            doc_xml = zf_rev.read("word/document.xml").decode("utf-8")
+
+        self.assertIn('PartName="/word/comments.xml"', ct_xml)
+        self.assertIn("application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml", ct_xml)
+        self.assertIn("http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments", rels_xml)
+        self.assertIn('Target="comments.xml"', rels_xml)
+        self.assertIn("w:commentRangeStart", doc_xml)
+        self.assertIn("w:commentRangeEnd", doc_xml)
+        self.assertIn("w:commentReference", doc_xml)
+        self.assertIn("请核对36班小学与初中配比口径", comments_xml)
+        self.assertIn("↳ 李工：已与教委核实为24班小学+12班初中", comments_xml)
+        self.assertIn("[已解决] 地下车库人防配建面积已闭合", comments_xml)
+
+        parsed_back = doc_parser.extract_docx_comments(rev_bytes)
+        self.assertEqual(len(parsed_back), 2)
+        self.assertTrue(any("36班小学与初中配比口径" in c["comment_text"] for c in parsed_back))
+        self.assertTrue(any("[已解决]" in c["comment_text"] for c in parsed_back))
+
+        # 3. Start real HTTP server to test import-docx-comments bidirectional sync, snapshot prose diff & read cache
+        server = create_server(self.cfg, ai_engine=self.ai, auto_seed_demo=False)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{port}"
+        try:
+            def req(method: str, path: str, body_obj: Any = None) -> Tuple[int, Dict[str, Any], Dict[str, str]]:
+                raw = json.dumps(body_obj, ensure_ascii=False).encode("utf-8") if body_obj is not None else None
+                hdrs = {"Content-Type": "application/json"} if raw is not None else {}
+                r = urllib.request.Request(f"{base}{path}", data=raw, headers=hdrs, method=method)
+                try:
+                    with urllib.request.urlopen(r, timeout=20) as resp:
+                        rh = {k.lower(): v for k, v in resp.headers.items()}
+                        return resp.status, json.loads(resp.read().decode("utf-8")), rh
+                except urllib.error.HTTPError as e:
+                    rh = {k.lower(): v for k, v in e.headers.items()}
+                    return e.code, json.loads(e.read().decode("utf-8")), rh
+
+            # 3a. Re-importing our own review.docx must NOT duplicate existing native Plate discussions qa_c1 / qa_c2
+            st, imp_self, _ = req(
+                "POST",
+                f"/api/projects/{pid}/import-docx-comments",
+                {
+                    "filename": "self_review.docx",
+                    "content_base64": base64.b64encode(rev_bytes).decode("ascii"),
+                    "generate_patches": False,
+                },
+            )
+            self.assertEqual(st, 200)
+            self.assertEqual(imp_self["imported_count"], 2)
+            self.assertEqual(imp_self["synced_discussions_count"], 0)
+            self.assertEqual(len(self.db.list_discussions(pid)), 2)
+
+            # 3b. Import an external Word review DOCX with a brand-new reviewer comment -> syncs idempotently into block_discussions
+            ext_docx = self._make_commented_docx(
+                "第1章 概述",
+                target_blk.get("title") or "1.1 项目背景与建设必要性",
+                "本项目拟建36班九年一贯制学校，定位为区域示范教育配套工程。",
+                "请补充抗震设防烈度8度与绿色建筑二星级核查结论",
+                author="外部评审总工",
+            )
+            st, imp_ext1, _ = req(
+                "POST",
+                f"/api/projects/{pid}/import-docx-comments",
+                {
+                    "filename": "expert_markup.docx",
+                    "content_base64": base64.b64encode(ext_docx).decode("ascii"),
+                    "generate_patches": False,
+                },
+            )
+            self.assertEqual(st, 200)
+            self.assertEqual(imp_ext1["imported_count"], 1)
+            self.assertEqual(imp_ext1["synced_discussions_count"], 1)
+            new_disc_id = imp_ext1["synced_discussion_ids"][0]
+            self.assertTrue(new_disc_id.startswith("disc_docx_"))
+            all_discs = self.db.list_discussions(pid)
+            self.assertEqual(len(all_discs), 3)
+            self.assertTrue(any(d["id"] == "qa_c1" for d in all_discs))
+            self.assertTrue(any(d["id"] == new_disc_id and "抗震设防烈度8度" in d["comments"][0]["text"] for d in all_discs))
+
+            # Re-importing the exact same external DOCX a 2nd time MUST be idempotent (0 new block_discussions)
+            st, imp_ext2, _ = req(
+                "POST",
+                f"/api/projects/{pid}/import-docx-comments",
+                {
+                    "filename": "expert_markup.docx",
+                    "content_base64": base64.b64encode(ext_docx).decode("ascii"),
+                    "generate_patches": False,
+                },
+            )
+            self.assertEqual(st, 200)
+            self.assertEqual(imp_ext2["synced_discussions_count"], 0)
+            self.assertEqual(len(self.db.list_discussions(pid)), 3)
+
+            # 4. [LIFE-P2-2] Snapshot Diff returns prose line-level diff (including SENTINEL_SNAP_98765)
+            st, snap_res, _ = req("POST", f"/api/projects/{pid}/snapshots", {"label": "基线快照"})
+            self.assertEqual(st, 201)
+            snap_id = snap_res["snapshot"]["id"]
+
+            st, _, _ = req(
+                "PATCH",
+                f"/api/projects/{pid}/blocks/{bid}",
+                {
+                    "html_content": (
+                        "<p>本项目拟建36班九年一贯制学校，定位为区域示范教育配套工程。</p>"
+                        "<p>建设内容新增 SENTINEL_SNAP_98765 专项绿色低碳示范条款。</p>"
+                    )
+                },
+            )
+            self.assertEqual(st, 200)
+
+            st, diff_res, _ = req("GET", f"/api/projects/{pid}/snapshots/{snap_id}/diff")
+            self.assertEqual(st, 200)
+            bdiffs = diff_res["block_diffs"]
+            self.assertEqual(len(bdiffs), 1)
+            bd = bdiffs[0]
+            self.assertEqual(bd["block_id"], bid)
+            self.assertEqual(bd["chapter_id"], "ch01")
+            self.assertEqual(bd["status"], "modified")
+            self.assertTrue(any("地下车库" in ln for ln in bd["removed_lines"]))
+            self.assertTrue(any("SENTINEL_SNAP_98765" in ln for ln in bd["added_lines"]))
+            self.assertTrue(any(ln.startswith("+") and "SENTINEL_SNAP_98765" in ln for ln in bd["diff_lines"]))
+            self.assertTrue(any(ln.startswith("-") and "地下车库" in ln for ln in bd["diff_lines"]))
+
+            # 5. [LIFE-P1-3] Project-rev read-only cache HIT & automatic invalidation on write
+            for ep in ("/provenance", "/scope-options", "/schemes", "/charts", "/tables", "/import-docx-comments"):
+                st1, d1, h1 = req("GET", f"/api/projects/{pid}{ep}")
+                self.assertEqual(st1, 200)
+                self.assertEqual(h1.get("x-read-cache"), "MISS", f"1st GET {ep} should MISS")
+
+                t0 = time.perf_counter()
+                st2, d2, h2 = req("GET", f"/api/projects/{pid}{ep}")
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                self.assertEqual(st2, 200)
+                self.assertEqual(h2.get("x-read-cache"), "HIT", f"2nd GET {ep} should HIT")
+                self.assertEqual(d1, d2)
+                self.assertLess(elapsed_ms, 100.0, f"Cached GET {ep} took {elapsed_ms:.1f}ms")
+
+            # Mutate a slot -> cache MUST invalidate immediately so /schemes & /charts return fresh values (MISS)
+            st_upd, _, _ = req("PATCH", f"/api/projects/{pid}/slots/class_count", {"value": 48})
+            self.assertEqual(st_upd, 200)
+
+            st_ch, ch_after, h_ch = req("GET", f"/api/projects/{pid}/charts")
+            self.assertEqual(st_ch, 200)
+            self.assertEqual(h_ch.get("x-read-cache"), "MISS")
+
+            st_sc, sc_after, h_sc = req("GET", f"/api/projects/{pid}/schemes")
+            self.assertEqual(st_sc, 200)
+            self.assertEqual(h_sc.get("x-read-cache"), "MISS")
+            self.assertEqual(sc_after["baseline"]["metrics"]["class_count"], 48)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    @staticmethod
+    def _make_commented_docx(
+        chapter_heading: str,
+        section_heading: str,
+        body_text: str,
+        comment_text: str,
+        author: str = "评审专家",
+    ) -> bytes:
+        doc = docx.Document()
+        doc.add_heading(chapter_heading, level=1)
+        doc.add_heading(section_heading, level=2)
+        p = doc.add_paragraph(body_text)
+        exporter._anchor_ooxml_comment_to_paragraph(p, "0", anchor_text=body_text[:12])
+        buf = io.BytesIO()
+        doc.save(buf)
+        return exporter._inject_word_comments_part(
+            buf.getvalue(),
+            [
+                {
+                    "id": "0",
+                    "author": author,
+                    "initials": author[:2],
+                    "date": "2026-12-16T05:00:00Z",
+                    "lines": [comment_text],
+                }
+            ],
+        )
 
 
 if __name__ == "__main__":

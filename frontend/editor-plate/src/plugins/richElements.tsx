@@ -684,6 +684,7 @@ export function EquationElement(props: any) {
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
                 onKeyDown={(e) => {
+                  if (e.nativeEvent?.isComposing || (e as any).keyCode === 229) return;
                   if (e.key === 'Enter') commit();
                   if (e.key === 'Escape') setEditing(false);
                 }}
@@ -756,6 +757,7 @@ export function InlineEquationElement(props: any) {
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent?.isComposing || (e as any).keyCode === 229) return;
               if (e.key === 'Enter') {
                 e.preventDefault();
                 commit();

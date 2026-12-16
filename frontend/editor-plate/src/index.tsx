@@ -78,6 +78,10 @@ const bridge: PlateBlockBridgeAPI & {
     if (!controller) return false;
     return controller.focusBlock(blockId);
   },
+  flushAllDirty: async () => {
+    if (!controller) return true;
+    return controller.flushAllDirty();
+  },
   unmountChapter: () => {
     pendingSync = null;
     if (controller) controller.unmountChapter();
