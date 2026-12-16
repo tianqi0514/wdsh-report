@@ -110,6 +110,8 @@
     confirmDeleteKey: null,
     confirmDeleteTimer: null,
     slotClickTimer: null,
+    preWriteChecklistOpen: false,
+    pendingWriteContinuation: null,
   };
 
   /* ==================== UTILITIES & API CLIENT ==================== */
@@ -622,10 +624,17 @@
     // Keep legacy word-ribbon hidden while Plate fixed toolbar is active
     $('word-ribbon')?.classList.remove('open');
 
+    const plateBlocks = (STATE.blocks || []).map((b) => {
+      if (isInitialSkeletonBlock(b) && computePendingCounts().uploadedFilesCount > 0) {
+        return { ...b, html_content: getDisplayBlockHtml(b) };
+      }
+      return b;
+    });
+
     window.PlateBlockBridge.syncChapter({
       projectId: STATE.projectId || '',
       chapterId: STATE.activeChapterId || '',
-      blocks: STATE.blocks || [],
+      blocks: plateBlocks,
       slotMap: STATE.slotMap || {},
       changedSlotKeys: Array.from(STATE.changedSlotKeys || []),
       activeBlockId: STATE.activeBlockId || (STATE.blocks[0] && STATE.blocks[0].id) || null,
@@ -1257,16 +1266,321 @@
     openModal();
   }
 
-  /* ==================== DYNAMIC ISLAND VITALS ==================== */
+  /* ==================== DYNAMIC ISLAND VITALS & PRE-WRITE GATE ==================== */
 
   function computePendingCounts() {
-    const pendingDiffs = STATE.files.reduce((sum, f) => sum + (f.pending_diffs_count || 0), 0);
-    const pendingBlocks = STATE.chapters.reduce((sum, c) => sum + (c.pending_blocks || 0), 0);
+    const uploadedFilesCount = (STATE.files || []).filter((f) => f && f.status !== 'missing').length;
+    const pendingDiffs = (STATE.files || []).reduce((sum, f) => sum + (f.pending_diffs_count || 0), 0);
+    const missingSlots = (STATE.slots || []).filter((s) => s && s.status === 'missing' && !s.formula);
+    const pendingInterfacesList = (STATE.interfaces || []).filter((x) => x && x.status !== 'signed');
+    const pendingInterfaces = pendingInterfacesList.length;
+    const undraftedBlocks = (STATE.chapters || []).reduce((sum, c) => sum + (c.pending_blocks || 0), 0);
     const openLints = (STATE.lint && STATE.lint.summary && typeof STATE.lint.summary.open === 'number')
       ? STATE.lint.summary.open
-      : (STATE.lint.findings || []).filter((x) => x.status !== 'fixed').length;
-    const pendingInterfaces = STATE.interfaces.filter((x) => x.status !== 'signed').length;
-    return { pendingDiffs, pendingBlocks, openLints, pendingInterfaces };
+      : ((STATE.lint && STATE.lint.findings) || []).filter((x) => x.status !== 'fixed').length;
+    const needsInitialUpload = uploadedFilesCount === 0 && missingSlots.length > 0;
+    const preWriteBlockers = pendingDiffs + missingSlots.length + pendingInterfaces;
+    return {
+      uploadedFilesCount,
+      pendingDiffs,
+      missingSlots,
+      pendingInterfacesList,
+      pendingInterfaces,
+      undraftedBlocks,
+      pendingBlocks: undraftedBlocks,
+      openLints,
+      needsInitialUpload,
+      preWriteBlockers,
+    };
+  }
+
+  function isInitialSkeletonBlock(block) {
+    if (!block || block.stage !== 'pending') return false;
+    const html = String(block.html_content || '');
+    const title = String(block.title || '');
+    return html.includes('尚未导入项目基础提资文件')
+      || html.includes('骨架留白')
+      || title.includes('骨架留白');
+  }
+
+  function formatPreWriteBlockerSummary(counts) {
+    const c = counts || computePendingCounts();
+    const parts = [];
+    if (c.pendingDiffs > 0) parts.push(`${c.pendingDiffs} 处提资差异待裁决`);
+    if (c.missingSlots.length > 0) {
+      const names = c.missingSlots.slice(0, 3).map((s) => s.label || s.slot_key).join('、');
+      const more = c.missingSlots.length > 3 ? ` 等 ${c.missingSlots.length} 项` : '';
+      parts.push(`${c.missingSlots.length} 项参数待补齐/确认留白（${names}${more}）`);
+    }
+    if (c.pendingInterfaces > 0) parts.push(`${c.pendingInterfaces} 项跨专业接口待签认`);
+    return parts.join(' · ');
+  }
+
+  function getDisplayBlockHtml(block) {
+    if (!block) return '';
+    const counts = computePendingCounts();
+    if (isInitialSkeletonBlock(block) && counts.uploadedFilesCount > 0) {
+      const cleanTitle = String(block.title || '本节正文').replace(/[（(](?:骨架留白|待提资与生成)[）)]/g, '').trim() || '本节正文';
+      if (counts.preWriteBlockers === 0) {
+        return `<p><strong>${escHtml(cleanTitle)}：</strong>已导入 ${counts.uploadedFilesCount} 份核心提资文件且写前参数已全部核定齐备，可立即点击「✨ AI 写本章」或下方按钮生成符合 304 号文与强条规范的正文。</p>`;
+      }
+      const summary = formatPreWriteBlockerSummary(counts);
+      return `<p><strong>${escHtml(cleanTitle)}：</strong>已导入 ${counts.uploadedFilesCount} 份提资文件，尚有 ${counts.preWriteBlockers} 项写前待处理项（${escHtml(summary)}），逐项处理或确认暂留白后即可启动 AI 写稿。</p>`;
+    }
+    return block.html_content || '';
+  }
+
+  function syncPreWriteGateButtons() {
+    const { preWriteBlockers } = computePendingCounts();
+    const baseLabel = STATE.draftMode === 'detailed' ? '✨ AI 深写本章' : '✨ AI 写本章';
+    const lockedLabel = `🔒 待处理 (${preWriteBlockers}) 后开写`;
+    const lockedTitle = `尚有 ${preWriteBlockers} 项写前待处理项，点击打开清单处理完成后即可开写`;
+
+    const writeBtn = $('btn-ai-write-ch');
+    if (writeBtn && !STATE.isWritingChapter) {
+      writeBtn.textContent = preWriteBlockers > 0 ? lockedLabel : baseLabel;
+      writeBtn.classList.toggle('btn-gate-locked', preWriteBlockers > 0);
+      writeBtn.classList.toggle('btn-slate', preWriteBlockers === 0);
+      writeBtn.title = preWriteBlockers > 0 ? lockedTitle : '按所选模式结合强条与槽位生成/补全本章';
+    }
+    const editorWriteBtn = $('btn-editor-write-ch');
+    if (editorWriteBtn && !STATE.isWritingChapter) {
+      editorWriteBtn.textContent = preWriteBlockers > 0 ? lockedLabel : baseLabel;
+      editorWriteBtn.classList.toggle('btn-gate-locked', preWriteBlockers > 0);
+      editorWriteBtn.classList.toggle('btn-slate', preWriteBlockers === 0);
+      editorWriteBtn.title = preWriteBlockers > 0 ? lockedTitle : '按所选模式结合强条与槽位生成/补全本章';
+    }
+    const startWavesBtn = $('btn-start-waves');
+    if (startWavesBtn && !startWavesBtn.disabled) {
+      startWavesBtn.textContent = preWriteBlockers > 0
+        ? `🔒 待处理 (${preWriteBlockers}) 后启动全篇生成`
+        : '▶ 启动三波次全篇生成';
+      startWavesBtn.classList.toggle('btn-gate-locked', preWriteBlockers > 0);
+      startWavesBtn.classList.toggle('btn-dark', preWriteBlockers === 0);
+      startWavesBtn.title = preWriteBlockers > 0 ? lockedTitle : '启动 Wave 1 → 2 → 3 三波次全篇生成';
+    }
+  }
+
+  function ensurePreWriteReady(onReadyCallback, opts = {}) {
+    const counts = computePendingCounts();
+    if (counts.preWriteBlockers === 0) {
+      if (typeof onReadyCallback === 'function') onReadyCallback();
+      return true;
+    }
+    STATE.pendingWriteContinuation = {
+      fn: typeof onReadyCallback === 'function' ? onReadyCallback : null,
+      label: opts.label || '✨ 立即开始写作',
+    };
+    openPreWriteChecklistModal();
+    return false;
+  }
+
+  function openPreWriteChecklistModal(opts = {}) {
+    if (!STATE.projectId) {
+      toast('请先选择项目');
+      return;
+    }
+    if (opts.clearContinuation) {
+      STATE.pendingWriteContinuation = null;
+    }
+    STATE.preWriteChecklistOpen = true;
+    renderPreWriteChecklistModal();
+    openModal();
+  }
+
+  function renderPreWriteChecklistModal() {
+    if (!STATE.preWriteChecklistOpen) return;
+    const c = computePendingCounts();
+    const diffFiles = (STATE.files || []).filter((f) => (f.pending_diffs_count || 0) > 0);
+    const cont = STATE.pendingWriteContinuation;
+
+    if (c.preWriteBlockers === 0) {
+      $('modal-title').textContent = '✅ 写前待处理已全部清零';
+      $('modal-body').innerHTML = `
+        <div class="pw-all-clear-banner">
+          <div class="pw-clear-icon">✓</div>
+          <div>
+            <div style="font-size:14px;font-weight:700;color:#1E6B42;">写前待处理已全部清零，可以开始写作！</div>
+            <div style="font-size:12px;color:var(--ink-2);margin-top:3px;">
+              0 处未裁决差异 · 0 项缺失参数 · 0 项待签跨专业接口${c.undraftedBlocks > 0 ? ` · 当前还有 ${c.undraftedBlocks} 章待 AI 写稿` : ''}。
+            </div>
+          </div>
+        </div>`;
+      $('modal-foot').innerHTML = `
+        <button class="btn" onclick="closeModal()">稍后写稿</button>
+        <button class="btn btn-slate" id="btn-pw-continue-write" onclick="continuePendingWriteFromChecklist()">${escHtml((cont && cont.label) || '✨ 立即开始写作')}</button>`;
+      return;
+    }
+
+    const diffSection = diffFiles.length ? `
+      <div class="pw-section">
+        <div class="pw-sec-head">
+          <span>一、未裁决提资差异</span>
+          <span class="pill err">${c.pendingDiffs} 处待裁决</span>
+        </div>
+        ${diffFiles.map((fl) => `
+          <div class="pw-row">
+            <div class="pw-row-main">
+              <strong>📄 ${escHtml(fl.filename)}</strong>
+              <span class="pw-row-sub">检出 ${fl.pending_diffs_count} 处与现有指标不一致的参数差异，需人工裁决采纳或保留</span>
+            </div>
+            <button type="button" class="btn btn-xs btn-terra" onclick="closeModal();openFileDiffModal('${escAttr(fl.id)}')">去裁决差异 →</button>
+          </div>`).join('')}
+      </div>` : '';
+
+    const uploadSection = c.needsInitialUpload ? `
+      <div class="pw-section">
+        <div class="pw-sec-head">
+          <span>📎 尚未上传基础提资文件</span>
+          <span class="pill warn">建议先传提资</span>
+        </div>
+        <div class="pw-row">
+          <div class="pw-row-main">
+            <strong>上传立项批复、方案说明或投资估算可自动批量抽取参数</strong>
+            <span class="pw-row-sub">也可直接在下方逐项手工填入参数值或确认暂留白</span>
+          </div>
+          <button type="button" class="btn btn-xs btn-terra" onclick="closeModal();openUploadScopeModal()">＋ 上传提资</button>
+        </div>
+      </div>` : '';
+
+    const slotsSection = c.missingSlots.length ? `
+      <div class="pw-section">
+        <div class="pw-sec-head">
+          <span>${diffFiles.length ? '二、' : ''}缺失关键参数（填入真实值或确认暂留白）</span>
+          <span class="pill warn">${c.missingSlots.length} 项待处理</span>
+        </div>
+        ${c.missingSlots.map((s) => {
+          const u = cleanUnit(s.unit);
+          return `
+            <div class="pw-row pw-slot-row" data-pw-slot="${escAttr(s.slot_key)}">
+              <div class="pw-row-main">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <strong>${escHtml(s.label || s.slot_key)}</strong>
+                  <code class="pw-key-tag">${escHtml(s.slot_key)}</code>
+                  ${s.group_name ? `<span class="pill neutral" style="font-size:10px;padding:1px 6px;">${escHtml(s.group_name)}</span>` : ''}
+                </div>
+                <span class="pw-row-sub">如现阶段尚无实测/批复数据，可点「暂留白确认」（绝不填假数 0）</span>
+              </div>
+              <div class="pw-slot-controls">
+                <input type="text" class="pw-slot-input" id="pw-slot-inp-${escAttr(s.slot_key)}" placeholder="输入数值${u ? ` (${escAttr(u)})` : ''}" onkeydown="if(event.key==='Enter'){resolvePreWriteSlot('${escJsArg(s.slot_key)}');}" />
+                <button type="button" class="btn btn-xs btn-dark" id="pw-fill-btn-${escAttr(s.slot_key)}" onclick="resolvePreWriteSlot('${escJsArg(s.slot_key)}')">填入重算</button>
+                <button type="button" class="btn btn-xs" id="pw-waive-btn-${escAttr(s.slot_key)}" onclick="waivePreWriteSlot('${escJsArg(s.slot_key)}')" title="确认本阶段暂缺数据，以留白方式放行写作（不填假数 0）">暂留白确认</button>
+              </div>
+            </div>`;
+        }).join('')}
+      </div>` : '';
+
+    const ifcSection = c.pendingInterfaces > 0 ? `
+      <div class="pw-section">
+        <div class="pw-sec-head">
+          <span>待签认跨专业接口条件单</span>
+          <span class="pill warn">${c.pendingInterfaces} 项待签认</span>
+        </div>
+        ${c.pendingInterfacesList.map((ifc) => `
+          <div class="pw-row">
+            <div class="pw-row-main">
+              <strong>⚡ ${escHtml(ifc.from_discipline)}(${escHtml(ifc.from_chapter)}) → ${escHtml(ifc.to_discipline)}(${escHtml(ifc.to_chapter)})</strong>
+              <span class="pw-row-sub">${escHtml(ifc.param_key)}：${escHtml(ifc.old_val)} → ${escHtml(ifc.new_val)} · ${escHtml(ifc.impact_note || '')}</span>
+            </div>
+            <button type="button" class="btn btn-xs btn-terra" id="pw-ifc-btn-${escAttr(ifc.id)}" onclick="resolvePreWriteInterface('${escJsArg(ifc.id)}')">✓ 立即签认</button>
+          </div>`).join('')}
+      </div>` : '';
+
+    $('modal-title').textContent = `📋 写前待处理清单（剩 ${c.preWriteBlockers} 项）`;
+    $('modal-body').innerHTML = `
+      <div class="pw-gate-banner">
+        <strong>🔒 写前门禁保护：</strong>为防 AI 基于残缺或冲突口径编造数据，请先逐项处理以下 <strong>${c.preWriteBlockers}</strong> 项写前待办；清零后即可一键放行开始写作。
+      </div>
+      ${uploadSection}
+      ${diffSection}
+      ${slotsSection}
+      ${ifcSection}`;
+    $('modal-foot').innerHTML = `
+      <button class="btn" onclick="closeModal()">稍后处理</button>
+      <button class="btn btn-sm" disabled style="opacity:0.65;">🔒 还剩 ${c.preWriteBlockers} 项待处理，清零后解锁写作</button>`;
+  }
+
+  async function refreshAllAfterPreWriteChange() {
+    await Promise.all([
+      fetchSlots(),
+      refreshFilesAndDiffs(),
+      refreshChaptersSummary(),
+      refreshInterfaces(),
+    ]).catch(() => {});
+    renderVitals();
+    renderLeftRail();
+    renderParamsTable();
+    renderFactStrip();
+    renderEditor();
+    renderProgressView();
+    syncPreWriteGateButtons();
+    if (STATE.preWriteChecklistOpen) {
+      renderPreWriteChecklistModal();
+    }
+  }
+
+  async function resolvePreWriteSlot(slotKey) {
+    const inp = $(`pw-slot-inp-${slotKey}`);
+    const raw = (inp ? inp.value : '').trim();
+    if (!raw) {
+      toast('请输入参数数值，或点击「暂留白确认」');
+      if (inp) inp.focus();
+      return;
+    }
+    const num = Number(raw);
+    const val = !Number.isNaN(num) ? num : raw;
+    const btn = $(`pw-fill-btn-${slotKey}`);
+    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>'; }
+    try {
+      await updateSlotValue(slotKey, val, { source_file: '写前清单补录', skipReloadChecklist: true });
+      await refreshAllAfterPreWriteChange();
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '填入重算'; }
+    }
+  }
+
+  async function waivePreWriteSlot(slotKey, waived = true) {
+    const btn = $(`pw-waive-btn-${slotKey}`);
+    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>'; }
+    try {
+      const res = await apiFetch(projApi(`slots/${encodeURIComponent(slotKey)}`), {
+        method: 'PATCH',
+        body: { waived: Boolean(waived), status: waived ? 'waived' : 'missing' },
+      });
+      applySlotsPayload(res);
+      await refreshAllAfterPreWriteChange();
+      fetchProvenance();
+      const s = STATE.slotMap[slotKey];
+      toast(waived
+        ? `✓ 已将「${(s && s.label) || slotKey}」确认为暂留白（绝不填假数 0）`
+        : `已将「${(s && s.label) || slotKey}」恢复为待补充`);
+    } catch (err) {
+      toast(`操作失败：${err.message}`, 3500);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '暂留白确认'; }
+    }
+  }
+
+  async function resolvePreWriteInterface(interfaceId) {
+    const btn = $(`pw-ifc-btn-${interfaceId}`);
+    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>'; }
+    try {
+      await signInterfaceContract(interfaceId);
+      await refreshAllAfterPreWriteChange();
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '✓ 立即签认'; }
+    }
+  }
+
+  function continuePendingWriteFromChecklist() {
+    const cont = STATE.pendingWriteContinuation;
+    STATE.pendingWriteContinuation = null;
+    closeModal();
+    if (cont && typeof cont.fn === 'function') {
+      cont.fn();
+    } else {
+      triggerWriteCurrentChapter();
+    }
   }
 
   function animateRollingNumber(from, to, el, formatter) {
@@ -1346,16 +1660,39 @@
       STATE.lastCostYi = null;
     }
 
-    const { pendingDiffs, pendingBlocks, openLints, pendingInterfaces } = computePendingCounts();
-    const totalPending = pendingBlocks + pendingInterfaces;
+    const {
+      uploadedFilesCount,
+      pendingDiffs,
+      missingSlots,
+      undraftedBlocks,
+      openLints,
+      pendingInterfaces,
+      preWriteBlockers,
+    } = computePendingCounts();
+    const realPending = missingSlots.length + pendingInterfaces;
 
     const blankEl = $('kpi-blank');
-    blankEl.textContent = totalPending > 0 ? `${totalPending} 项待处理` : '0 待处理';
-    blankEl.className = `vital-item ${totalPending > 0 ? 'kpi-warn' : 'kpi-ok'}`;
+    if (blankEl) {
+      if (realPending > 0) {
+        blankEl.textContent = `${realPending} 项待处理`;
+        blankEl.className = 'vital-item kpi-warn';
+        blankEl.title = `写前待处理：缺 ${missingSlots.length} 项参数${pendingInterfaces ? ` · ${pendingInterfaces} 项待签接口` : ''}（点击打开清单处理）`;
+      } else if (undraftedBlocks > 0) {
+        blankEl.textContent = `0 待处理 · 待写 ${undraftedBlocks} 章`;
+        blankEl.className = 'vital-item kpi-ok';
+        blankEl.title = `写前待处理已全部清零，尚有 ${undraftedBlocks} 章待 AI 写稿`;
+      } else {
+        blankEl.textContent = '0 待处理';
+        blankEl.className = 'vital-item kpi-ok';
+        blankEl.title = '写前待处理与正文均已就绪';
+      }
+    }
 
     const confEl = $('kpi-conflict');
-    confEl.textContent = pendingDiffs > 0 ? `${pendingDiffs} 处差异` : '0 差异';
-    confEl.className = `vital-item ${pendingDiffs > 0 ? 'kpi-err' : 'kpi-ok'}`;
+    if (confEl) {
+      confEl.textContent = pendingDiffs > 0 ? `${pendingDiffs} 处差异` : '0 差异';
+      confEl.className = `vital-item ${pendingDiffs > 0 ? 'kpi-err' : 'kpi-ok'}`;
+    }
 
     // Left rail & toolbar badges
     const diffBadge = $('file-diff-badge');
@@ -1365,8 +1702,9 @@
     }
     const chBadge = $('chapter-pending-badge');
     if (chBadge) {
-      chBadge.textContent = String(pendingBlocks);
-      chBadge.style.display = pendingBlocks > 0 ? 'inline-block' : 'none';
+      chBadge.textContent = String(undraftedBlocks);
+      chBadge.style.display = undraftedBlocks > 0 ? 'inline-block' : 'none';
+      chBadge.style.background = (preWriteBlockers === 0 && uploadedFilesCount > 0) ? 'var(--tone-slate)' : '';
     }
     const auditBadge = $('audit-badge');
     const auditTotal = openLints + pendingInterfaces;
@@ -1379,6 +1717,7 @@
       diffBtn.textContent = pendingDiffs > 0 ? `📄 审阅差异 (${pendingDiffs})` : '✓ 差异已核对';
       diffBtn.className = pendingDiffs > 0 ? 'btn btn-sm btn-terra' : 'btn btn-sm';
     }
+    syncPreWriteGateButtons();
   }
 
   /* ==================== LEFT RAIL (CHAPTERS & PROJECT FILES) ==================== */
@@ -1395,16 +1734,21 @@
     // 1. Chapters outline (10 chapters of 304)
     const chRoot = $('chapter-list');
     if (chRoot) {
+      const { uploadedFilesCount, preWriteBlockers } = computePendingCounts();
+      const readyToWrite = uploadedFilesCount > 0 && preWriteBlockers === 0;
       chRoot.innerHTML = STATE.chapters.map((c) => {
         const active = c.id === STATE.activeChapterId;
         const pend = c.pending_blocks || 0;
-        const dotCls = pend > 0 ? 'pending' : ((c.total_blocks || 0) > 0 ? 'ready' : 'empty');
+        const dotCls = pend > 0 ? (readyToWrite ? 'ready' : 'pending') : ((c.total_blocks || 0) > 0 ? 'ready' : 'empty');
+        const pillHtml = pend > 0
+          ? (readyToWrite
+            ? `<span class="ch-pending-pill ch-draft-pill" title="写前待办已清零，点击可 AI 写稿">待写</span>`
+            : `<span class="ch-pending-pill">🟠 ${pend}</span>`)
+          : `<span class="dot ${dotCls}"></span>`;
         return `
           <div class="ch-item ${active ? 'active' : ''}" onclick="loadChapter('${escAttr(c.id)}')" title="${escAttr(c.stage_label || '')} · 波次 ${c.wave || '-'}">
             <span class="ch-title">${escHtml(c.num)}. ${escHtml(c.title)}</span>
-            <span class="ch-right">
-              ${pend > 0 ? `<span class="ch-pending-pill">🟠 ${pend}</span>` : `<span class="dot ${dotCls}"></span>`}
-            </span>
+            <span class="ch-right">${pillHtml}</span>
           </div>`;
       }).join('') || `<div class="empty-hint">暂无章节目录</div>`;
     }
@@ -2345,9 +2689,13 @@
           step4Desc: '正在同步文件树与全链路溯源，即将打开差异裁决台…',
           hint: '正在解析提资并比对项目指标，完成后将自动打开「差异裁决台」，请稍候勿切换页面…',
           afterUpload: async () => {
-            await Promise.all([refreshFilesAndDiffs(), fetchProvenance()]);
+            await Promise.all([fetchSlots(), refreshFilesAndDiffs(), fetchProvenance()]);
             STATE.fileGroups.forEach((g) => { STATE.folderOpen[g.folder] = true; });
             renderLeftRail();
+            renderVitals();
+            renderParamsTable();
+            renderEditor();
+            renderProgressView();
           },
         });
 
@@ -2393,7 +2741,12 @@
         step4Desc: '正在刷新文件库与溯源并打开差异裁决台…',
         hint: '正在解析提资并比对项目指标，完成后将自动打开「差异裁决台」，请稍候勿切换页面…',
         afterUpload: async () => {
-          await Promise.all([refreshFilesAndDiffs(), fetchProvenance()]);
+          await Promise.all([fetchSlots(), refreshFilesAndDiffs(), fetchProvenance()]);
+          renderLeftRail();
+          renderVitals();
+          renderParamsTable();
+          renderEditor();
+          renderProgressView();
         },
       });
       lastUploaded = res;
@@ -2754,6 +3107,7 @@
 
       if (!nextPendingBatchFile) closeModal();
       await Promise.all([
+        fetchSlots(),
         refreshFilesAndDiffs(),
         refreshChaptersSummary(),
         refreshInterfaces(),
@@ -2762,7 +3116,10 @@
         loadChapter(STATE.activeChapterId, { skipViewSwitch: true }),
       ]);
       renderParamsTable();
+      renderLeftRail();
       renderVitals();
+      renderProgressView();
+      syncPreWriteGateButtons();
 
       const invTxt = STATE.vitals.total_investment ? `（总投资 ${formatNum(STATE.vitals.total_investment)} 万元）` : '';
       if (nextPendingBatchFile) {
@@ -2780,42 +3137,78 @@
   /* ==================== CENTER VIEW 1: EDITOR & RICH BLOCKS ==================== */
 
   function renderNbaCapsule() {
-    const { pendingDiffs, pendingBlocks, openLints, pendingInterfaces } = computePendingCounts();
+    const counts = computePendingCounts();
+    const {
+      pendingDiffs,
+      missingSlots,
+      pendingInterfaces,
+      undraftedBlocks,
+      openLints,
+      needsInitialUpload,
+      preWriteBlockers,
+    } = counts;
+
     if (pendingDiffs > 0) {
       return `
         <div class="nba-capsule">
           <div>
-            <span class="nba-step">待办 1 / 3</span>
-            <strong style="margin-left:6px;">裁决提资文件 ${pendingDiffs} 处指标差异</strong>
+            <span class="nba-step">写前待办</span>
+            <strong style="margin-left:6px;">裁决 ${pendingDiffs} 处提资差异</strong>
             <span style="color:var(--ink-2);">（逐项确认采纳新值 / 保留原值 / 转甲方，提交后 0.1s 全篇重算）</span>
           </div>
           <button class="btn btn-sm btn-terra" onclick="openNextPendingDiff()">立即裁决 →</button>
+        </div>`;
+    }
+    if (needsInitialUpload) {
+      return `
+        <div class="nba-capsule">
+          <div>
+            <span class="nba-step">写前待办</span>
+            <strong style="margin-left:6px;">请先上传项目基础提资文件</strong>
+            <span style="color:var(--ink-2);">（上传立项批复、方案说明或估算书自动抽取参数，或打开清单逐项手填）</span>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="btn btn-sm" onclick="openPreWriteChecklistModal({ clearContinuation: true })">逐项手填/留白</button>
+            <button class="btn btn-sm btn-terra" onclick="openUploadScopeModal()">＋ 上传提资 →</button>
+          </div>
+        </div>`;
+    }
+    if (missingSlots.length > 0 || pendingInterfaces > 0) {
+      const desc = [
+        missingSlots.length > 0 ? `缺 ${missingSlots.length} 项参数` : '',
+        pendingInterfaces > 0 ? `${pendingInterfaces} 项待签接口` : '',
+      ].filter(Boolean).join(' · ');
+      return `
+        <div class="nba-capsule">
+          <div>
+            <span class="nba-step">写前门禁</span>
+            <strong style="margin-left:6px;">写前待处理（${escHtml(desc)}）· 处理完成后方可开始 AI 写作</strong>
+          </div>
+          <button class="btn btn-sm btn-terra" onclick="openPreWriteChecklistModal({ clearContinuation: true })">立即逐项处理 →</button>
+        </div>`;
+    }
+    if (preWriteBlockers === 0 && undraftedBlocks > 0) {
+      return `
+        <div class="nba-capsule ready-to-write">
+          <div>
+            <span class="nba-step">✓ 写前就绪</span>
+            <strong style="margin-left:6px;">✅ 写前待处理已全部清零 · ${undraftedBlocks} 章待 AI 写稿</strong>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="btn btn-sm btn-slate" onclick="triggerWriteCurrentChapter()">✨ 立即 AI 写本章</button>
+            <button class="btn btn-sm btn-dark" onclick="switchView('progress')">🚀 去批量生成全篇</button>
+          </div>
         </div>`;
     }
     if (openLints > 0) {
       return `
         <div class="nba-capsule">
           <div>
-            <span class="nba-step">待办 2 / 3</span>
+            <span class="nba-step">审校门禁</span>
             <strong style="margin-left:6px;">一键清零 ${openLints} 处 V1–V10 报批硬伤</strong>
             <span style="color:var(--ink-2);">（串行业脏词 / XXXX 占位符 / 废止旧标准 / 口径冲突）</span>
           </div>
           <button class="btn btn-sm btn-terra" onclick="switchRightTab('audit');fixAllLintIssues()">一键清零 →</button>
-        </div>`;
-    }
-    if (pendingBlocks > 0 || pendingInterfaces > 0) {
-      const desc = [
-        pendingBlocks > 0 ? `${pendingBlocks} 处缺料留白` : '',
-        pendingInterfaces > 0 ? `${pendingInterfaces} 项跨专业接口待签认` : '',
-      ].filter(Boolean).join(' · ');
-      return `
-        <div class="nba-capsule">
-          <div>
-            <span class="nba-step">待办 3 / 3</span>
-            <strong style="margin-left:6px;">补齐待处理项（${desc}）</strong>
-            <span style="color:var(--ink-2);">（补录参数、上传补充资料或签认跨专业接口单）</span>
-          </div>
-          <button class="btn btn-sm btn-terra" onclick="jumpToNextPending()">立即定位 →</button>
         </div>`;
     }
     return `
@@ -2991,12 +3384,43 @@
 
   function renderBlankFillCard(block) {
     if (block.stage !== 'pending') return '';
+    const counts = computePendingCounts();
+    const isSkel = isInitialSkeletonBlock(block);
+
+    // Upgrade initial skeleton block cards dynamically based on live uploaded files & pre-write blockers
+    if (isSkel && counts.uploadedFilesCount > 0) {
+      if (counts.preWriteBlockers === 0) {
+        return `
+          <div class="blank-card ready-card" contenteditable="false">
+            <div class="blank-head">
+              <div class="blank-title">✅ 核心提资与参数已齐备 · 待生成本节正文</div>
+              <span class="pill green">写前 0 阻塞</span>
+            </div>
+            <div class="blank-desc">已载入 ${counts.uploadedFilesCount} 份提资文件且关键指标与接口已全部核定，点击下方按钮立即生成符合 304 号文与强条规范的正式内容。</div>
+            <div class="blank-fill-row">
+              <button class="btn btn-sm btn-slate" onclick="triggerWriteCurrentChapter()">✨ 立即 AI 写本章</button>
+              <button class="btn btn-sm" onclick="switchView('progress')">🚀 去批量生成全篇</button>
+            </div>
+          </div>`;
+      }
+      const summary = formatPreWriteBlockerSummary(counts);
+      return `
+        <div class="blank-card" contenteditable="false">
+          <div class="blank-head">
+            <div class="blank-title">📋 已导入 ${counts.uploadedFilesCount} 份提资 · 尚有 ${counts.preWriteBlockers} 项写前待处理</div>
+            <button class="btn btn-sm btn-terra" onclick="openPreWriteChecklistModal({ clearContinuation: true })">📋 处理写前待办（${counts.preWriteBlockers} 项）</button>
+          </div>
+          <div class="blank-desc">尚需处理：${escHtml(summary)}。处理完成后即可立即解锁 AI 写稿（绝不基于残缺口径编造数据）。</div>
+        </div>`;
+    }
+
     const meta = block.blank_meta || {};
     const slotKey = meta.slot_key
       || meta.missing_slot_key
       || meta.missing_slot
       || (Array.isArray(meta.missing_slots) ? meta.missing_slots[0] : null);
     const slot = slotKey ? STATE.slotMap[slotKey] : null;
+    const slotStillMissing = Boolean(slot && slot.status === 'missing');
     const reason = meta.reason || meta.prompt || meta.message || (slot ? `缺少「${slot.label}」原始依据，暂留白不编造` : '当前段落存在待补齐资料或待确认事项');
     const unit = cleanUnit((slot && slot.unit) || meta.unit || '');
 
@@ -3007,10 +3431,11 @@
           <button class="btn btn-sm btn-terra" onclick="triggerProjectFileUpload()">📎 上传补充资料</button>
         </div>
         <div class="blank-desc">${escHtml(reason)}</div>
-        ${slotKey ? `
+        ${slotKey && slotStillMissing ? `
           <div class="blank-fill-row">
             <input type="text" class="blank-input" id="blank-input-${escAttr(block.id)}" placeholder="直接补录数值${unit ? ` (${escAttr(unit)})` : ''}" onkeydown="if(event.key==='Enter'){fillBlankSlot('${escAttr(block.id)}','${escAttr(slotKey)}');}" />
             <button class="btn btn-sm btn-dark" onclick="fillBlankSlot('${escAttr(block.id)}','${escAttr(slotKey)}')">填入并 0.1s 重算</button>
+            <button class="btn btn-sm" onclick="waivePreWriteSlot('${escJsArg(slotKey)}')">暂留白确认</button>
           </div>` : `
           <div class="blank-fill-row">
             <button class="btn btn-sm btn-slate" id="btn-blank-ai-${escAttr(block.id)}" onclick="aiRewriteBlankBlock('${escAttr(block.id)}')">✨ 尝试 AI 补全本段</button>
@@ -3051,8 +3476,15 @@
       ].filter(Boolean).join(' ');
 
       const isCollapsed = Boolean(b.is_collapsed);
-      const rawHtml = (isCollapsed && b.raw_summary_html) ? b.raw_summary_html : (b.html_content || '');
+      const rawHtml = (isCollapsed && b.raw_summary_html) ? b.raw_summary_html : getDisplayBlockHtml(b);
       const hydrated = hydrateBlockHtml(rawHtml, b.id);
+      const countsForBlk = computePendingCounts();
+      const isReadySkeleton = isInitialSkeletonBlock(b) && countsForBlk.uploadedFilesCount > 0 && countsForBlk.preWriteBlockers === 0;
+      const stageTagCls = isReadySkeleton ? 'ready' : stage;
+      const stageTagLabel = stage === 'pending' ? (isReadySkeleton ? '✍️ 待 AI 写稿' : '🟠 待处理') : '🔵 已成稿';
+      const blkDisplayTitle = isReadySkeleton
+        ? String(b.title || '').replace(/[（(](?:骨架留白|待提资与生成)[）)]/g, '（待 AI 写稿）')
+        : (b.title || '');
       const lockMetaParts = [
         b.locked_by ? `锁定人：${b.locked_by}` : '',
         b.locked_at ? `时间：${b.locked_at}` : '',
@@ -3066,8 +3498,8 @@
         <div class="${cls}" id="block-${escAttr(b.id)}" data-block-id="${escAttr(b.id)}" onclick="setActiveBlock('${escAttr(b.id)}')">
           <div class="blk-head" contenteditable="false">
             <div class="blk-head-left">
-              <span class="stage-tag ${stage}">${stage === 'pending' ? '🟠 待处理' : '🔵 已成稿'}</span>
-              <span class="blk-title">${escHtml(b.title || '')}</span>
+              <span class="stage-tag ${stageTagCls}">${stageTagLabel}</span>
+              <span class="blk-title">${escHtml(blkDisplayTitle)}</span>
               ${b.verdict ? `<span class="pill ok">${escHtml(typeof b.verdict === 'string' ? b.verdict : (b.verdict.label || '已核验'))}</span>` : ''}
             </div>
             <div class="blk-head-right">
@@ -3143,6 +3575,7 @@
       });
     }
     syncRibbonLockButton();
+    syncPreWriteGateButtons();
   }
 
   function sanitizeBlockHtmlForSave(rawHtml) {
@@ -3244,6 +3677,7 @@
       updateContextPill();
     }
     syncRibbonLockButton();
+    syncPreWriteGateButtons();
   }
 
   function syncRibbonLockButton() {
@@ -3439,6 +3873,10 @@
   }
 
   async function aiRewriteBlankBlock(blockId) {
+    ensurePreWriteReady(() => _execAiRewriteBlankBlock(blockId), { label: '✨ 立即 AI 补全本段' });
+  }
+
+  async function _execAiRewriteBlankBlock(blockId) {
     await flushPlateDirtyBeforeNav();
     const btn = $(`btn-blank-ai-${blockId}`);
     if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> AI 补全中…'; }
@@ -3550,10 +3988,16 @@
         }).catch(() => null);
       }
       await Promise.all([
+        fetchSlots(),
+        refreshFilesAndDiffs(),
         refreshChaptersSummary(),
         loadChapter(STATE.activeChapterId, { skipViewSwitch: true }),
         fetchProvenance(),
       ]);
+      renderVitals();
+      renderLeftRail();
+      renderParamsTable();
+      renderProgressView();
       toast(`✓ 已补录 ${slotKey} = ${val} 并完成全篇 0.1s 重算与段落更新`);
     } catch (err) {
       toast(`补录失败：${err.message}`, 3500);
@@ -3615,14 +4059,17 @@
     document.querySelectorAll('[data-draft-mode]').forEach((btn) => {
       btn.classList.toggle('active', btn.getAttribute('data-draft-mode') === STATE.draftMode);
     });
-    const writeBtn = $('btn-ai-write-ch');
-    const editorWriteBtn = $('btn-editor-write-ch');
-    const label = STATE.draftMode === 'detailed' ? '✨ AI 深写本章' : '✨ AI 写本章';
-    if (writeBtn && !STATE.isWritingChapter) writeBtn.textContent = label;
-    if (editorWriteBtn && !STATE.isWritingChapter) editorWriteBtn.textContent = label;
+    syncPreWriteGateButtons();
   }
 
   async function triggerWriteCurrentChapter() {
+    if (!STATE.activeChapterId || STATE.isWritingChapter) return;
+    ensurePreWriteReady(() => _execWriteCurrentChapter(), {
+      label: STATE.draftMode === 'detailed' ? '✨ 立即 AI 深写本章' : '✨ 立即 AI 写本章',
+    });
+  }
+
+  async function _execWriteCurrentChapter() {
     if (!STATE.activeChapterId || STATE.isWritingChapter) return;
     await flushPlateDirtyBeforeNav();
     STATE.isWritingChapter = true;
@@ -3720,9 +4167,10 @@
 
   async function updateSlotValue(slotKey, value, extra = {}) {
     try {
+      const { skipReloadChecklist, ...apiExtra } = extra || {};
       const res = await apiFetch(projApi(`slots/${encodeURIComponent(slotKey)}`), {
         method: 'PATCH',
-        body: { value, ...extra },
+        body: { value, ...apiExtra },
       });
       const changed = (res.recalc && res.recalc.changed_slots)
         ? res.recalc.changed_slots.map((x) => x.slot_key || x)
@@ -3733,24 +4181,34 @@
         STATE.sensitivity = res.recalc.sensitivity;
       }
 
-      // Reload current chapter if locked blocks received PatchSuggestion; otherwise live-update Plate chips in <2ms without losing cursor/Undo!
+      // Reload current chapter if locked blocks received PatchSuggestion; otherwise refresh live UI & skeleton cards
       const hasLockedImpact = Array.isArray(res.impacted_blocks) && res.impacted_blocks.some((ib) => {
         const blk = STATE.blocks.find((b) => b.id === (ib.block_id || ib.id || ib));
         return Boolean(blk && blk.locked);
       });
+      const hasSkeletonBlk = (STATE.blocks || []).some((b) => isInitialSkeletonBlock(b));
       if (hasLockedImpact || (res.triggered_interfaces && res.triggered_interfaces.length)) {
         await Promise.all([
           hasLockedImpact ? loadChapter(STATE.activeChapterId, { skipViewSwitch: true }) : Promise.resolve(),
           refreshInterfaces(),
         ]);
+      } else if (hasSkeletonBlk) {
+        renderEditor();
       } else if (isPlateModeEnabled()) {
         window.PlateBlockBridge.updateSlots(STATE.slotMap, Array.from(STATE.changedSlotKeys || []));
+        // Update NBA capsule & blank cards without remounting Plate unnecessarily
+        renderEditor();
       } else {
         renderEditor();
       }
       renderVitals();
+      renderLeftRail();
       renderFactStrip();
       renderParamsTable();
+      renderProgressView();
+      if (!skipReloadChecklist && STATE.preWriteChecklistOpen) {
+        renderPreWriteChecklistModal();
+      }
       fetchStandardTables();
       fetchProvenance();
       fetchSchemes();
@@ -4035,11 +4493,13 @@
           <tbody>
             ${list.map((s) => {
               const isDerived = s.status === 'derived' || Boolean(s.formula);
-              const isMissing = s.value === null || s.value === undefined || s.status === 'missing';
+              const isWaived = s.status === 'waived';
+              const isMissing = !isWaived && (s.value === null || s.value === undefined || s.status === 'missing');
               const statusMap = {
                 confirmed: ['ok', '已确认'],
                 derived: ['neutral', '自动派生'],
                 missing: ['warn', '待补充'],
+                waived: ['neutral', '已暂留白'],
                 conflict: ['err', '存在冲突'],
               };
               const [pCls, pTxt] = statusMap[s.status] || ['neutral', s.status || '正常'];
@@ -4047,7 +4507,7 @@
                 ? `<strong title="${escAttr(s.formula ? '公式：' + s.formula : '自动计算')}">${isMissing ? 'MISSING' : formatNum(s.value)}</strong>`
                 : `<input type="text" class="param-inline-input ${isMissing ? 'missing' : ''} ${s.locked ? 'is-locked' : ''}"
                      value="${escAttr(s.value ?? '')}"
-                     placeholder="待补充"
+                     placeholder="${isWaived ? '已暂留白（可填值确认）' : '待补充'}"
                      ${s.locked ? 'disabled title="🔒 该参数已冻结锁定，请先点击右侧 🔒 解锁后再修改"' : ''}
                      onchange="updateSlotValue('${escAttr(s.slot_key)}', this.value.trim()==='' ? null : (isNaN(Number(this.value)) ? this.value.trim() : Number(this.value)))" />`;
               return `
@@ -6248,9 +6708,14 @@
     } else {
       if (wfPill) { wfPill.className = 'pill neutral'; wfPill.textContent = '空闲'; }
     }
+    syncPreWriteGateButtons();
   }
 
   async function startAllWaves() {
+    ensurePreWriteReady(() => _execStartAllWaves(), { label: '🚀 立即启动三波次全篇生成' });
+  }
+
+  async function _execStartAllWaves() {
     const btn = $('btn-start-waves');
     const mode = STATE.draftMode || 'full';
     const modeLabel = mode === 'detailed' ? '报批详稿（分节深化）' : '精炼初稿';
@@ -6264,11 +6729,15 @@
     } catch (err) {
       toast(`启动波次生成失败：${err.message}`, 3500);
     } finally {
-      if (btn) { btn.disabled = false; btn.textContent = '▶ 启动三波次全篇生成'; }
+      if (btn) { btn.disabled = false; syncPreWriteGateButtons(); }
     }
   }
 
   async function runSingleChapterFromProgress(chapterId) {
+    ensurePreWriteReady(() => _execRunSingleChapterFromProgress(chapterId), { label: `⚡ 立即生成第 ${chapterId} 章` });
+  }
+
+  async function _execRunSingleChapterFromProgress(chapterId) {
     const btn = $(`btn-wave-ch-${chapterId}`);
     if (btn && btn.disabled) return;
     const mode = STATE.draftMode || 'full';
@@ -8460,7 +8929,10 @@
       }
       renderAuditPanel();
       renderEditor();
+      renderLeftRail();
       renderVitals();
+      renderProgressView();
+      if (STATE.preWriteChecklistOpen) renderPreWriteChecklistModal();
       fetchProvenance();
       toast('✓ 跨专业接口条件单已复核签认');
     } catch (err) {
@@ -9512,7 +9984,10 @@
   }
 
   function openModal() { $('modal-bg')?.classList.add('open'); }
-  function closeModal() { $('modal-bg')?.classList.remove('open'); }
+  function closeModal() {
+    STATE.preWriteChecklistOpen = false;
+    $('modal-bg')?.classList.remove('open');
+  }
 
   /* ==================== NAVIGATION, TOOLBARS & SELECTION BUBBLE ==================== */
 
@@ -9793,6 +10268,11 @@
   }
 
   async function jumpToNextPending() {
+    const counts = computePendingCounts();
+    if (counts.preWriteBlockers > 0) {
+      openPreWriteChecklistModal({ clearContinuation: true });
+      return;
+    }
     const chWithPending = STATE.chapters.find((c) => (c.pending_blocks || 0) > 0);
     if (chWithPending) {
       await loadChapter(chWithPending.id);
@@ -9801,13 +10281,6 @@
         await jumpToBlock(chWithPending.id, pendingBlk.id);
         return;
       }
-    }
-    const pendingIface = STATE.interfaces.find((x) => x.status !== 'signed');
-    if (pendingIface) {
-      switchRightTab('audit');
-      $('audit-interfaces-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      toast('已定位至待签认跨专业接口条件单');
-      return;
     }
     toast('✓ 当前全篇 0 处待处理项！');
   }
@@ -10200,6 +10673,11 @@
     cancelRestoreSnapshot,
     confirmRestoreSnapshot,
     closeModal,
+    openPreWriteChecklistModal,
+    resolvePreWriteSlot,
+    waivePreWriteSlot,
+    resolvePreWriteInterface,
+    continuePendingWriteFromChecklist,
     showUploadProgressModal,
     updateUploadProgress,
     closeUploadProgressModal,

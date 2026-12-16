@@ -4661,6 +4661,92 @@ chapter_pruning_map:
             server.shutdown()
             server.server_close()
 
+    # ---- 31. v0.9.11: Slot Waived Lifecycle (status="waived", value=None, zero 0-fabrication) ----
+    def test_v0911_slot_waived_lifecycle_and_zero_fabrication(self) -> None:
+        proj = self.db.create_project("暂留白槽位验证学校项目", pack_id="edu-school", location="北京市朝阳区")
+        pid = proj["id"]
+        self.db.upsert_slot(pid, "class_count", value=54, unit="班", status="confirmed", owner="human")
+        self.db.upsert_slot(pid, "site_area", value=32000, unit="m²", status="confirmed", owner="human")
+        self.db.upsert_slot(pid, "above_ground_area", value=36000, unit="m²", status="confirmed", owner="human")
+        calc_mod.recalc_project(self.db, pid, create_suggestions_for_locked=False)
+
+        server = create_server(self.cfg, ai_engine=self.ai, auto_seed_demo=False)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{port}"
+        try:
+            def req_json(method: str, path: str, body_obj: Any = None) -> Tuple[int, Dict[str, Any], Dict[str, str]]:
+                raw = json.dumps(body_obj, ensure_ascii=False).encode("utf-8") if body_obj is not None else None
+                hdrs = {"Content-Type": "application/json"} if raw is not None else {}
+                r = urllib.request.Request(f"{base}{path}", data=raw, headers=hdrs, method=method)
+                try:
+                    with urllib.request.urlopen(r, timeout=20) as resp:
+                        return resp.status, json.loads(resp.read().decode("utf-8")), {k.lower(): v for k, v in resp.headers.items()}
+                except urllib.error.HTTPError as e:
+                    return e.code, json.loads(e.read().decode("utf-8")), {k.lower(): v for k, v in e.headers.items()}
+
+            # Warm /tables cache first so we verify waiving invalidates read cache immediately
+            st_t1, _, h_t1 = req_json("GET", f"/api/projects/{pid}/tables")
+            self.assertEqual(st_t1, 200)
+            self.assertEqual(h_t1.get("x-read-cache"), "MISS")
+            st_t2, _, h_t2 = req_json("GET", f"/api/projects/{pid}/tables")
+            self.assertEqual(st_t2, 200)
+            self.assertEqual(h_t2.get("x-read-cache"), "HIT")
+
+            # 1. Waive via {"waived": true} -> status=="waived", value is None (NEVER fake 0!)
+            st_w1, res_w1, _ = req_json("PATCH", f"/api/projects/{pid}/slots/hvac_load_kw", {"waived": True})
+            self.assertEqual(st_w1, 200)
+            self.assertEqual(res_w1["slot"]["status"], "waived")
+            self.assertIsNone(res_w1["slot"]["value"])
+            self.assertTrue(res_w1["slot"]["waived"])
+
+            # Cache MUST be invalidated after waiving
+            st_t3, _, h_t3 = req_json("GET", f"/api/projects/{pid}/tables")
+            self.assertEqual(st_t3, 200)
+            self.assertEqual(h_t3.get("x-read-cache"), "MISS")
+
+            # 2. Waive via {"status": "waived"} -> status=="waived", value is None
+            st_w2, res_w2, _ = req_json("PATCH", f"/api/projects/{pid}/slots/air_defense_parking", {"status": "waived"})
+            self.assertEqual(st_w2, 200)
+            self.assertEqual(res_w2["slot"]["status"], "waived")
+            self.assertIsNone(res_w2["slot"]["value"])
+
+            # 3. GET /slots exposes status, required, label, unit, group, waived & preserves waived across recalc
+            st_recalc, _, _ = req_json("POST", f"/api/projects/{pid}/recalc", {})
+            self.assertEqual(st_recalc, 200)
+            st_list, res_list, _ = req_json("GET", f"/api/projects/{pid}/slots")
+            self.assertEqual(st_list, 200)
+            smap = {s["slot_key"]: s for s in res_list["slots"]}
+            for sk in ("hvac_load_kw", "air_defense_parking"):
+                self.assertEqual(smap[sk]["status"], "waived")
+                self.assertIsNone(smap[sk]["value"])
+                for field in ("status", "required", "label", "unit", "group"):
+                    self.assertIn(field, smap[sk])
+
+            # 4. Unwaive via {"waived": false} -> reverts to status=="missing", value is None
+            st_unw, res_unw, _ = req_json("PATCH", f"/api/projects/{pid}/slots/hvac_load_kw", {"waived": False})
+            self.assertEqual(st_unw, 200)
+            self.assertEqual(res_unw["slot"]["status"], "missing")
+            self.assertIsNone(res_unw["slot"]["value"])
+            self.assertFalse(res_unw["slot"]["waived"])
+
+            # 5. Filling a real value on a waived slot validates & upgrades cleanly to status=="confirmed"
+            st_fill, res_fill, _ = req_json("PATCH", f"/api/projects/{pid}/slots/air_defense_parking", {"value": 120})
+            self.assertEqual(st_fill, 200)
+            self.assertEqual(res_fill["slot"]["status"], "confirmed")
+            self.assertEqual(res_fill["slot"]["value"], 120)
+            self.assertFalse(res_fill["slot"]["waived"])
+
+            # Invalid negative value still rejected cleanly even when previously waived
+            req_json("PATCH", f"/api/projects/{pid}/slots/hvac_load_kw", {"waived": True})
+            st_bad, bad_res, _ = req_json("PATCH", f"/api/projects/{pid}/slots/hvac_load_kw", {"value": -50})
+            self.assertEqual(st_bad, 400)
+            self.assertEqual(bad_res.get("code"), "INVALID_SLOT_VALUE")
+        finally:
+            server.shutdown()
+            server.server_close()
+
     @staticmethod
     def _make_commented_docx(
         chapter_heading: str,

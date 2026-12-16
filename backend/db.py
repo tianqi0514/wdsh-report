@@ -2127,7 +2127,7 @@ class WorkbenchDB:
     def _row_to_slot(self, row: sqlite3.Row) -> Dict[str, Any]:
         d = dict(row)
         num = d.pop("num_value", None)
-        if d["status"] == "missing" and d["value"] is None and num is None:
+        if d["status"] in {"missing", "waived"} and d["value"] is None and num is None:
             val: Any = None
         elif num is not None:
             val = format_slot_value(num)
@@ -2135,6 +2135,9 @@ class WorkbenchDB:
             val = format_slot_value(d["value"])
         d["value"] = val
         d["locked"] = bool(d["locked"])
+        d["group"] = d.get("group_name") or "基础参数"
+        d["waived"] = d.get("status") == "waived"
+        d["required"] = not bool(d.get("formula"))
         return d
 
     def list_slots(self, project_id: str) -> List[Dict[str, Any]]:
@@ -2220,8 +2223,14 @@ class WorkbenchDB:
                 str_val = None if val is None else (str(format_slot_value(val)) if num_val is not None else str(val))
                 status = item.get("status") or ("derived" if val is not None else "missing")
                 src = item.get("source_file") or ("calc.py 确定性计算" if val is not None else "资料不足（缺失传播）")
-                existing = conn.execute("SELECT group_name, label, unit, locked, formula FROM project_slots WHERE slot_key = ?", (sk,)).fetchone()
+                existing = conn.execute(
+                    "SELECT group_name, label, unit, locked, formula, status FROM project_slots WHERE slot_key = ?",
+                    (sk,),
+                ).fetchone()
                 if existing:
+                    # Preserve human 'waived' status when derived value is still missing (never overwrite back to 'missing')
+                    if val is None and str(existing["status"] or "") == "waived":
+                        continue
                     conn.execute(
                         """
                         UPDATE project_slots

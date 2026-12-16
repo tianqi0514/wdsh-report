@@ -1946,35 +1946,68 @@ class WorkbenchApp:
             data = _json_body()
             cur = self.db.get_slot(pid, sk)
             old_val = cur["value"] if cur else None
+            old_status = cur["status"] if cur else "missing"
+
+            raw_status = str(data.get("status") or "").strip().lower()
+            is_waiving = (data.get("waived") is True) or (raw_status == "waived")
+            is_unwaiving = (data.get("waived") is False) and (
+                "value" not in data or data.get("value") is None or str(data.get("value")).strip() == ""
+            )
+
             # Enforce locked parameter freeze guard
-            if cur and cur.get("locked") and "value" in data and data.get("locked") is not False:
-                new_cmp = "" if data.get("value") is None else str(data.get("value")).strip()
-                old_cmp = "" if old_val is None else str(old_val).strip()
-                if new_cmp != old_cmp:
+            if cur and cur.get("locked") and data.get("locked") is not False:
+                if is_waiving or is_unwaiving:
                     raise APIError(
-                        f"参数「{cur.get('label') or sk}」已冻结锁定，请先解锁后再修改数值。",
+                        f"参数「{cur.get('label') or sk}」已冻结锁定，请先解锁后再变更暂留白状态。",
                         status=409,
                         code="SLOT_LOCKED",
                     )
+                if "value" in data:
+                    new_cmp = "" if data.get("value") is None else str(data.get("value")).strip()
+                    old_cmp = "" if old_val is None else str(old_val).strip()
+                    if new_cmp != old_cmp:
+                        raise APIError(
+                            f"参数「{cur.get('label') or sk}」已冻结锁定，请先解锁后再修改数值。",
+                            status=409,
+                            code="SLOT_LOCKED",
+                        )
+
             update_fields: Dict[str, Any] = {}
             for k in ("label", "unit", "group_name", "locked", "source_file", "source_page", "source_quote", "status"):
                 if k in data:
                     update_fields[k] = data[k]
             explicit_changed: Dict[str, Tuple[Any, Any]] = {}
-            if "value" in data:
+
+            if is_waiving:
+                # Explicitly waive missing slot without fabricating fake 0 (calc.py keeps treating value=None as empty)
+                update_fields["value"] = None
+                update_fields["status"] = "waived"
+                update_fields["owner"] = "human"
+                if "source_file" not in update_fields:
+                    update_fields["source_file"] = "人工确认暂留白"
+                if "source_quote" not in update_fields:
+                    update_fields["source_quote"] = str(data.get("reason") or "本阶段暂不具备条件，人工确认暂留白")
+            elif is_unwaiving:
+                update_fields["value"] = None
+                update_fields["status"] = "missing"
+                update_fields["owner"] = "human"
+                if "source_file" not in update_fields and (cur and cur.get("source_file") == "人工确认暂留白"):
+                    update_fields["source_file"] = ""
+            elif "value" in data:
                 new_val = data["value"]
                 _validate_slot_input_value(sk, cur, new_val)
-                update_fields["value"] = new_val
+                is_empty_val = new_val is None or str(new_val).strip() == ""
+                update_fields["value"] = None if is_empty_val else new_val
                 update_fields["owner"] = "human"
-                if "status" not in update_fields:
-                    update_fields["status"] = "missing" if (new_val is None or str(new_val).strip() == "") else "confirmed"
+                if "status" not in update_fields or raw_status == "":
+                    update_fields["status"] = "missing" if is_empty_val else "confirmed"
                 if "source_file" not in update_fields:
                     update_fields["source_file"] = "人工就地调整"
-                explicit_changed[sk] = (old_val, new_val)
+                explicit_changed[sk] = (old_val, None if is_empty_val else new_val)
 
             slot = self.db.upsert_slot(pid, sk, **update_fields)
             # Keep 9-year school class_count <-> primary_classes + middle_classes synced cleanly
-            if sk == "class_count" and "value" in data:
+            if not is_waiving and not is_unwaiving and sk == "class_count" and "value" in data:
                 new_cc = calc_mod.parse_numeric(data["value"])
                 p_cur = self.db.get_slot(pid, "primary_classes")
                 m_cur = self.db.get_slot(pid, "middle_classes")
@@ -1992,7 +2025,7 @@ class WorkbenchApp:
                         if m_cur is not None and not m_cur.get("locked"):
                             self.db.upsert_slot(pid, "middle_classes", value=str(new_m), status="confirmed", owner="human", source_file=update_fields.get("source_file", "人工就地调整"))
                             explicit_changed["middle_classes"] = (m_cur["value"], str(new_m))
-            elif sk in {"primary_classes", "middle_classes"} and "value" in data:
+            elif not is_waiving and not is_unwaiving and sk in {"primary_classes", "middle_classes"} and "value" in data:
                 p_cur = self.db.get_slot(pid, "primary_classes")
                 m_cur = self.db.get_slot(pid, "middle_classes")
                 p_val = calc_mod.parse_numeric(p_cur["value"]) if p_cur else 0.0
@@ -2004,7 +2037,7 @@ class WorkbenchApp:
                         self.db.upsert_slot(pid, "class_count", value=str(new_total_cc), unit="班", status="confirmed", owner="human", source_file=update_fields.get("source_file", "人工就地调整"))
                         explicit_changed["class_count"] = (cc_cur["value"] if cc_cur else None, str(new_total_cc))
             # Keep duration_months synced when caller updates construction_period_months / construction_period
-            if sk in {"construction_period_months", "construction_period"} and "value" in data:
+            if not is_waiving and not is_unwaiving and sk in {"construction_period_months", "construction_period"} and "value" in data:
                 dur_cur = self.db.get_slot(pid, "duration_months")
                 dur_old = dur_cur["value"] if dur_cur else None
                 self.db.upsert_slot(
@@ -2018,7 +2051,21 @@ class WorkbenchApp:
                 )
                 explicit_changed["duration_months"] = (dur_old, data["value"])
             recalc = calc_mod.recalc_project(self.db, pid, explicit_changed=explicit_changed, create_suggestions_for_locked=bool(explicit_changed))
-            self.db.log_decision(pid, "update_slot", "slot", sk, {"old_val": old_val, "new_val": slot["value"], "locked": slot["locked"]}, actor="human")
+            self.db.log_decision(
+                pid,
+                "waive_slot" if is_waiving else ("unwaive_slot" if is_unwaiving else "update_slot"),
+                "slot",
+                sk,
+                {
+                    "old_val": old_val,
+                    "new_val": slot["value"],
+                    "old_status": old_status,
+                    "new_status": slot.get("status", ""),
+                    "waived": slot.get("status") == "waived",
+                    "locked": slot["locked"],
+                },
+                actor="human",
+            )
             return _ok(
                 {
                     "slot": self.db.get_slot(pid, sk) or slot,
