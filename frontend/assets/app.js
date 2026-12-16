@@ -857,6 +857,7 @@
     renderStandardCharts();
     renderStandardTables();
     renderSchemesView();
+    renderRefsPacksBar();
     renderRefsPrecedenceBar();
     renderRefsGraphPreview();
     renderRefsList();
@@ -1509,25 +1510,118 @@
 
   function bindDropzone() {
     const dz = $('file-dropzone');
-    if (!dz) return;
-    ['dragenter', 'dragover'].forEach((ev) => {
-      dz.addEventListener(ev, (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        dz.classList.add('dragover');
+    if (dz) {
+      ['dragenter', 'dragover'].forEach((ev) => {
+        dz.addEventListener(ev, (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          dz.classList.add('dragover');
+        });
       });
-    });
-    ['dragleave', 'drop'].forEach((ev) => {
-      dz.addEventListener(ev, (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        dz.classList.remove('dragover');
+      ['dragleave', 'drop'].forEach((ev) => {
+        dz.addEventListener(ev, (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          dz.classList.remove('dragover');
+        });
       });
+      dz.addEventListener('drop', (e) => {
+        const files = e.dataTransfer && e.dataTransfer.files;
+        if (files && files.length) openUploadScopeModal(Array.from(files));
+      });
+    }
+    const refsView = $('view-refs');
+    if (refsView) {
+      ['dragenter', 'dragover'].forEach((ev) => {
+        refsView.addEventListener(ev, (e) => {
+          if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
+            e.preventDefault();
+          }
+        });
+      });
+      refsView.addEventListener('drop', (e) => {
+        const files = e.dataTransfer && e.dataTransfer.files;
+        if (files && files.length) {
+          e.preventDefault();
+          e.stopPropagation();
+          routeUnifiedRefFile(files[0]);
+        }
+      });
+    }
+  }
+
+  /* Pure offline <2ms client-side ZIP sniffer for STANDARD_JSONL_RUNTIME_V1 packs */
+  async function sniffStandardZipPack(file) {
+    if (!file || !/\.zip$/i.test(String(file.name || ''))) {
+      return { isZip: false, isStandardPack: false, matched: [] };
+    }
+    try {
+      const headLen = Math.min(file.size || 0, 65536);
+      const tailStart = Math.max(0, (file.size || 0) - 65536);
+      const [headBuf, tailBuf] = await Promise.all([
+        file.slice(0, headLen).arrayBuffer(),
+        tailStart > 0 ? file.slice(tailStart).arrayBuffer() : Promise.resolve(new ArrayBuffer(0)),
+      ]);
+      const headBytes = new Uint8Array(headBuf);
+      const hasPkMagic = headBytes.length >= 4
+        && headBytes[0] === 0x50
+        && headBytes[1] === 0x4b
+        && (headBytes[2] === 0x03 || headBytes[2] === 0x05);
+      if (!hasPkMagic) return { isZip: false, isStandardPack: false, matched: [] };
+
+      const dec = new TextDecoder('latin1');
+      const combined = dec.decode(headBuf) + '\n' + dec.decode(tailBuf);
+      const markers = ['standard.json', 'rules.jsonl', 'sources.jsonl', 'mind_map.jsonl', 'formulas.jsonl'];
+      const matched = markers.filter((m) => combined.includes(m));
+      return { isZip: true, isStandardPack: matched.length > 0, matched };
+    } catch (_) {
+      return { isZip: true, isStandardPack: false, matched: [] };
+    }
+  }
+
+  async function partitionStandardZipFiles(fileList) {
+    const arr = Array.from(fileList || []).filter(Boolean);
+    const projectFiles = [];
+    const standardZips = [];
+    const results = await Promise.all(arr.map((f) => sniffStandardZipPack(f)));
+    arr.forEach((f, i) => {
+      if (results[i] && results[i].isStandardPack) {
+        standardZips.push({ file: f, matched: results[i].matched });
+      } else {
+        projectFiles.push(f);
+      }
     });
-    dz.addEventListener('drop', (e) => {
-      const files = e.dataTransfer && e.dataTransfer.files;
-      if (files && files.length) openUploadScopeModal(Array.from(files));
-    });
+    return { projectFiles, standardZips };
+  }
+
+  function openDetectedStandardZipModal(stdZips) {
+    const first = Array.isArray(stdZips) && stdZips[0] ? stdZips[0] : null;
+    if (!first || !first.file) return;
+    STATE.pendingRefUpload = { kind: 'zip', file: first.file, matched: first.matched || [] };
+    $('modal-title').textContent = '📦 检测到标准知识图谱包 (.zip)';
+    $('modal-body').innerHTML = `
+      <div class="sg-zip-callout" style="margin-bottom:12px;">
+        <div class="sg-zip-callout-text">
+          <strong>已自动识别标准图谱包《${escHtml(first.file.name)}》</strong><br/>
+          包内检测到结构化图谱文件（<code>${escHtml((first.matched || ['standard.json']).slice(0, 3).join(' / '))}</code>）。<br/>
+          该压缩包属于<strong>「规范与政策库」</strong>而非项目提资文件，点击下方按钮即可一键热导入规范库并展开全景知识图谱！
+        </div>
+      </div>
+      <label class="sg-scope-check">
+        <input type="checkbox" id="sg-zip-global-scope" />
+        <span><strong>🌐 设为同行业全局共享</strong>（勾选后同行业所有新建与既有项目自动继承该标准图谱）</span>
+      </label>`;
+    $('modal-foot').innerHTML = `
+      <button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn btn-terra" id="btn-confirm-sniffed-zip" onclick="confirmJsonlImportWithScope()">✨ 一键热导入规范库 →</button>`;
+    openModal();
+  }
+
+  async function redirectStagedStandardZipToRefs() {
+    const draft = STATE.uploadDraft;
+    const zips = (draft && Array.isArray(draft.detectedStandardZips)) ? [...draft.detectedStandardZips] : [];
+    if (!zips.length) return;
+    openDetectedStandardZipModal(zips);
   }
 
   function handleProjectFilesSelected(input) {
@@ -1572,9 +1666,14 @@
       toast('请先选择或创建项目');
       return;
     }
-    const staged = Array.from(initialFiles || []).filter(Boolean);
+    const { projectFiles, standardZips } = await partitionStandardZipFiles(initialFiles);
+    if (standardZips.length > 0 && projectFiles.length === 0) {
+      openDetectedStandardZipModal(standardZips);
+      return;
+    }
     STATE.uploadDraft = {
-      files: staged,
+      files: projectFiles,
+      detectedStandardZips: standardZips,
       folderCat: 'auto',
       mode: 'all', // 'all' | 'scoped'
       chapters: new Set(),
@@ -1659,8 +1758,18 @@
         ? `🎯 已选 ${stats.chCount} 章${stats.subCount ? `（${stats.subCount} 处子章节）` : ''} · 定向抽取 ${stats.slotCount} 个相关槽位（杜绝跨章串数）`
         : '⚠ 请至少勾选 1 个章节或子章节，或切换为「🌐 全文（ALL）」');
 
+    const sniffedZips = Array.isArray(draft.detectedStandardZips) ? draft.detectedStandardZips : [];
+    const zipCalloutHtml = sniffedZips.length ? `
+      <div class="sg-zip-callout">
+        <div class="sg-zip-callout-text">
+          <strong>📦 检测到标准知识图谱包</strong>（${escHtml(sniffedZips.map((z) => z.file.name).join('、'))}），已自动分流避免误传提资库！
+        </div>
+        <button type="button" class="btn btn-xs btn-terra" onclick="redirectStagedStandardZipToRefs()">✨ 一键热导入规范库 →</button>
+      </div>` : '';
+
     $('modal-title').textContent = '📎 上传提资文件与输入作用域';
     $('modal-body').innerHTML = `
+      ${zipCalloutHtml}
       <div class="prov-section" style="margin-bottom:11px;">
         <div class="prov-label">
           <span>1. 选择提资文件（支持单文件 / 多文件批量）与归档目录</span>
@@ -1668,9 +1777,9 @@
         </div>
         <div class="upload-modal-drop" id="upload-modal-drop" onclick="triggerUploadModalFilePicker()">
           <div><strong>📎 点击选择或拖拽提资文件至此</strong></div>
-          <div style="font-size:11px;color:var(--ink-3);margin-top:2px;">支持 PDF / DOCX / XLSX / MD / TXT，多选时将一次批量提交并自动归类</div>
+          <div style="font-size:11px;color:var(--ink-3);margin-top:2px;">支持 PDF / DOCX / XLSX / MD / TXT，拖入标准图谱包 (.zip) 将自动引导热导入规范库</div>
         </div>
-        <input type="file" id="upload-scope-file-input" multiple accept=".pdf,.docx,.xlsx,.md,.txt" style="display:none;" onchange="handleUploadModalFilesAdded(this)" />
+        <input type="file" id="upload-scope-file-input" multiple accept=".pdf,.docx,.xlsx,.md,.txt,.zip" style="display:none;" onchange="handleUploadModalFilesAdded(this)" />
         ${filesHtml}
         <div style="display:flex;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap;">
           <label for="upload-scope-folder" style="font-size:11.5px;font-weight:600;color:var(--ink-2);">归档目录：</label>
@@ -1713,10 +1822,18 @@
     if (md) {
       ['dragenter', 'dragover'].forEach((ev) => md.addEventListener(ev, (e) => { e.preventDefault(); e.stopPropagation(); md.classList.add('dragover'); }));
       ['dragleave', 'drop'].forEach((ev) => md.addEventListener(ev, (e) => { e.preventDefault(); e.stopPropagation(); md.classList.remove('dragover'); }));
-      md.addEventListener('drop', (e) => {
+      md.addEventListener('drop', async (e) => {
         const fs = e.dataTransfer && e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
         if (fs.length && STATE.uploadDraft) {
-          STATE.uploadDraft.files.push(...fs);
+          const { projectFiles, standardZips } = await partitionStandardZipFiles(fs);
+          if (standardZips.length > 0 && projectFiles.length === 0 && STATE.uploadDraft.files.length === 0) {
+            openDetectedStandardZipModal(standardZips);
+            return;
+          }
+          if (projectFiles.length) STATE.uploadDraft.files.push(...projectFiles);
+          if (standardZips.length) {
+            STATE.uploadDraft.detectedStandardZips = [...(STATE.uploadDraft.detectedStandardZips || []), ...standardZips];
+          }
           renderUploadScopeModal();
         }
       });
@@ -1728,10 +1845,18 @@
     if (inp) { inp.value = ''; inp.click(); }
   }
 
-  function handleUploadModalFilesAdded(input) {
+  async function handleUploadModalFilesAdded(input) {
     const fs = input && input.files ? Array.from(input.files) : [];
     if (fs.length && STATE.uploadDraft) {
-      STATE.uploadDraft.files.push(...fs);
+      const { projectFiles, standardZips } = await partitionStandardZipFiles(fs);
+      if (standardZips.length > 0 && projectFiles.length === 0 && STATE.uploadDraft.files.length === 0) {
+        openDetectedStandardZipModal(standardZips);
+        return;
+      }
+      if (projectFiles.length) STATE.uploadDraft.files.push(...projectFiles);
+      if (standardZips.length) {
+        STATE.uploadDraft.detectedStandardZips = [...(STATE.uploadDraft.detectedStandardZips || []), ...standardZips];
+      }
       renderUploadScopeModal();
     }
   }
@@ -5202,11 +5327,107 @@
     try {
       const res = await apiFetch(projApi(`refs/graph?${params.toString()}`));
       STATE.refGraphData = res || null;
+      renderRefsPacksBar();
       renderRefsPrecedenceBar();
       renderRefsGraphPreview();
     } catch (_) {
       // Non-fatal if pack has no JSONL graph
     }
+  }
+
+  function renderRefsPacksBar() {
+    const root = $('refs-packs-bar');
+    if (!root) return;
+    const gd = STATE.refGraphData;
+    const packs = (gd && Array.isArray(gd.loaded_packs)) ? gd.loaded_packs : [];
+    if (!packs.length) {
+      root.innerHTML = '';
+      return;
+    }
+
+    const scopeMeta = (sc) => {
+      const s = String(sc || 'builtin').toLowerCase();
+      if (s === 'global') return { cls: 'global', text: '🌐 全局' };
+      if (s === 'project') return { cls: 'project', text: '📁 项目' };
+      return { cls: 'builtin', text: '📦 内置' };
+    };
+
+    const gCnt = packs.filter((p) => p.scope === 'global').length;
+    const pCnt = packs.filter((p) => p.scope === 'project').length;
+    const bCnt = packs.length - gCnt - pCnt;
+
+    root.innerHTML = `
+      <div class="sg-packs-bar">
+        <div class="sg-packs-head">
+          <div class="sg-packs-title">
+            <span>📚 已载入标准图谱包</span>
+            <span class="pill ok">${packs.length} 套</span>
+            <span style="font-size:11px;font-weight:500;color:var(--ink-3);">内置 ${bCnt}${gCnt ? ` · 全局 ${gCnt}` : ''}${pCnt ? ` · 项目 ${pCnt}` : ''}</span>
+          </div>
+          <button type="button" class="btn btn-xs btn-atlas-hero" onclick="openStandardKnowledgeAtlas({ mode: 'constellation' })">✨ 展开全景星图</button>
+        </div>
+        <div class="sg-packs-strip">
+          ${packs.map((p) => {
+            const sc = scopeMeta(p.scope);
+            const slug = p.slug || p.standard_code || '';
+            const code = p.standard_code || slug;
+            const canDel = Boolean(p.can_delete && p.scope !== 'builtin');
+            const delKey = `jsonl-pack:${p.scope || 'project'}:${slug}`;
+            const isArmed = STATE.confirmDeleteKey === delKey;
+            const statParts = [
+              `${p.clauses_count ?? p.rules_count ?? 0}条`,
+              p.mandatory_count ? `${p.mandatory_count}强` : '',
+              p.formulas_count ? `${p.formulas_count}式` : '',
+              p.tables_count ? `${p.tables_count}表` : '',
+            ].filter(Boolean).join(' · ');
+            return `
+              <div class="sg-pack-card" data-pack-slug="${escAttr(slug)}">
+                <div class="sg-pack-top">
+                  <span class="sg-pack-code" title="${escAttr(`${code} ${p.title || ''}`)}">${escHtml(code)}</span>
+                  <span class="sg-scope-pill ${sc.cls}">${sc.text}</span>
+                </div>
+                <div class="sg-pack-meta" title="${escAttr(p.title || '')}">${escHtml(statParts)}${p.title && p.title !== code ? ` · ${escHtml(p.title)}` : ''}</div>
+                <div class="sg-pack-actions">
+                  <button type="button" class="btn btn-xs btn-slate" onclick="openStandardKnowledgeAtlas({ mode: 'topology', focusCode: '${escJsArg(code)}' })">看图谱</button>
+                  <button type="button" class="btn btn-xs" onclick="exportJsonlPackZip('${escJsArg(slug)}','${escJsArg(code)}')">导出 .zip</button>
+                  ${canDel ? `<button type="button" class="btn btn-xs ${isArmed ? 'btn-del-confirm' : ''}" style="margin-left:auto;" onclick="deleteJsonlPack('${escJsArg(slug)}','${escJsArg(code)}','${escJsArg(p.scope || 'project')}')">${isArmed ? '确认删?' : '删除'}</button>` : ''}
+                </div>
+              </div>`;
+          }).join('')}
+        </div>
+      </div>`;
+  }
+
+  function exportJsonlPackZip(slug, stdCode = '') {
+    if (!STATE.projectId || !slug) return;
+    const safeName = `${String(stdCode || slug).replace(/[^\w.\-\u4e00-\u9fa5]+/g, '_')}.zip`;
+    downloadBinary(
+      projApi(`refs/jsonl-packs/${encodeURIComponent(slug)}/export-zip`),
+      safeName,
+      `正在打包导出标准图谱包 ${stdCode || slug} (.zip)…`
+    );
+  }
+
+  function deleteJsonlPack(slug, stdCode = '', scope = 'project') {
+    if (!STATE.projectId || !slug) return;
+    const delKey = `jsonl-pack:${scope || 'project'}:${slug}`;
+    armOrExecuteDelete(delKey, stdCode || slug, async () => {
+      try {
+        const qs = scope ? `?scope=${encodeURIComponent(scope)}` : '';
+        await apiFetch(projApi(`refs/jsonl-packs/${encodeURIComponent(slug)}${qs}`), { method: 'DELETE' });
+        if (STATE.refGraphSelectedCode && normalizeStdCode(STATE.refGraphSelectedCode) === normalizeStdCode(stdCode)) {
+          STATE.refGraphSelectedCode = null;
+        }
+        await Promise.all([
+          fetchRefs(),
+          fetchRefsGraphPreview(),
+          fetchProvenance(),
+        ]);
+        toast(`✓ 已删除标准图谱包「${stdCode || slug}」`);
+      } catch (err) {
+        toast(`删除标准图谱包失败：${err.message}`, 4000);
+      }
+    }, renderRefsPacksBar);
   }
 
   function renderRefsGraphPreview() {
@@ -5227,8 +5448,27 @@
       ? `🧭 条款图谱聚焦 · ${STATE.refGraphSelectedCode}`
       : (STATE.refQuery ? `🧭 条款图谱命中 · 「${STATE.refQuery}」` : `🧭 当前章节优先条款图谱（点击卡片展开说明 / 附表 / 公式）`);
 
+    const firstCl = clauses[0] || {};
+    const totalFormulas = clauses.reduce((s, c) => s + (Array.isArray(c.formulas) ? c.formulas.length : 0), 0);
+    const totalTables = clauses.reduce((s, c) => s + (Array.isArray(c.tables) ? c.tables.length : 0), 0);
+    const totalExplains = clauses.reduce((s, c) => s + (Array.isArray(c.explains) ? c.explains.length : 0), 0);
+    const miniHtml = (window.StandardGraphAtlas && typeof window.StandardGraphAtlas.renderInlineMiniCard === 'function')
+      ? window.StandardGraphAtlas.renderInlineMiniCard({
+        mode: STATE.refGraphSelectedCode ? 'topology' : 'constellation',
+        standardCode: STATE.refGraphSelectedCode || firstCl.standard_code || firstCl.code || '标准图谱',
+        clauseNo: firstCl.clause_no || '',
+        clausesCount: clauses.length,
+        isMandatory: clauses.some((c) => /MANDATORY|PROHIBITED|强/.test(String(c.modality || ''))),
+        formulasCount: totalFormulas,
+        tablesCount: totalTables,
+        explainsCount: totalExplains,
+        chapterLabel: STATE.refGraphChapterId ? STATE.refGraphChapterId.toUpperCase() : '全篇适用',
+      })
+      : '';
+
     root.innerHTML = `
       <div class="refs-graph-strip">
+        ${miniHtml}
         <div class="refs-graph-strip-head">
           <span>${escHtml(headLabel)}</span>
           <span style="display:inline-flex;gap:5px;align-items:center;">
@@ -5428,6 +5668,142 @@
     container.innerHTML = pills.join('');
   }
 
+  function triggerUnifiedRefUpload() {
+    const inp = $('unified-ref-file-input');
+    if (inp) { inp.value = ''; inp.click(); }
+  }
+
+  function handleUnifiedRefFileSelected(input) {
+    const file = input && input.files && input.files[0];
+    if (!file) return;
+    routeUnifiedRefFile(file);
+  }
+
+  function routeUnifiedRefFile(file) {
+    if (!file) return;
+    if (!STATE.projectId) {
+      toast('请先选择或创建项目');
+      return;
+    }
+    const name = String(file.name || '');
+    if (/\.zip$/i.test(name)) {
+      openJsonlImportScopeModal(file);
+      return;
+    }
+    openRefPdfRouteModal(file);
+  }
+
+  function openJsonlImportScopeModal(file) {
+    if (!file) return;
+    STATE.pendingRefUpload = { kind: 'zip', file };
+    $('modal-title').textContent = '📦 热导入标准图谱包 (.zip)';
+    $('modal-body').innerHTML = `
+      <div class="prov-section" style="margin-bottom:11px;">
+        <div class="prov-label">
+          <span>待导入标准图谱包</span>
+          <span class="pill ok">${escHtml(formatBytesShort(file.size))}</span>
+        </div>
+        <div style="font-size:13px;font-weight:700;color:var(--ink);">📦 ${escHtml(file.name)}</div>
+        <div style="font-size:11.5px;color:var(--ink-2);margin-top:3px;">将自动校验 <code>STANDARD_JSONL_RUNTIME_V1</code> 条款、公式、附表与关系边，完成后立即展开全景标准知识图谱。</div>
+      </div>
+      <label class="sg-scope-check">
+        <input type="checkbox" id="sg-zip-global-scope" />
+        <span><strong>🌐 设为同行业全局共享</strong>（勾选后同行业所有新建与既有项目自动生效）</span>
+      </label>`;
+    $('modal-foot').innerHTML = `
+      <button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn btn-terra" id="btn-confirm-zip-import" onclick="confirmJsonlImportWithScope()">✨ 立即热导入图谱包</button>`;
+    openModal();
+  }
+
+  async function confirmJsonlImportWithScope() {
+    const pending = STATE.pendingRefUpload;
+    if (!pending || !pending.file) return;
+    const isGlobal = Boolean($('sg-zip-global-scope')?.checked);
+    const file = pending.file;
+    STATE.pendingRefUpload = null;
+    closeModal();
+    await uploadJsonlPackWithScope(file, isGlobal ? 'global' : 'project');
+  }
+
+  function guessStdCodeFromFilename(filename) {
+    const base = String(filename || '').replace(/\.[^.]+$/, '');
+    const m = base.match(/((?:GB\/T|GB|JGJ\/T|JGJ|DB\d+\/T|DB\d+|CJJ\/T|CJJ|DGJ|DBJ|T\/[A-Z]+)\s*[\dA-Z]+(?:[-—]\d{4})?)/i);
+    return m ? m[1].replace(/\s+/g, ' ').toUpperCase() : '';
+  }
+
+  function openRefPdfRouteModal(file) {
+    if (!file) return;
+    const guessedCode = guessStdCodeFromFilename(file.name);
+    const defaultMode = guessedCode ? 'build_graph' : 'red_header';
+    STATE.pendingRefUpload = { kind: 'doc', file, mode: defaultMode, guessedCode };
+    renderRefPdfRouteModal();
+    openModal();
+  }
+
+  function setRefRouteMode(mode) {
+    if (!STATE.pendingRefUpload) return;
+    STATE.pendingRefUpload.mode = mode === 'build_graph' ? 'build_graph' : 'red_header';
+    renderRefPdfRouteModal();
+  }
+
+  function renderRefPdfRouteModal() {
+    const pending = STATE.pendingRefUpload;
+    if (!pending || !pending.file) return;
+    const isGraph = pending.mode === 'build_graph';
+    const file = pending.file;
+
+    $('modal-title').textContent = '📜 上传规范 / 政策文件';
+    $('modal-body').innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+        <strong style="font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">📄 ${escHtml(file.name)}</strong>
+        <span class="pill neutral">${escHtml(formatBytesShort(file.size))}</span>
+      </div>
+      <div class="sg-route-grid">
+        <button type="button" class="sg-route-card ${!isGraph ? 'active' : ''}" id="sg-route-opt-red" onclick="setRefRouteMode('red_header')">
+          <div class="sg-route-title">📄 快速作为红头文件入库（~3秒）</div>
+          <div class="sg-route-sub">即时抽取正文并赋予本项目最高优先级（L1），适合批复、会议纪要与地方红头政策。</div>
+        </button>
+        <button type="button" class="sg-route-card ${isGraph ? 'active' : ''}" id="sg-route-opt-graph" onclick="setRefRouteMode('build_graph')">
+          <div class="sg-route-title">✨ AI 智能提取强条与公式构建图谱（~20秒）</div>
+          <div class="sg-route-sub">自动识别黑体强条、附表与公式生成结构化标准图谱，支持全景可视化与导出 .zip 复用。</div>
+        </button>
+      </div>
+      ${isGraph ? `
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <label for="sg-build-std-code" style="font-size:11.5px;font-weight:600;color:var(--ink-2);white-space:nowrap;">标准号（可选）：</label>
+            <input id="sg-build-std-code" class="winput" style="flex:1;min-width:180px;" placeholder="留空由 AI 自动识别，如 GB 50099-2011 / DB11/T 1832" value="${escAttr(pending.guessedCode || '')}" />
+          </div>
+          <label class="sg-scope-check">
+            <input type="checkbox" id="sg-build-global-scope" />
+            <span><strong>🌐 设为同行业全局共享</strong>（同行业所有新建与既有项目自动继承该标准图谱）</span>
+          </label>
+        </div>` : ''}`;
+
+    $('modal-foot').innerHTML = `
+      <button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn ${isGraph ? 'btn-terra' : 'btn-dark'}" id="btn-confirm-ref-route" onclick="confirmRefPdfRoute()">
+        ${isGraph ? '✨ 开始 AI 构建标准图谱' : '📄 立即作为红头文件入库'}
+      </button>`;
+  }
+
+  async function confirmRefPdfRoute() {
+    const pending = STATE.pendingRefUpload;
+    if (!pending || !pending.file) return;
+    const file = pending.file;
+    const mode = pending.mode;
+    const isGlobal = Boolean($('sg-build-global-scope')?.checked);
+    const stdCode = ($('sg-build-std-code')?.value || '').trim();
+    STATE.pendingRefUpload = null;
+    closeModal();
+    if (mode === 'build_graph') {
+      await buildStandardGraphFromFile(file, { scope: isGlobal ? 'global' : 'project', standardCode: stdCode });
+    } else {
+      await uploadPolicyRedHeaderFile(file);
+    }
+  }
+
   function triggerJsonlPackUpload() {
     const inp = $('jsonl-pack-input');
     if (inp) { inp.value = ''; inp.click(); }
@@ -5435,13 +5811,19 @@
 
   async function handleJsonlPackSelected(input) {
     const file = input && input.files && input.files[0];
+    if (!file) return;
+    openJsonlImportScopeModal(file);
+  }
+
+  async function uploadJsonlPackWithScope(file, scope = 'project') {
     if (!file || STATE.isImportingJsonlZip) return;
     STATE.isImportingJsonlZip = true;
-    const btn = $('btn-import-jsonl-zip');
+    const btn = $('btn-unified-ref-upload');
     if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> 热加载图谱包…'; }
 
     const fd = new FormData();
     fd.append('file', file);
+    fd.append('scope', scope === 'global' ? 'global' : 'project');
     try {
       let loadedCode = file.name.replace(/\.zip$/i, '');
       const res = await runUploadWithProgressModal({
@@ -5449,19 +5831,19 @@
         formData: fd,
         files: [file],
         icon: '📦',
-        title: '热导入标准图谱包 (.zip)',
-        steps: ['1. 上传传输', '2. 校验图谱压缩包', '3. 构建条款/公式索引', '4. 同步刷新标准库'],
+        title: `热导入标准图谱包（${scope === 'global' ? '🌐 全局共享' : '📁 本项目'}）`,
+        steps: ['1. 上传传输', '2. 校验图谱压缩包', '3. 构建条款/公式索引', '4. 点亮全景知识图谱'],
         step1Desc: `正在上传图谱包《${file.name}》`,
         step2Desc: '正在解压校验 JSONL 标准条款、公式与附表结构…',
         step3Desc: '正在建立内存高速图谱索引与关联边…',
-        step4Desc: '正在刷新规范与政策库并展开条款图谱…',
-        hint: '正在热加载标准知识图谱包，完成后将自动打开条款图谱视图，请稍候勿切换页面…',
+        step4Desc: '正在刷新规范库并准备展开全景知识图谱…',
+        hint: '正在热加载标准知识图谱包，完成后将自动打开全景知识图谱聚焦该标准…',
         afterUpload: async (data) => {
           loadedCode = (data && data.standard_code) || loadedCode;
           STATE.refGraphSelectedCode = loadedCode;
           await Promise.all([
             fetchRefs(),
-            fetchRefsGraphPreview({ code: loadedCode }),
+            fetchRefsGraphPreview({ code: loadedCode, limit: 16 }),
             fetchProvenance(),
           ]);
         },
@@ -5470,13 +5852,66 @@
       const fmCnt = (res && res.formulas_count) ?? 0;
       const tbCnt = (res && res.tables_count) ?? 0;
       const lat = (res && res.latency_ms !== undefined && res.latency_ms !== null) ? `${res.latency_ms}ms` : '<2ms';
-      toast(`✓ 已热加载 ${loadedCode}：${clCnt} 条条款 · ${fmCnt} 个公式 · ${tbCnt} 张附表（${lat}）`, 5000);
-      inspectClauseGraph(loadedCode, '');
+      switchView('refs', { skipReload: true });
+      toast(`✓ 已热加载 ${loadedCode}（${scope === 'global' ? '全局共享' : '本项目'}）：${clCnt} 条条款 · ${fmCnt} 个公式 · ${tbCnt} 张附表（${lat}）`, 5000);
+      openStandardKnowledgeAtlas({ mode: 'topology', focusCode: loadedCode });
     } catch (err) {
       toast(`导入标准图谱包失败：${err.message}`, 4500);
     } finally {
       STATE.isImportingJsonlZip = false;
-      if (btn) { btn.disabled = false; btn.textContent = '＋ 导入标准图谱包 (.zip)'; }
+      if (btn) { btn.disabled = false; btn.textContent = '＋ 上传规范 / 政策'; }
+    }
+  }
+
+  async function buildStandardGraphFromFile(file, opts = {}) {
+    if (!file || STATE.isImportingJsonlZip) return;
+    STATE.isImportingJsonlZip = true;
+    const scope = opts.scope === 'global' ? 'global' : 'project';
+    const btn = $('btn-unified-ref-upload');
+    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> AI 构建图谱…'; }
+
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('scope', scope);
+    if (opts.standardCode) fd.append('standard_code', opts.standardCode);
+    if (opts.title) fd.append('title', opts.title);
+    else fd.append('title', file.name.replace(/\.[^.]+$/, ''));
+
+    try {
+      let builtCode = opts.standardCode || file.name.replace(/\.[^.]+$/, '');
+      const res = await runUploadWithProgressModal({
+        url: projApi('refs/build-graph'),
+        formData: fd,
+        files: [file],
+        icon: '✨',
+        title: `AI 构建结构化标准图谱（${scope === 'global' ? '🌐 全局共享' : '📁 本项目'}）`,
+        steps: ['1. 上传规范文件', '2. 扫描检测与原文提取', '3. AI 提取强条/公式/附表', '4. 热加载并点亮图谱'],
+        step1Desc: `正在上传规范原文《${file.name}》`,
+        step2Desc: '正在提取忠实原文、页码与扫描件检测（零幻觉防伪造）…',
+        step3Desc: 'DeepSeek 正在提取强制条文、定量公式、附表与章节关系边…',
+        step4Desc: '正在热加载至内存图谱引擎并打开全景视图…',
+        hint: '正在由 AI 自动提取强条、公式与附表构建标准知识图谱（约 15–30 秒），完成后将自动打开全景图谱…',
+        afterUpload: async (data) => {
+          builtCode = (data && data.standard_code) || builtCode;
+          STATE.refGraphSelectedCode = builtCode;
+          await Promise.all([
+            fetchRefs(),
+            fetchRefsGraphPreview({ code: builtCode, limit: 16 }),
+            fetchProvenance(),
+          ]);
+        },
+      });
+      const clCnt = (res && res.clauses_count) ?? 0;
+      const fmCnt = (res && res.formulas_count) ?? 0;
+      const tbCnt = (res && res.tables_count) ?? 0;
+      switchView('refs', { skipReload: true });
+      toast(`✨ 已成功构建标准图谱 ${builtCode}：${clCnt} 条条款 · ${fmCnt} 个公式 · ${tbCnt} 张附表`, 5200);
+      openStandardKnowledgeAtlas({ mode: 'topology', focusCode: builtCode });
+    } catch (err) {
+      toast(`AI 构建图谱失败：${err.message}`, 5000);
+    } finally {
+      STATE.isImportingJsonlZip = false;
+      if (btn) { btn.disabled = false; btn.textContent = '＋ 上传规范 / 政策'; }
     }
   }
 
@@ -5487,6 +5922,11 @@
 
   async function handlePolicyFileSelected(input) {
     const file = input && input.files && input.files[0];
+    if (!file) return;
+    await uploadPolicyRedHeaderFile(file);
+  }
+
+  async function uploadPolicyRedHeaderFile(file) {
     if (!file) return;
     const fd = new FormData();
     fd.append('file', file);
@@ -5520,6 +5960,71 @@
     } catch (err) {
       toast(`上传红头文件失败：${err.message}`, 3500);
     }
+  }
+
+  async function openStandardKnowledgeAtlas(opts = {}) {
+    if (!window.StandardGraphAtlas) {
+      toast('标准知识图谱模块未加载');
+      return;
+    }
+    if (!STATE.projectId) {
+      toast('请先选择项目');
+      return;
+    }
+    const mode = opts.mode || (opts.focusCode ? 'topology' : 'constellation');
+    const focusCode = opts.focusCode || '';
+    const focusClauseNo = opts.focusClauseNo || '';
+
+    let graphData = STATE.refGraphData;
+    const params = new URLSearchParams();
+    if (focusCode) params.set('code', focusCode);
+    if (focusClauseNo) params.set('clause', focusClauseNo);
+    params.set('limit', '18');
+
+    try {
+      const fresh = await apiFetch(projApi(`refs/graph?${params.toString()}`));
+      if (fresh) {
+        graphData = fresh;
+        STATE.refGraphData = fresh;
+        renderRefsPacksBar();
+      }
+    } catch (_) {}
+
+    if (!STATE.refPrecedence) {
+      await fetchRefPrecedence().catch(() => {});
+    }
+
+    window.StandardGraphAtlas.open({
+      mode,
+      focusCode,
+      focusClauseNo,
+      graphData: graphData || {},
+      ctx: {
+        project: STATE.project,
+        vitals: STATE.vitals,
+        chapters: STATE.chapters,
+        precedence: STATE.refPrecedence,
+        slots: STATE.slots,
+      },
+      callbacks: {
+        onFetchStandardGraph: async (code, clause) => {
+          const p = new URLSearchParams();
+          if (code) p.set('code', code);
+          if (clause) p.set('clause', clause);
+          p.set('limit', '18');
+          return apiFetch(projApi(`refs/graph?${p.toString()}`));
+        },
+        onInsertCitation: (code, clNo, excerpt) => {
+          insertClauseCitationToChapter(code, clNo, excerpt);
+        },
+        onJumpChapter: (chId) => {
+          loadChapter(chId);
+        },
+        onExportPack: (slug, code) => {
+          exportJsonlPackZip(slug, code);
+        },
+      },
+    });
   }
 
   async function triggerWebPolicySearch() {
@@ -7224,7 +7729,21 @@
       }
 
       const latTxt = gRes.latency_ms !== undefined && gRes.latency_ms !== null ? `⚡ ${gRes.latency_ms}ms` : '⚡ 图谱就绪';
+      const inspMiniHtml = (window.StandardGraphAtlas && typeof window.StandardGraphAtlas.renderInlineMiniCard === 'function')
+        ? window.StandardGraphAtlas.renderInlineMiniCard({
+          mode: 'topology',
+          standardCode: resolvedCode,
+          clauseNo: clause || first.clause_no || '',
+          clausesCount: sortedClauses.length,
+          isMandatory: sortedClauses.some((c) => /MANDATORY|PROHIBITED|强/.test(String(c.modality || ''))),
+          formulasCount: sortedClauses.reduce((s, c) => s + (Array.isArray(c.formulas) ? c.formulas.length : 0), 0),
+          tablesCount: sortedClauses.reduce((s, c) => s + (Array.isArray(c.tables) ? c.tables.length : 0), 0),
+          explainsCount: sortedClauses.reduce((s, c) => s + (Array.isArray(c.explains) ? c.explains.length : 0), 0),
+          chapters: Array.isArray(first.report_sections) ? first.report_sections : [],
+        })
+        : '';
       $('insp-clauses-list').innerHTML = `
+        ${inspMiniHtml}
         <div class="graph-meta-strip">
           <span>🧭 标准条款图谱卡片</span>
           <span style="display:inline-flex;gap:5px;align-items:center;">
@@ -9472,6 +9991,10 @@
         e.preventDefault();
         openQuickRefModal();
       } else if (e.key === 'Escape') {
+        if (window.StandardGraphAtlas && window.StandardGraphAtlas.isOpen()) {
+          window.StandardGraphAtlas.close();
+          return;
+        }
         closeModal();
         closePopover();
         closeSlotPickerPopover();
@@ -9590,6 +10113,20 @@
     selectPrecedenceChapter,
     filterRefsByPrunedStandard,
     fetchRefsGraphPreview,
+    renderRefsPacksBar,
+    exportJsonlPackZip,
+    deleteJsonlPack,
+    triggerUnifiedRefUpload,
+    handleUnifiedRefFileSelected,
+    routeUnifiedRefFile,
+    openJsonlImportScopeModal,
+    confirmJsonlImportWithScope,
+    openRefPdfRouteModal,
+    setRefRouteMode,
+    confirmRefPdfRoute,
+    redirectStagedStandardZipToRefs,
+    sniffStandardZipPack,
+    openStandardKnowledgeAtlas,
     triggerJsonlPackUpload,
     handleJsonlPackSelected,
     triggerPolicyFileUpload,

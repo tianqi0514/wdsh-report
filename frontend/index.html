@@ -153,7 +153,7 @@
           <div class="dropzone-title">拖拽或点击上传提资文件（支持作用域）</div>
           <div class="dropzone-sub">支持单/多文件批量上传，可指定「🌐 全文」或「🎯 定向章节/子节」防串数</div>
         </div>
-        <input type="file" id="project-file-input" multiple accept=".pdf,.docx,.xlsx,.md,.txt" style="display:none;" onchange="handleProjectFilesSelected(this)" />
+        <input type="file" id="project-file-input" multiple accept=".pdf,.docx,.xlsx,.md,.txt,.zip" style="display:none;" onchange="handleProjectFilesSelected(this)" />
         <div id="file-tree-root"></div>
       </div>
 
@@ -285,15 +285,17 @@
               <p class="view-sub">优先级：用户上传红头文件 ＞ 国家全文强规 GB 55xxx ＞ 现行国标/行标/地标 ＞ Web 实时政策检索</p>
             </div>
             <div class="view-actions">
-              <button class="btn btn-sm" onclick="triggerPolicyFileUpload()">＋ 上传红头文件</button>
+              <button class="btn btn-sm btn-terra" id="btn-unified-ref-upload" onclick="triggerUnifiedRefUpload()" title="上传规范 PDF / DOCX / 红头文件，或热导入标准图谱包 (.zip)">＋ 上传规范 / 政策</button>
+              <input type="file" id="unified-ref-file-input" accept=".pdf,.docx,.zip,.md,.txt" style="display:none;" onchange="handleUnifiedRefFileSelected(this)" />
               <input type="file" id="policy-file-input" accept=".pdf,.docx,.md,.txt" style="display:none;" onchange="handlePolicyFileSelected(this)" />
-              <button class="btn btn-sm btn-terra" id="btn-import-jsonl-zip" onclick="triggerJsonlPackUpload()" title="热导入外部 STANDARD_JSONL_RUNTIME_V1 标准图谱包 (.zip)">＋ 导入标准图谱包 (.zip)</button>
               <input type="file" id="jsonl-pack-input" accept=".zip" style="display:none;" onchange="handleJsonlPackSelected(this)" />
+              <button class="btn btn-sm btn-atlas-hero" id="btn-open-atlas" onclick="openStandardKnowledgeAtlas({ mode: 'constellation' })" title="打开全屏交互式全景标准知识图谱（支持缩放拖拽与条款拓扑）">✨ 全景知识图谱</button>
               <button class="btn btn-sm btn-slate" id="btn-web-search" onclick="triggerWebPolicySearch()">🌐 Tavily 实时政策检索</button>
             </div>
           </div>
 
           <div id="web-policy-banner"></div>
+          <div id="refs-packs-bar"></div>
           <div id="refs-precedence-bar"></div>
 
           <div class="ref-cat-bar" id="ref-cat-bar">
@@ -591,6 +593,7 @@
 <div class="toast" id="toast"></div>
 
 <script src="assets/plate-editor.bundle.js"></script>
+<script src="assets/standard-graph-atlas.js"></script>
 <script src="assets/app.js"></script>
 </body>
 </html>

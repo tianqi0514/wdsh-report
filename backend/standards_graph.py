@@ -7,8 +7,10 @@ and expands clause neighbors (`EXPLAINS`, `USES_TABLE`, `USES_FORMULA`, `CONDITI
 """
 from __future__ import annotations
 
+import ast
 import io
 import json
+import math
 import re
 import shutil
 import threading
@@ -153,6 +155,321 @@ def _normalize_chapter_id(raw: str) -> str:
     return s
 
 
+_SLOT_CN_ALIASES: Dict[str, str] = {
+    "规划净用地面积": "site_area",
+    "总用地面积": "site_area",
+    "用地面积": "site_area",
+    "地上总建筑面积": "above_ground_area",
+    "地上建筑面积": "above_ground_area",
+    "地上非免建民用总建筑面积": "above_ground_area",
+    "地下总建筑面积": "underground_area",
+    "地下建筑面积": "underground_area",
+    "总建筑面积": "total_area",
+    "人防面积": "civil_defense_area",
+    "应配建人防面积": "civil_defense_area",
+    "应配建防空地下室建筑面积": "civil_defense_area",
+    "核定在校生总人数": "total_students",
+    "在校生人数": "total_students",
+    "学生总数": "total_students",
+    "办学规模": "class_count",
+    "班数": "class_count",
+    "容积率": "far",
+    "规划容积率": "far",
+    "总投资": "total_investment",
+    "估算总投资": "total_investment",
+    "生均用地面积": "land_per_student",
+    "生均校舍建筑面积": "area_per_student",
+    "硬化面积": "site_area",
+}
+
+_SAFE_AST_FUNCS: Dict[str, Any] = {
+    "min": min,
+    "max": max,
+    "abs": abs,
+    "round": round,
+    "ceil": math.ceil,
+    "floor": math.floor,
+    "sqrt": math.sqrt,
+}
+
+_SAFE_BINOPS: Dict[type, Any] = {
+    ast.Add: lambda a, b: a + b,
+    ast.Sub: lambda a, b: a - b,
+    ast.Mult: lambda a, b: a * b,
+    ast.Div: lambda a, b: a / b,
+    ast.Mod: lambda a, b: a % b,
+}
+
+_SAFE_CMPOPS: Dict[type, Any] = {
+    ast.Eq: lambda a, b: abs(a - b) <= 1e-6,
+    ast.NotEq: lambda a, b: abs(a - b) > 1e-6,
+    ast.Lt: lambda a, b: a < b - 1e-9,
+    ast.LtE: lambda a, b: a <= b + 1e-6,
+    ast.Gt: lambda a, b: a > b + 1e-9,
+    ast.GtE: lambda a, b: a >= b - 1e-6,
+}
+
+_CMP_OP_SYMBOLS: Dict[type, str] = {
+    ast.Eq: "=",
+    ast.NotEq: "≠",
+    ast.Lt: "<",
+    ast.LtE: "≤",
+    ast.Gt: ">",
+    ast.GtE: "≥",
+}
+
+
+def _parse_slot_float(slot: Optional[Dict[str, Any]]) -> Optional[float]:
+    if not isinstance(slot, dict):
+        return None
+    if str(slot.get("status") or "").lower() == "missing":
+        return None
+    val = slot.get("value")
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        fval = float(val)
+        return fval if math.isfinite(fval) else None
+    s = str(val).strip().replace(",", "")
+    if not s:
+        return None
+    try:
+        fval = float(s)
+        return fval if math.isfinite(fval) else None
+    except ValueError:
+        return None
+
+
+def _fmt_num_hint(val: float) -> str:
+    if abs(val - round(val)) < 1e-6:
+        return f"{int(round(val)):,}"
+    return f"{val:,.2f}"
+
+
+def _normalize_math_expr(expr: str) -> str:
+    s = str(expr or "").strip()
+    s = (
+        s.replace("×", "*")
+        .replace("·", "*")
+        .replace("÷", "/")
+        .replace("≥", ">=")
+        .replace("≤", "<=")
+        .replace("≠", "!=")
+        .replace("＝", "=")
+        .replace("（", "(")
+        .replace("）", ")")
+        .replace("；", ";")
+        .replace("−", "-")
+        .replace("—", "-")
+        .replace("–", "-")
+    )
+    # Convert numeric percentages like 50% or 9.5% -> (50/100.0)
+    s = re.sub(r"(\d+(?:\.\d+)?)\s*%", r"(\1/100.0)", s)
+    return s
+
+
+def _safe_eval_ast_node(node: ast.AST, env: Dict[str, float], counter: List[int]) -> float:
+    counter[0] += 1
+    if counter[0] > 64:
+        raise ValueError("AST node limit exceeded")
+    if isinstance(node, ast.Expression):
+        return _safe_eval_ast_node(node.body, env, counter)
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+            fv = float(node.value)
+            if not math.isfinite(fv):
+                raise ValueError("Non-finite constant")
+            return fv
+        raise ValueError("Unsupported constant type")
+    if isinstance(node, ast.Name):
+        if node.id not in env:
+            raise KeyError(node.id)
+        return float(env[node.id])
+    if isinstance(node, ast.UnaryOp):
+        v = _safe_eval_ast_node(node.operand, env, counter)
+        if isinstance(node.op, ast.UAdd):
+            return +v
+        if isinstance(node.op, ast.USub):
+            return -v
+        raise ValueError("Unsupported unary op")
+    if isinstance(node, ast.BinOp):
+        left = _safe_eval_ast_node(node.left, env, counter)
+        right = _safe_eval_ast_node(node.right, env, counter)
+        op_t = type(node.op)
+        if op_t is ast.Pow:
+            if abs(right) > 6:
+                raise ValueError("Exponent out of bounds")
+            res = left**right
+        elif op_t in _SAFE_BINOPS:
+            if op_t in (ast.Div, ast.Mod) and abs(right) < 1e-12:
+                raise ValueError("Division by zero")
+            res = _SAFE_BINOPS[op_t](left, right)
+        else:
+            raise ValueError("Unsupported binary op")
+        if not math.isfinite(res):
+            raise ValueError("Non-finite result")
+        return float(res)
+    if isinstance(node, ast.Call):
+        if not isinstance(node.func, ast.Name) or node.func.id not in _SAFE_AST_FUNCS:
+            raise ValueError("Function not in whitelist")
+        if node.keywords:
+            raise ValueError("Keyword args disallowed")
+        args = [_safe_eval_ast_node(a, env, counter) for a in node.args]
+        res = float(_SAFE_AST_FUNCS[node.func.id](*args))
+        if not math.isfinite(res):
+            raise ValueError("Non-finite call result")
+        return res
+    raise ValueError(f"Disallowed AST node: {type(node).__name__}")
+
+
+def _safe_eval_numeric_expr(expr: str, env: Dict[str, float]) -> Optional[float]:
+    if not expr or len(expr) > 400:
+        return None
+    try:
+        tree = ast.parse(expr, mode="eval")
+        return _safe_eval_ast_node(tree, env, [0])
+    except Exception:
+        return None
+
+
+def evaluate_formula_hint(formula: Dict[str, Any], slots_map: Optional[Dict[str, Dict[str, Any]]]) -> str:
+    """Safely evaluate a formula against confirmed project slots using AST whitelist (ZERO eval())."""
+    if not isinstance(formula, dict) or not slots_map:
+        return ""
+    raw_expr = str(formula.get("linear_expression") or "").strip()
+    if not raw_expr or len(raw_expr) > 400:
+        return ""
+    norm_expr = _normalize_math_expr(raw_expr)
+
+    # Build variable value & metadata bindings strictly from confirmed/derived slots (NEVER fill 0 for missing!)
+    env: Dict[str, float] = {}
+    var_meta: Dict[str, Dict[str, str]] = {}
+    used_slot_labels: Dict[str, Tuple[str, float, str]] = {}
+
+    # Seed direct slot_key numeric values first
+    for sk, s_obj in slots_map.items():
+        fv = _parse_slot_float(s_obj)
+        if fv is not None:
+            env[sk] = fv
+            used_slot_labels[sk] = (str(s_obj.get("label") or sk), fv, str(s_obj.get("unit") or "").strip())
+
+    # Bind declared formula variables (list of dicts OR dict)
+    raw_vars = formula.get("variables")
+    var_list: List[Dict[str, Any]] = []
+    if isinstance(raw_vars, list):
+        var_list = [v for v in raw_vars if isinstance(v, dict)]
+    elif isinstance(raw_vars, dict):
+        for sym, desc in raw_vars.items():
+            if isinstance(desc, dict):
+                var_list.append({"symbol": sym, **desc})
+            else:
+                var_list.append({"symbol": sym, "meaning": str(desc), "unit": "", "slot_key": ""})
+
+    for v in var_list:
+        sym = str(v.get("symbol") or "").strip()
+        if not sym:
+            continue
+        sk = str(v.get("slot_key") or "").strip()
+        meaning = str(v.get("meaning") or sym).strip()
+        unit = str(v.get("unit") or "").strip()
+        var_meta[sym] = {"meaning": meaning, "unit": unit, "slot_key": sk}
+        cand_sk = sk or (sym if sym in slots_map else "") or _SLOT_CN_ALIASES.get(sym, "") or _SLOT_CN_ALIASES.get(meaning, "")
+        if cand_sk and cand_sk in slots_map:
+            fv = _parse_slot_float(slots_map[cand_sk])
+            if fv is not None:
+                env[sym] = fv
+                s_obj = slots_map[cand_sk]
+                used_slot_labels[sym] = (
+                    str(s_obj.get("label") or meaning),
+                    fv,
+                    str(s_obj.get("unit") or unit).strip(),
+                )
+
+    # Also bind Chinese alias names directly when referenced in expression
+    for alias_cn, sk in _SLOT_CN_ALIASES.items():
+        if alias_cn in norm_expr and alias_cn not in env and sk in slots_map:
+            fv = _parse_slot_float(slots_map[sk])
+            if fv is not None:
+                env[alias_cn] = fv
+                s_obj = slots_map[sk]
+                used_slot_labels[alias_cn] = (
+                    str(s_obj.get("label") or alias_cn),
+                    fv,
+                    str(s_obj.get("unit") or "").strip(),
+                )
+
+    def _referenced_inputs(expr_str: str) -> List[str]:
+        try:
+            tree = ast.parse(expr_str, mode="eval")
+        except Exception:
+            return []
+        names: List[str] = []
+        seen_n: Set[str] = set()
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Name) and n.id not in _SAFE_AST_FUNCS and n.id not in seen_n:
+                seen_n.add(n.id)
+                names.append(n.id)
+        return names
+
+    def _format_inputs_prefix(expr_str: str) -> str:
+        parts: List[str] = []
+        for nm in _referenced_inputs(expr_str):
+            if nm in used_slot_labels:
+                lbl, val, u = used_slot_labels[nm]
+                parts.append(f"{lbl} {_fmt_num_hint(val)}{(' ' + u) if u else ''}")
+        if not parts:
+            return "按本项目已确认参数"
+        return "按当前" + "、".join(parts[:2])
+
+    stmts = [st.strip() for st in norm_expr.split(";") if st.strip()]
+    best_hint = ""
+    for st in stmts:
+        # Check comparison statement (e.g. civil_defense_area >= above_ground_area * 0.09)
+        m_cmp = re.match(r"^(.+?)\s*(>=|<=|!=|==|>|<)\s*(.+)$", st)
+        if m_cmp:
+            lhs_s, op_s, rhs_s = m_cmp.group(1).strip(), m_cmp.group(2), m_cmp.group(3).strip()
+            rhs_val = _safe_eval_numeric_expr(rhs_s, env)
+            if rhs_val is None:
+                continue
+            lhs_val = _safe_eval_numeric_expr(lhs_s, env)
+            out_unit = (var_meta.get(lhs_s, {}).get("unit") or (used_slot_labels.get(lhs_s, ("", 0.0, ""))[2])).strip()
+            u_sfx = f" {out_unit}" if out_unit else ""
+            op_disp = {">=": "≥", "<=": "≤", "!=": "≠", "==": "=", ">": ">", "<": "<"}.get(op_s, op_s)
+            prefix = _format_inputs_prefix(rhs_s)
+            if lhs_val is not None:
+                op_fn = {
+                    ">=": lambda a, b: a >= b - 1e-6,
+                    "<=": lambda a, b: a <= b + 1e-6,
+                    "!=": lambda a, b: abs(a - b) > 1e-6,
+                    "==": lambda a, b: abs(a - b) <= 1e-6,
+                    ">": lambda a, b: a > b + 1e-9,
+                    "<": lambda a, b: a < b - 1e-9,
+                }[op_s]
+                ok = op_fn(lhs_val, rhs_val)
+                if ok:
+                    best_hint = f"{prefix}估算参考阈值 {op_disp} {_fmt_num_hint(rhs_val)}{u_sfx}（当前值 {_fmt_num_hint(lhs_val)}{u_sfx}，满足）"
+                else:
+                    delta = lhs_val - rhs_val
+                    best_hint = f"{prefix}估算参考阈值 {op_disp} {_fmt_num_hint(rhs_val)}{u_sfx}（当前值 {_fmt_num_hint(lhs_val)}{u_sfx}，差额 {delta:+,.2f}{u_sfx}）"
+            else:
+                best_hint = f"{prefix}估算参考阈值 {op_disp} {_fmt_num_hint(rhs_val)}{u_sfx}"
+            continue
+
+        # Check assignment statement (e.g. A_rf = A_above_non_exempt * 0.09)
+        m_asgn = re.match(r"^([^\s=<>!]+)\s*=\s*(.+)$", st)
+        if m_asgn:
+            lhs_var, rhs_s = m_asgn.group(1).strip(), m_asgn.group(2).strip()
+            rhs_val = _safe_eval_numeric_expr(rhs_s, env)
+            if rhs_val is not None:
+                env[lhs_var] = rhs_val
+                out_unit = (var_meta.get(lhs_var, {}).get("unit") or (used_slot_labels.get(lhs_var, ("", 0.0, ""))[2])).strip()
+                u_sfx = f" {out_unit}" if out_unit else ""
+                prefix = _format_inputs_prefix(rhs_s)
+                if not best_hint:
+                    best_hint = f"{prefix}估算参考值 ≈ {_fmt_num_hint(rhs_val)}{u_sfx}"
+    return best_hint
+
+
 class _PackGraphCache:
     """In-memory derived index for one industry pack (DERIVED_NOT_STORED)."""
 
@@ -181,11 +498,22 @@ class StandardsGraphEngine:
         self._packs_dir = Path(packs_dir) if packs_dir is not None else (Path(__file__).resolve().parent.parent / "packs")
         self._repo_packs_dir = Path(__file__).resolve().parent.parent / "packs"
         self._cache: Dict[Any, _PackGraphCache] = {}
+        self._graph_rev: int = 0
         self._lock = threading.RLock()
 
-    def invalidate_cache(self, pack_id: Optional[str] = None) -> None:
-        """Immediately invalidate cached pack graphs (e.g. after hot-importing a JSONL .zip pack)."""
+    def get_graph_rev(self) -> int:
         with self._lock:
+            return self._graph_rev
+
+    def bump_graph_rev(self) -> int:
+        with self._lock:
+            self._graph_rev += 1
+            return self._graph_rev
+
+    def invalidate_cache(self, pack_id: Optional[str] = None) -> None:
+        """Immediately invalidate cached pack graphs and bump global graph_rev."""
+        with self._lock:
+            self._graph_rev += 1
             if pack_id is None:
                 self._cache.clear()
             else:
@@ -194,20 +522,35 @@ class StandardsGraphEngine:
                     self._cache.pop(k, None)
 
     @staticmethod
-    def _normalize_extra_dirs(extra_dirs: Optional[Sequence[Any]]) -> Tuple[Path, ...]:
+    def _infer_dir_scope(p: Path) -> str:
+        parts = {str(x).lower() for x in p.parts}
+        if "shared_standards" in parts or "standard_library" in parts:
+            return "global"
+        return "project"
+
+    @classmethod
+    def _normalize_extra_dirs(cls, extra_dirs: Optional[Sequence[Any]]) -> Tuple[Tuple[str, Path], ...]:
         if not extra_dirs:
             return ()
-        out: List[Path] = []
+        out: List[Tuple[str, Path]] = []
         seen: Set[str] = set()
         for raw in extra_dirs:
             if not raw:
                 continue
-            p = Path(raw)
+            if isinstance(raw, tuple) and len(raw) == 2:
+                scope_raw, path_raw = raw
+                scope = str(scope_raw or "project").strip().lower()
+                p = Path(path_raw)
+            else:
+                p = Path(raw)
+                scope = cls._infer_dir_scope(p)
+            if scope not in {"builtin", "global", "project"}:
+                scope = "project"
             if p.exists() and p.is_dir():
                 rp = str(p.resolve())
                 if rp not in seen:
                     seen.add(rp)
-                    out.append(p)
+                    out.append((scope, p))
         return tuple(out)
 
     def _resolve_pack_dir(self, pack_id: str) -> Path:
@@ -238,7 +581,7 @@ class StandardsGraphEngine:
             pass
         return sig
 
-    def _compute_mtime_sig(self, pack_dir: Path, extra_dirs: Tuple[Path, ...] = ()) -> float:
+    def _compute_mtime_sig(self, pack_dir: Path, extra_dirs: Tuple[Tuple[str, Path], ...] = ()) -> float:
         sig = 0.0
         prec_p = pack_dir / "standard_precedence.yaml"
         if prec_p.exists():
@@ -247,13 +590,13 @@ class StandardsGraphEngine:
             except OSError:
                 pass
         sig += self._stat_jsonl_root(pack_dir / "jsonl_standards")
-        for ed in extra_dirs:
+        for _scope, ed in extra_dirs:
             sig += self._stat_jsonl_root(ed)
         return sig
 
     def _load_pack_cache(self, pack_id: str, extra_dirs: Optional[Sequence[Any]] = None) -> _PackGraphCache:
         norm_extras = self._normalize_extra_dirs(extra_dirs)
-        cache_key: Any = (pack_id, tuple(str(p.resolve()) for p in norm_extras)) if norm_extras else pack_id
+        cache_key: Any = (pack_id, tuple((sc, str(p.resolve())) for sc, p in norm_extras)) if norm_extras else pack_id
         now = time.monotonic()
         with self._lock:
             cached = self._cache.get(cache_key)
@@ -453,41 +796,72 @@ class StandardsGraphEngine:
                 )
         return notes
 
+    @staticmethod
+    def _infer_standard_tier(std_code: str, std_meta: Dict[str, Any], precedence: Dict[str, Any]) -> str:
+        meta_block = std_meta.get("metadata") if isinstance(std_meta.get("metadata"), dict) else {}
+        explicit = str(_pick_first(meta_block, "tier") or _pick_first(std_meta, "tier")).strip()
+        if explicit:
+            return explicit
+        norm = normalize_std_code(std_code)
+        for sp in precedence.get("supersedes") or []:
+            if norm in {normalize_std_code(c) for c in (sp.get("old_codes") or [])}:
+                return "superseded"
+        if re.match(r"^GB55\d{3}", norm):
+            return "gb55_full_mandatory"
+        for lo in precedence.get("local_overrides_national") or []:
+            if normalize_std_code(lo.get("local_code") or "") == norm:
+                return "local_mandatory"
+        if any(tok in std_code for tok in ("发改", "国务院", "财预", "国发", "建标")):
+            return "national_law_policy" if "建标" not in std_code else "national_standard"
+        if re.match(r"^(?:DB\d+|京|沪|粤|津|渝)", std_code):
+            return "local_mandatory"
+        if re.match(r"^(?:GB|JGJ|CJJ|JTJ|SL|DL)", norm):
+            return "national_standard"
+        return "local_guideline"
+
     def _build_pack_cache(
         self,
         pack_id: str,
         pack_dir: Path,
         mtime_sig: float,
-        extra_dirs: Tuple[Path, ...] = (),
+        extra_dirs: Tuple[Tuple[str, Path], ...] = (),
     ) -> _PackGraphCache:
         cache = _PackGraphCache(pack_id, pack_dir, mtime_sig)
         prec_raw = _read_yaml(pack_dir / "standard_precedence.yaml")
         cache.precedence = self._normalize_precedence(pack_id, prec_raw)
 
-        roots: List[Path] = []
+        # Strict ascending precedence: builtin -> global -> project (later layers cleanly override earlier std_key)
+        roots: List[Tuple[str, Path]] = []
         jdir = pack_dir / "jsonl_standards"
         if jdir.exists() and jdir.is_dir():
-            roots.append(jdir)
-        for ed in extra_dirs:
+            roots.append(("builtin", jdir))
+        scope_order = {"builtin": 0, "global": 1, "project": 2}
+        for scope, ed in sorted(extra_dirs, key=lambda x: scope_order.get(x[0], 2)):
             if ed.exists() and ed.is_dir():
-                roots.append(ed)
+                roots.append((scope, ed))
 
-        for root in roots:
+        for scope, root in roots:
             # Support both root/<std_slug>/standard.json AND direct root/standard.json
             if (root / "standard.json").exists() or (root / "sources.jsonl").exists():
                 std_meta = _read_json(root / "standard.json")
-                self._ingest_standard_dir(cache, root, std_meta)
+                self._ingest_standard_dir(cache, root, std_meta, scope=scope)
             for std_dir in sorted(root.iterdir()):
                 if not std_dir.is_dir():
                     continue
                 std_meta = _read_json(std_dir / "standard.json")
                 if not std_meta and not (std_dir / "sources.jsonl").exists():
                     continue
-                self._ingest_standard_dir(cache, std_dir, std_meta)
+                self._ingest_standard_dir(cache, std_dir, std_meta, scope=scope)
 
         return cache
 
-    def _ingest_standard_dir(self, cache: _PackGraphCache, std_dir: Path, std_meta: Dict[str, Any]) -> None:
+    def _ingest_standard_dir(
+        self,
+        cache: _PackGraphCache,
+        std_dir: Path,
+        std_meta: Dict[str, Any],
+        scope: str = "builtin",
+    ) -> None:
         meta_block = std_meta.get("metadata") if isinstance(std_meta.get("metadata"), dict) else {}
         std_code = str(
             _pick_first(meta_block, "standard_code", "code")
@@ -502,16 +876,50 @@ class StandardsGraphEngine:
         std_id = str(_pick_first(meta_block, "standard_id", "id") or _pick_first(std_meta, "standard_id", "id") or std_dir.name)
         std_key = normalize_std_code(std_code) or std_dir.name.upper()
 
+        # If a higher-precedence layer overrides an existing standard_key, purge old clauses first so 0 duplicates exist
+        if std_key in cache.standards:
+            kept_clauses: List[Dict[str, Any]] = []
+            kept_tokens: List[Set[str]] = []
+            for c_obj, c_tok in zip(cache.clauses, cache.clause_tokens):
+                if c_obj.get("standard_key") != std_key:
+                    kept_clauses.append(c_obj)
+                    kept_tokens.append(c_tok)
+            cache.clauses = kept_clauses
+            cache.clause_tokens = kept_tokens
+            cache.clauses_by_std.pop(std_key, None)
+
         aliases = list(meta_block.get("aliases") or std_meta.get("aliases") or [])
         aliases.extend([std_code, std_code.replace("/", "-"), std_code.replace("-", "/"), std_id, std_dir.name])
         # Also register base code without year (e.g. GB50099 for GB50099-2011) if not already claimed
         base_no_year = re.sub(r"-\d{4}$", "", std_key)
+        tier = self._infer_standard_tier(std_code, std_meta, cache.precedence)
+        std_status = str(_pick_first(meta_block, "status") or _pick_first(std_meta, "status") or ("superseded" if tier == "superseded" else "current"))
+
+        mind_map_rows = _read_jsonl(std_dir / "mind_map.jsonl")
+        source_rows = _read_jsonl(std_dir / "sources.jsonl")
+        rule_rows = _read_jsonl(std_dir / "rules.jsonl")
+        table_rows = _read_jsonl(std_dir / "tables.jsonl")
+        formula_rows = _read_jsonl(std_dir / "formulas.jsonl")
+        rel_rows = _read_jsonl(std_dir / "relations.jsonl")
+
         cache.standards[std_key] = {
             "standard_key": std_key,
             "standard_id": std_id,
             "standard_code": std_code,
             "standard_title": std_title,
+            "title": std_title,
+            "slug": std_dir.name,
             "dir_name": std_dir.name,
+            "dir_path": str(std_dir),
+            "scope": scope,
+            "tier": tier,
+            "status": std_status,
+            "can_delete": scope != "builtin",
+            "rules_count": len(rule_rows),
+            "tables_count": len(table_rows),
+            "formulas_count": len(formula_rows),
+            "relations_count": len(rel_rows),
+            "mandatory_count": 0,
             "retrieval_contract": std_meta.get("retrieval_contract") or {},
             "report_contract": std_meta.get("report_contract") or {},
             "runtime_contract": std_meta.get("runtime_contract") or {"database": "DERIVED_NOT_STORED"},
@@ -522,13 +930,6 @@ class StandardsGraphEngine:
                 cache.code_aliases[nal] = std_key
         if base_no_year and base_no_year not in cache.code_aliases:
             cache.code_aliases[base_no_year] = std_key
-
-        mind_map_rows = _read_jsonl(std_dir / "mind_map.jsonl")
-        source_rows = _read_jsonl(std_dir / "sources.jsonl")
-        rule_rows = _read_jsonl(std_dir / "rules.jsonl")
-        table_rows = _read_jsonl(std_dir / "tables.jsonl")
-        formula_rows = _read_jsonl(std_dir / "formulas.jsonl")
-        rel_rows = _read_jsonl(std_dir / "relations.jsonl")
 
         # Index mind_map by node_id and normalized clause_no
         mm_by_id: Dict[str, Dict[str, Any]] = {}
@@ -782,9 +1183,11 @@ class StandardsGraphEngine:
                     formulas.append(
                         {
                             "id": key,
+                            "formula_no": str(_pick_first(fr, "formula_no")),
                             "formula_name": str(_pick_first(fr, "formula_name", "name", "title", default=key)),
                             "linear_expression": str(_pick_first(fr, "linear_expression", "expression", "formula")),
-                            "variables": fr.get("variables") or {},
+                            "variables": fr.get("variables") or [],
+                            "applicable_condition": str(_pick_first(fr, "applicable_condition")),
                             "description": str(_pick_first(fr, "description", "note", "text", default=raw_text)),
                             "pdf_pages": _as_page_list(fr.get("pdf_pages") or (sr_f.get("pdf_pages") if sr_f else None)),
                         }
@@ -861,11 +1264,26 @@ class StandardsGraphEngine:
                         seen_exc.add(xt)
                         exceptions.append({"id": str(_pick_first(r, "rule_id", "id")), "clause_no": cno, "text": xt})
 
+            check_slots: List[str] = []
+            seen_cs: Set[str] = set()
+            for r in attached_rules:
+                for sk in (r.get("check_slots") or []):
+                    sk_s = str(sk).strip()
+                    if sk_s and sk_s not in seen_cs:
+                        seen_cs.add(sk_s)
+                        check_slots.append(sk_s)
+                for sec_r in (r.get("report_sections") or []):
+                    sec_n = _normalize_chapter_id(str(sec_r))
+                    if sec_n and sec_n not in report_sections:
+                        report_sections.append(sec_n)
+
             card = {
                 "standard_code": std_code,
                 "standard_title": std_title,
                 "standard_id": std_id,
                 "standard_key": std_key,
+                "scope": scope,
+                "tier": tier,
                 "clause_no": cno,
                 "source_text_id": sid,
                 "business_path": business_path,
@@ -876,6 +1294,7 @@ class StandardsGraphEngine:
                 "pdf_pages": pdf_pages,
                 "formal_citation_status": str(_pick_first(sr, "formal_citation_status", default="CANDIDATE_REQUIRES_HUMAN_VERIFICATION")),
                 "report_sections": report_sections,
+                "check_slots": check_slots,
                 "explains": explains,
                 "tables": tables,
                 "formulas": formulas,
@@ -883,6 +1302,9 @@ class StandardsGraphEngine:
                 "exceptions": exceptions,
                 "precedence_notes": prec_notes,
             }
+
+            if modality in {"MANDATORY", "PROHIBITED"}:
+                cache.standards[std_key]["mandatory_count"] = int(cache.standards[std_key].get("mandatory_count") or 0) + 1
 
             blob_parts = [
                 std_code, std_title, cno, business_path, title, text,
@@ -1058,7 +1480,7 @@ class StandardsGraphEngine:
             "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
         }
 
-    # ==================== PUBLIC QUERY API ====================
+    # ==================== PACK GOVERNANCE: LIST / EXPORT / DELETE / ATLAS ====================
 
     def list_loaded_standards(self, pack_id: str, extra_dirs: Optional[Sequence[Any]] = None) -> List[Dict[str, Any]]:
         cache = self._load_pack_cache(pack_id, extra_dirs=extra_dirs)
@@ -1067,10 +1489,441 @@ class StandardsGraphEngine:
                 "standard_code": s["standard_code"],
                 "standard_title": s["standard_title"],
                 "standard_id": s["standard_id"],
+                "slug": s.get("slug") or s.get("dir_name") or "",
+                "scope": s.get("scope") or "builtin",
+                "tier": s.get("tier") or "national_standard",
+                "can_delete": bool(s.get("can_delete", False)),
                 "clauses_count": len(cache.clauses_by_std.get(k, [])),
             }
             for k, s in cache.standards.items()
         ]
+
+    def list_loaded_packs(self, pack_id: str, extra_dirs: Optional[Sequence[Any]] = None) -> List[Dict[str, Any]]:
+        cache = self._load_pack_cache(pack_id, extra_dirs=extra_dirs)
+        out: List[Dict[str, Any]] = []
+        for k, s in cache.standards.items():
+            clauses = cache.clauses_by_std.get(k, [])
+            mandatory_cnt = int(s.get("mandatory_count") or sum(1 for c in clauses if c.get("modality") in {"MANDATORY", "PROHIBITED"}))
+            out.append(
+                {
+                    "slug": s.get("slug") or s.get("dir_name") or k,
+                    "standard_code": s["standard_code"],
+                    "title": s.get("title") or s["standard_title"],
+                    "scope": s.get("scope") or "builtin",
+                    "tier": s.get("tier") or "national_standard",
+                    "status": s.get("status") or "current",
+                    "clauses_count": len(clauses),
+                    "rules_count": int(s.get("rules_count") or 0),
+                    "mandatory_count": mandatory_cnt,
+                    "formulas_count": int(s.get("formulas_count") or 0),
+                    "tables_count": int(s.get("tables_count") or 0),
+                    "relations_count": int(s.get("relations_count") or 0),
+                    "can_delete": bool(s.get("can_delete", (s.get("scope") or "builtin") != "builtin")),
+                }
+            )
+        scope_rank = {"project": 0, "global": 1, "builtin": 2}
+        out.sort(key=lambda x: (scope_rank.get(x["scope"], 2), x["standard_code"]))
+        return out
+
+    def export_jsonl_pack_zip(
+        self,
+        pack_id: str,
+        slug: str,
+        extra_dirs: Optional[Sequence[Any]] = None,
+        scope: Optional[str] = None,
+    ) -> Tuple[str, bytes]:
+        """Export any loaded JSONL standard pack directory into a clean STANDARD_JSONL_RUNTIME_V1 .zip."""
+        clean_slug = str(slug or "").strip()
+        if not clean_slug or "/" in clean_slug or "\\" in clean_slug or ".." in clean_slug:
+            raise ValueError(f"非法的标准包标识: {slug}")
+
+        cache = self._load_pack_cache(pack_id, extra_dirs=extra_dirs)
+        target_dir: Optional[Path] = None
+        norm_req = normalize_std_code(clean_slug)
+        for _k, s in cache.standards.items():
+            if scope and s.get("scope") != scope:
+                continue
+            if (
+                s.get("slug") == clean_slug
+                or s.get("dir_name") == clean_slug
+                or normalize_std_code(s.get("standard_code") or "") == norm_req
+            ):
+                cand = Path(s.get("dir_path") or "")
+                if cand.exists() and cand.is_dir():
+                    target_dir = cand.resolve()
+                    clean_slug = s.get("slug") or cand.name
+                    break
+
+        if target_dir is None:
+            raise KeyError(f"标准图谱包不存在: {slug}")
+
+        allowed_files = {
+            "standard.json",
+            "mind_map.jsonl",
+            "sources.jsonl",
+            "rules.jsonl",
+            "tables.jsonl",
+            "formulas.jsonl",
+            "relations.jsonl",
+            "manifest.json",
+        }
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for fname in sorted(allowed_files):
+                fpath = target_dir / fname
+                if fpath.exists() and fpath.is_file():
+                    zf.writestr(f"{clean_slug}/{fname}", fpath.read_bytes())
+        return f"{clean_slug}.zip", buf.getvalue()
+
+    def delete_jsonl_pack(
+        self,
+        pack_id: str,
+        slug: str,
+        *,
+        project_jsonl_dir: Optional[Path] = None,
+        shared_jsonl_dir: Optional[Path] = None,
+        scope: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Safely delete a user-imported/extracted standard pack (strictly protects built-in packs)."""
+        clean_slug = str(slug or "").strip()
+        if not clean_slug or "/" in clean_slug or "\\" in clean_slug or ".." in clean_slug:
+            raise ValueError(f"非法的标准包标识: {slug}")
+        req_scope = str(scope or "").strip().lower()
+        if req_scope == "builtin":
+            raise PermissionError("内置默认标准图谱包受保护，不可删除")
+
+        def _find_in_root(root: Optional[Path]) -> Optional[Path]:
+            if not root or not root.exists() or not root.is_dir():
+                return None
+            root_res = root.resolve()
+            direct = (root_res / clean_slug).resolve()
+            if root_res in direct.parents and direct.exists() and direct.is_dir():
+                return direct
+            norm_req = normalize_std_code(clean_slug)
+            for child in sorted(root_res.iterdir()):
+                if not child.is_dir():
+                    continue
+                if child.name == clean_slug or normalize_std_code(child.name) == norm_req:
+                    return child.resolve()
+                meta = _read_json(child / "standard.json")
+                mb = meta.get("metadata") if isinstance(meta.get("metadata"), dict) else {}
+                sc = str(_pick_first(mb, "standard_code", "code") or _pick_first(meta, "standard_code", "code"))
+                if sc and normalize_std_code(sc) == norm_req:
+                    return child.resolve()
+            return None
+
+        candidates: List[Tuple[str, Path]] = []
+        if req_scope == "global":
+            if shared_jsonl_dir:
+                candidates.append(("global", shared_jsonl_dir))
+        elif req_scope == "project":
+            if project_jsonl_dir:
+                candidates.append(("project", project_jsonl_dir))
+        else:
+            if project_jsonl_dir:
+                candidates.append(("project", project_jsonl_dir))
+            if shared_jsonl_dir:
+                candidates.append(("global", shared_jsonl_dir))
+
+        for sc, root in candidates:
+            found = _find_in_root(root)
+            if found is not None:
+                root_res = root.resolve()
+                if root_res not in found.parents:
+                    raise ValueError("安全拦截：删除路径越界")
+                meta = _read_json(found / "standard.json")
+                mb = meta.get("metadata") if isinstance(meta.get("metadata"), dict) else {}
+                std_code = str(_pick_first(mb, "standard_code", "code") or _pick_first(meta, "standard_code", "code") or found.name)
+                actual_slug = found.name
+                shutil.rmtree(found)
+                self.invalidate_cache()
+                return {
+                    "deleted": True,
+                    "slug": actual_slug,
+                    "scope": sc,
+                    "standard_code": std_code,
+                }
+
+        # Check if user attempted to delete a built-in pack
+        builtin_root = self._resolve_pack_dir(pack_id) / "jsonl_standards"
+        if _find_in_root(builtin_root) is not None:
+            raise PermissionError("内置默认标准图谱包受保护，不可删除")
+
+        raise KeyError(f"未找到可删除的标准图谱包: {slug}")
+
+    @staticmethod
+    def enrich_clauses_with_eval_hints(
+        clauses: List[Dict[str, Any]],
+        slots_map: Optional[Dict[str, Dict[str, Any]]],
+    ) -> List[Dict[str, Any]]:
+        """Return shallow-cloned clauses with safe AST project_eval_hint attached on each formula."""
+        if not clauses:
+            return []
+        enriched: List[Dict[str, Any]] = []
+        for c in clauses:
+            c_copy = dict(c)
+            raw_f = c.get("formulas") or []
+            if raw_f:
+                f_out = []
+                for fm in raw_f:
+                    fm_copy = dict(fm)
+                    fm_copy["project_eval_hint"] = evaluate_formula_hint(fm_copy, slots_map)
+                    f_out.append(fm_copy)
+                c_copy["formulas"] = f_out
+            enriched.append(c_copy)
+        return enriched
+
+    def build_atlas(
+        self,
+        pack_id: str,
+        *,
+        project_meta: Optional[Dict[str, Any]] = None,
+        vitals: Optional[Dict[str, Any]] = None,
+        slots_map: Optional[Dict[str, Dict[str, Any]]] = None,
+        chapters: Optional[List[Dict[str, Any]]] = None,
+        extra_dirs: Optional[Sequence[Any]] = None,
+    ) -> Dict[str, Any]:
+        """Build complete panoramic SVG knowledge-graph payload for Standard Graph Atlas."""
+        cache = self._load_pack_cache(pack_id, extra_dirs=extra_dirs)
+        proj = project_meta or {}
+        vit = vitals or {}
+
+        scale_lbl = str(vit.get("primary_scale_label") or "").strip()
+        if not scale_lbl and vit.get("class_count"):
+            scale_lbl = f"{vit['class_count']} 班"
+        inv = vit.get("total_investment")
+        inv_lbl = f"总投资 {inv:,.0f} 万元" if isinstance(inv, (int, float)) else ""
+        subtitle = " · ".join(x for x in (scale_lbl, inv_lbl, str(proj.get("location") or "").strip()) if x) or pack_id
+        project_node_id = f"proj:{proj.get('id') or pack_id}"
+        project_node = {
+            "id": project_node_id,
+            "label": str(proj.get("name") or "当前可研项目"),
+            "subtitle": subtitle,
+            "pack_id": pack_id,
+        }
+
+        standards_out: List[Dict[str, Any]] = []
+        clauses_out: List[Dict[str, Any]] = []
+        formulas_out: List[Dict[str, Any]] = []
+        tables_out: List[Dict[str, Any]] = []
+        edges: List[Dict[str, Any]] = []
+        edge_seq = 0
+
+        def _add_edge(src: str, dst: str, etype: str, label: str) -> None:
+            nonlocal edge_seq
+            edge_seq += 1
+            edges.append({"id": f"e_{edge_seq}", "source": src, "target": dst, "type": etype, "label": label})
+
+        chapter_clause_counts: Dict[str, int] = {}
+        seen_formula_ids: Set[str] = set()
+        seen_table_ids: Set[str] = set()
+        std_id_by_norm_code: Dict[str, str] = {}
+
+        scope_rank = {"project": 0, "global": 1, "builtin": 2}
+        sorted_stds = sorted(
+            cache.standards.items(),
+            key=lambda kv: (scope_rank.get(kv[1].get("scope") or "builtin", 2), kv[1]["standard_code"]),
+        )
+
+        for std_key, s in sorted_stds:
+            std_nid = f"std:{std_key}"
+            std_id_by_norm_code[std_key] = std_nid
+            std_clauses = cache.clauses_by_std.get(std_key, [])
+            mandatory_cnt = sum(1 for c in std_clauses if c.get("modality") in {"MANDATORY", "PROHIBITED"})
+            standards_out.append(
+                {
+                    "id": std_nid,
+                    "slug": s.get("slug") or s.get("dir_name") or std_key,
+                    "standard_key": std_key,
+                    "standard_code": s["standard_code"],
+                    "title": s.get("title") or s["standard_title"],
+                    "scope": s.get("scope") or "builtin",
+                    "tier": s.get("tier") or "national_standard",
+                    "status": s.get("status") or "current",
+                    "clauses_count": len(std_clauses),
+                    "rules_count": int(s.get("rules_count") or 0),
+                    "mandatory_count": mandatory_cnt,
+                    "formulas_count": int(s.get("formulas_count") or 0),
+                    "tables_count": int(s.get("tables_count") or 0),
+                    "relations_count": int(s.get("relations_count") or 0),
+                    "can_delete": bool(s.get("can_delete", False)),
+                }
+            )
+            _add_edge(project_node_id, std_nid, "ADOPTS_STANDARD", "采用依据")
+
+            for idx_c, c in enumerate(std_clauses):
+                cno = str(c.get("clause_no") or idx_c)
+                cls_nid = f"cls:{std_key}:{cno}:{idx_c}"
+                is_mand = c.get("modality") in {"MANDATORY", "PROHIBITED"}
+                c_formulas = []
+                for fm in c.get("formulas") or []:
+                    fid_raw = str(fm.get("id") or fm.get("formula_name") or "f")
+                    frm_nid = f"frm:{std_key}:{fid_raw}"
+                    hint = evaluate_formula_hint(fm, slots_map)
+                    fm_item = {
+                        "id": frm_nid,
+                        "formula_id": fid_raw,
+                        "clause_id": cls_nid,
+                        "standard_id": std_nid,
+                        "standard_code": s["standard_code"],
+                        "clause_no": cno,
+                        "formula_no": fm.get("formula_no") or "",
+                        "formula_name": fm.get("formula_name") or fid_raw,
+                        "linear_expression": fm.get("linear_expression") or "",
+                        "variables": fm.get("variables") or [],
+                        "applicable_condition": fm.get("applicable_condition") or "",
+                        "description": fm.get("description") or "",
+                        "pdf_pages": fm.get("pdf_pages") or [],
+                        "project_eval_hint": hint,
+                    }
+                    c_formulas.append(fm_item)
+                    if frm_nid not in seen_formula_ids:
+                        seen_formula_ids.add(frm_nid)
+                        formulas_out.append(fm_item)
+                    _add_edge(cls_nid, frm_nid, "USES_FORMULA", "计算公式")
+
+                c_tables = []
+                for tb in c.get("tables") or []:
+                    tid_raw = str(tb.get("id") or tb.get("table_no") or "t")
+                    tbl_nid = f"tbl:{std_key}:{tid_raw}"
+                    tb_item = {
+                        "id": tbl_nid,
+                        "table_id": tid_raw,
+                        "clause_id": cls_nid,
+                        "standard_id": std_nid,
+                        "standard_code": s["standard_code"],
+                        "clause_no": cno,
+                        "table_no": tb.get("table_no") or tid_raw,
+                        "title": tb.get("title") or "规范附表",
+                        "headers": tb.get("headers") or [],
+                        "rows": tb.get("rows") or [],
+                        "text": tb.get("text") or "",
+                        "pdf_pages": tb.get("pdf_pages") or [],
+                    }
+                    c_tables.append(tb_item)
+                    if tbl_nid not in seen_table_ids:
+                        seen_table_ids.add(tbl_nid)
+                        tables_out.append(tb_item)
+                    _add_edge(cls_nid, tbl_nid, "USES_TABLE", "引用附表")
+
+                rep_secs = list(c.get("report_sections") or [])
+                clauses_out.append(
+                    {
+                        "id": cls_nid,
+                        "standard_id": std_nid,
+                        "standard_code": s["standard_code"],
+                        "standard_title": s["standard_title"],
+                        "clause_no": cno,
+                        "source_text_id": c.get("source_text_id") or "",
+                        "title": c.get("title") or f"第 {cno} 条",
+                        "business_path": c.get("business_path") or "",
+                        "modality": c.get("modality") or "INFORMATIVE",
+                        "modality_label": c.get("modality_label") or "",
+                        "is_mandatory": is_mand,
+                        "text": c.get("text") or "",
+                        "pdf_pages": c.get("pdf_pages") or [],
+                        "formal_citation_status": c.get("formal_citation_status") or "",
+                        "report_sections": rep_secs,
+                        "check_slots": c.get("check_slots") or [],
+                        "explains": c.get("explains") or [],
+                        "conditions": c.get("conditions") or [],
+                        "exceptions": c.get("exceptions") or [],
+                        "formulas": c_formulas,
+                        "tables": c_tables,
+                        "explains_count": len(c.get("explains") or []),
+                        "tables_count": len(c_tables),
+                        "formulas_count": len(c_formulas),
+                    }
+                )
+                _add_edge(std_nid, cls_nid, "HAS_CLAUSE", "强制条文" if is_mand else "核心条款")
+
+                for sec in rep_secs:
+                    ch_nid = f"ch:{sec}"
+                    chapter_clause_counts[sec] = chapter_clause_counts.get(sec, 0) + 1
+                    _add_edge(cls_nid, ch_nid, "SUPPORTS_REPORT_SECTION", "适用章节")
+
+        # Chapters constellation
+        chapters_out: List[Dict[str, Any]] = []
+        seen_ch_ids: Set[str] = set()
+        for ch in chapters or []:
+            cid = str(ch.get("id") or "").strip()
+            if not cid or cid in seen_ch_ids:
+                continue
+            seen_ch_ids.add(cid)
+            cnum = int(ch.get("num") or 0)
+            ctitle = str(ch.get("title") or cid)
+            chapters_out.append(
+                {
+                    "id": f"ch:{cid}",
+                    "chapter_id": cid,
+                    "num": cnum,
+                    "title": ctitle,
+                    "label": f"第{cnum}章 {ctitle}" if cnum else ctitle,
+                    "clause_count": chapter_clause_counts.get(cid, 0),
+                }
+            )
+        for sec, cnt in sorted(chapter_clause_counts.items()):
+            if sec not in seen_ch_ids:
+                chapters_out.append(
+                    {"id": f"ch:{sec}", "chapter_id": sec, "num": 0, "title": sec, "label": sec, "clause_count": cnt}
+                )
+
+        # Supersedes & local overrides arcs
+        supersedes_out: List[Dict[str, Any]] = []
+        for idx_sp, sp in enumerate(cache.precedence.get("supersedes") or []):
+            old_c = str(sp.get("old_code") or "").strip()
+            new_c = str(sp.get("new_code") or "").strip()
+            if not old_c or not new_c:
+                continue
+            sup_nid = f"sup:{idx_sp}:{normalize_std_code(old_c)}"
+            new_norm = normalize_std_code(new_c)
+            new_target = std_id_by_norm_code.get(new_norm) or f"std:{new_norm}"
+            supersedes_out.append(
+                {
+                    "id": sup_nid,
+                    "old_code": old_c,
+                    "old_title": str(sp.get("old_title") or ""),
+                    "new_code": new_c,
+                    "new_title": str(sp.get("new_title") or ""),
+                    "new_standard_id": new_target,
+                    "scope": str(sp.get("scope") or ""),
+                    "severity": str(sp.get("severity") or "major"),
+                    "reason": str(sp.get("reason") or ""),
+                }
+            )
+            if new_norm in std_id_by_norm_code:
+                _add_edge(sup_nid, new_target, "SUPERSEDES", "替代旧标")
+
+        local_overrides_out = list(cache.precedence.get("local_overrides_national") or [])
+        for lo in local_overrides_out:
+            loc_n = normalize_std_code(lo.get("local_code") or "")
+            if loc_n in std_id_by_norm_code:
+                for nat_c in lo.get("national_codes") or []:
+                    nat_n = normalize_std_code(nat_c)
+                    if nat_n in std_id_by_norm_code:
+                        _add_edge(std_id_by_norm_code[loc_n], std_id_by_norm_code[nat_n], "LOCAL_OVERRIDE", "地方优先")
+
+        total_mandatory = sum(1 for c in clauses_out if c["is_mandatory"])
+        return {
+            "project_node": project_node,
+            "standards": standards_out,
+            "clauses": clauses_out,
+            "formulas": formulas_out,
+            "tables": tables_out,
+            "chapters": chapters_out,
+            "supersedes": supersedes_out,
+            "local_overrides": local_overrides_out,
+            "edges": edges,
+            "stats": {
+                "standards": len(standards_out),
+                "clauses": len(clauses_out),
+                "mandatory": total_mandatory,
+                "formulas": len(formulas_out),
+                "tables": len(tables_out),
+                "supersedes": len(supersedes_out),
+                "edges": len(edges),
+            },
+        }
 
     def get_precedence(self, pack_id: str, extra_dirs: Optional[Sequence[Any]] = None) -> Dict[str, Any]:
         cache = self._load_pack_cache(pack_id, extra_dirs=extra_dirs)

@@ -4329,6 +4329,338 @@ chapter_pruning_map:
             server.shutdown()
             server.server_close()
 
+    # ---- 30. v0.9.9: Three-Tier Shared Graph, Export/Delete Packs, Build-Graph & Panoramic Atlas ----
+    def test_v099_global_shared_graph_atlas_export_delete_and_build_graph(self) -> None:
+        from backend.standards_graph import evaluate_formula_hint
+
+        # 0. Safe AST evaluator security & missing-slot guard (ZERO eval())
+        slots_ok = {
+            "above_ground_area": {"label": "地上总建筑面积", "value": 26000, "unit": "m²", "status": "confirmed"},
+            "civil_defense_area": {"label": "人防面积", "value": 2500, "unit": "m²", "status": "confirmed"},
+            "site_area": {"label": "规划净用地面积", "value": 30000, "unit": "m²", "status": "confirmed"},
+            "missing_metric": {"label": "缺失指标", "value": None, "unit": "m²", "status": "missing"},
+        }
+        hint_ok = evaluate_formula_hint(
+            {
+                "linear_expression": "civil_defense_area >= above_ground_area * 0.09",
+                "variables": [
+                    {"symbol": "civil_defense_area", "meaning": "人防面积", "unit": "m²", "slot_key": "civil_defense_area"},
+                    {"symbol": "above_ground_area", "meaning": "地上总建筑面积", "unit": "m²", "slot_key": "above_ground_area"},
+                ],
+            },
+            slots_ok,
+        )
+        self.assertIn("2,340", hint_ok)
+        self.assertIn("满足", hint_ok)
+
+        # Missing slot MUST return empty string (NEVER substitute 0!)
+        hint_miss = evaluate_formula_hint(
+            {
+                "linear_expression": "V = 50 * (missing_metric / 1000)",
+                "variables": [{"symbol": "missing_metric", "meaning": "缺失指标", "unit": "m²", "slot_key": "missing_metric"}],
+            },
+            slots_ok,
+        )
+        self.assertEqual(hint_miss, "")
+
+        # Malicious payloads MUST be rejected cleanly by AST whitelist
+        for evil in (
+            "__import__('os').system('echo pwned')",
+            "(1).__class__.__mro__",
+            "9 ** 9 ** 9",
+            "site_area / 0",
+        ):
+            self.assertEqual(evaluate_formula_hint({"linear_expression": evil, "variables": []}, slots_ok), "")
+
+        # Create two sibling edu-school projects to test global shared inheritance & cross-project graph_rev cache invalidation
+        p1 = self.db.create_project("图谱2.0共享源项目", pack_id="edu-school", location="北京市朝阳区")["id"]
+        p2 = self.db.create_project("图谱2.0继承验证项目", pack_id="edu-school", location="北京市海淀区")["id"]
+        self.db.upsert_slot(p1, "above_ground_area", value=26000, unit="m²", status="confirmed", owner="human")
+        self.db.upsert_slot(p1, "civil_defense_area", value=2500, unit="m²", status="confirmed", owner="human")
+        self.db.upsert_slot(p1, "site_area", value=30000, unit="m²", status="confirmed", owner="human")
+
+        def _make_sample_jsonl_zip(std_code: str, title: str, clause_text: str) -> bytes:
+            buf = io.BytesIO()
+            std_json = {
+                "schema_version": "STANDARD_JSONL_RUNTIME_V1",
+                "metadata": {"standard_code": std_code, "standard_title": title, "standard_id": "STD-RAIN-685"},
+            }
+            sources = [
+                {
+                    "source_text_id": "RAIN-STX-4-1-1",
+                    "source_kind": "clause",
+                    "clause_no": "4.1.1",
+                    "title": "硬化面积雨水调蓄池强制要求",
+                    "normalized_text_candidate": clause_text,
+                    "pdf_pages": [12],
+                }
+            ]
+            rules = [
+                {
+                    "rule_id": "RULE-RAIN-4-1-1",
+                    "clause_no": "4.1.1",
+                    "source_text_id": "RAIN-STX-4-1-1",
+                    "modality": "MANDATORY",
+                    "summary": "每千平米硬化面积配建不小于50立方米调蓄设施",
+                    "check_slots": ["site_area"],
+                    "report_sections": ["ch05"],
+                }
+            ]
+            formulas = [
+                {
+                    "formula_id": "FRM-RAIN-4-1-1",
+                    "clause_no": "4.1.1",
+                    "formula_name": "雨水调蓄容积估算公式",
+                    "linear_expression": "V = 50 * (site_area / 1000)",
+                    "variables": [
+                        {"symbol": "V", "meaning": "雨水调蓄池最小有效容积", "unit": "m³", "slot_key": ""},
+                        {"symbol": "site_area", "meaning": "规划净用地面积", "unit": "m²", "slot_key": "site_area"},
+                    ],
+                    "source_text_ids": ["RAIN-STX-4-1-1"],
+                    "pdf_pages": [12],
+                }
+            ]
+            relations = [
+                {"relation_type": "DERIVED_FROM", "source_id": "RULE-RAIN-4-1-1", "target_id": "RAIN-STX-4-1-1"},
+                {"relation_type": "USES_FORMULA", "source_id": "RULE-RAIN-4-1-1", "target_id": "FRM-RAIN-4-1-1"},
+                {"relation_type": "SUPPORTS_REPORT_SECTION", "source_id": "RULE-RAIN-4-1-1", "target_id": "ch05"},
+            ]
+            with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("standard.json", json.dumps(std_json, ensure_ascii=False))
+                zf.writestr("sources.jsonl", "\n".join(json.dumps(x, ensure_ascii=False) for x in sources))
+                zf.writestr("rules.jsonl", "\n".join(json.dumps(x, ensure_ascii=False) for x in rules))
+                zf.writestr("formulas.jsonl", "\n".join(json.dumps(x, ensure_ascii=False) for x in formulas))
+                zf.writestr("tables.jsonl", "")
+                zf.writestr("mind_map.jsonl", "")
+                zf.writestr("relations.jsonl", "\n".join(json.dumps(x, ensure_ascii=False) for x in relations))
+            return buf.getvalue()
+
+        server = create_server(self.cfg, ai_engine=self.ai, auto_seed_demo=False)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{port}"
+        try:
+            def req_json(method: str, path: str, body_obj: Any = None) -> Tuple[int, Dict[str, Any], Dict[str, str]]:
+                raw = json.dumps(body_obj, ensure_ascii=False).encode("utf-8") if body_obj is not None else None
+                hdrs = {"Content-Type": "application/json"} if raw is not None else {}
+                r = urllib.request.Request(f"{base}{path}", data=raw, headers=hdrs, method=method)
+                try:
+                    with urllib.request.urlopen(r, timeout=20) as resp:
+                        return resp.status, json.loads(resp.read().decode("utf-8")), {k.lower(): v for k, v in resp.headers.items()}
+                except urllib.error.HTTPError as e:
+                    return e.code, json.loads(e.read().decode("utf-8")), {k.lower(): v for k, v in e.headers.items()}
+
+            def req_bin(method: str, path: str) -> Tuple[int, bytes, Dict[str, str]]:
+                r = urllib.request.Request(f"{base}{path}", method=method)
+                with urllib.request.urlopen(r, timeout=20) as resp:
+                    return resp.status, resp.read(), {k.lower(): v for k, v in resp.headers.items()}
+
+            # 1. Verify initial /refs/graph returns loaded_packs, complete atlas & AST project_eval_hint
+            st, g1, h1 = req_json("GET", f"/api/projects/{p1}/refs/graph")
+            self.assertEqual(st, 200)
+            self.assertEqual(h1.get("x-read-cache"), "MISS")
+            self.assertGreaterEqual(len(g1["loaded_packs"]), 5)
+            self.assertTrue(all(pk["scope"] == "builtin" and pk["can_delete"] is False for pk in g1["loaded_packs"]))
+            atlas = g1["atlas"]
+            self.assertEqual(atlas["project_node"]["id"], f"proj:{p1}")
+            self.assertGreaterEqual(atlas["stats"]["standards"], 5)
+            self.assertGreaterEqual(atlas["stats"]["clauses"], 10)
+            self.assertGreaterEqual(atlas["stats"]["edges"], 10)
+            self.assertTrue(any("2,340" in (f.get("project_eval_hint") or "") for f in atlas["formulas"]))
+
+            # Warm cache on p2 BEFORE global import so we verify graph_rev cross-project invalidation
+            st_p2_a, g2_a, _ = req_json("GET", f"/api/projects/{p2}/refs/graph")
+            self.assertEqual(st_p2_a, 200)
+            st_p2_b, _g2_b, h2_b = req_json("GET", f"/api/projects/{p2}/refs/graph")
+            self.assertEqual(st_p2_b, 200)
+            self.assertEqual(h2_b.get("x-read-cache"), "HIT")
+
+            # 2. Import global shared pack via p1 -> p2 MUST auto-inherit immediately (MISS + present in loaded_packs & atlas)
+            rain_zip = _make_sample_jsonl_zip(
+                "DB11/T 685-2021",
+                "雨水控制与利用工程设计规范（全局版）",
+                "新建项目每千平方米硬化面积应配建不小于50立方米的雨水调蓄设施。",
+            )
+            st_imp, imp_g, _ = req_json(
+                "POST",
+                f"/api/projects/{p1}/refs/import-jsonl-pack",
+                {
+                    "filename": "DB11_685_2021.zip",
+                    "scope": "global",
+                    "content_base64": base64.b64encode(rain_zip).decode("ascii"),
+                },
+            )
+            self.assertEqual(st_imp, 201)
+            self.assertEqual(imp_g["scope"], "global")
+            rain_slug = imp_g["slug"]
+
+            st_p2_c, g2_c, h2_c = req_json("GET", f"/api/projects/{p2}/refs/graph")
+            self.assertEqual(st_p2_c, 200)
+            self.assertEqual(h2_c.get("x-read-cache"), "MISS")
+            p2_rain = next((pk for pk in g2_c["loaded_packs"] if pk["standard_code"] == "DB11/T 685-2021"), None)
+            self.assertIsNotNone(p2_rain)
+            self.assertEqual(p2_rain["scope"], "global")
+            self.assertTrue(p2_rain["can_delete"])
+
+            # 3. Project override on p1 MUST shadow global on p1 with 0 duplicate clauses, while p2 stays global
+            rain_proj_zip = _make_sample_jsonl_zip(
+                "DB11/T 685-2021",
+                "雨水控制与利用工程设计规范（项目覆盖版）",
+                "本项目专项按每千平方米硬化面积配建55立方米雨水调蓄池。",
+            )
+            st_ov, imp_p, _ = req_json(
+                "POST",
+                f"/api/projects/{p1}/refs/import-jsonl-pack",
+                {
+                    "filename": "DB11_685_override.zip",
+                    "scope": "project",
+                    "content_base64": base64.b64encode(rain_proj_zip).decode("ascii"),
+                },
+            )
+            self.assertEqual(st_ov, 201)
+            self.assertEqual(imp_p["scope"], "project")
+            st_g1_ov, g1_ov, _ = req_json("GET", f"/api/projects/{p1}/refs/graph?code=DB11/T%20685-2021")
+            self.assertEqual(st_g1_ov, 200)
+            self.assertEqual(len(g1_ov["clauses"]), 1)
+            self.assertIn("55立方米", g1_ov["clauses"][0]["text"])
+            self.assertIn("1,500", g1_ov["clauses"][0]["formulas"][0]["project_eval_hint"])
+            p1_rain = next(pk for pk in g1_ov["loaded_packs"] if pk["standard_code"] == "DB11/T 685-2021")
+            self.assertEqual(p1_rain["scope"], "project")
+
+            # 4. Export .zip -> valid ZIP -> re-import into a 3rd project p3
+            st_exp, exp_bytes, exp_hdrs = req_bin("GET", f"/api/projects/{p1}/refs/jsonl-packs/{urllib.parse.quote(rain_slug)}/export-zip")
+            self.assertEqual(st_exp, 200)
+            self.assertIn("application/zip", exp_hdrs.get("content-type", ""))
+            self.assertTrue(exp_bytes.startswith(b"PK\x03\x04"))
+            with zipfile.ZipFile(io.BytesIO(exp_bytes), "r") as zf:
+                znames = set(zf.namelist())
+                self.assertTrue(any(n.endswith("standard.json") for n in znames))
+                self.assertTrue(any(n.endswith("formulas.jsonl") for n in znames))
+
+            p3 = self.db.create_project("图谱2.0导入复用项目", pack_id="edu-school")["id"]
+            st_reimp, reimp_res, _ = req_json(
+                "POST",
+                f"/api/projects/{p3}/refs/import-jsonl-pack",
+                {
+                    "filename": f"{rain_slug}.zip",
+                    "scope": "project",
+                    "content_base64": base64.b64encode(exp_bytes).decode("ascii"),
+                },
+            )
+            self.assertEqual(st_reimp, 201)
+            self.assertEqual(reimp_res["clauses_count"], 1)
+
+            # 5. Delete protection: built-in pack MUST return 400 BUILTIN_PROTECTED; user packs delete cleanly
+            st_del_bi, del_bi, _ = req_json("DELETE", f"/api/projects/{p1}/refs/jsonl-packs/GB-50099-2011")
+            self.assertEqual(st_del_bi, 400)
+            self.assertEqual(del_bi.get("code"), "BUILTIN_PROTECTED")
+
+            # Delete project override on p1 -> falls back to global
+            st_del_p, del_p, _ = req_json("DELETE", f"/api/projects/{p1}/refs/jsonl-packs/{urllib.parse.quote(rain_slug)}?scope=project")
+            self.assertEqual(st_del_p, 200)
+            self.assertTrue(del_p["deleted"])
+            self.assertEqual(del_p["scope"], "project")
+            self.assertTrue(any(pk["standard_code"] == "DB11/T 685-2021" and pk["scope"] == "global" for pk in del_p["loaded_packs"]))
+
+            # Delete global pack -> removed from both p1 and p2
+            st_del_g, del_g, _ = req_json("DELETE", f"/api/projects/{p1}/refs/jsonl-packs/{urllib.parse.quote(rain_slug)}?scope=global")
+            self.assertEqual(st_del_g, 200)
+            self.assertEqual(del_g["scope"], "global")
+            st_p2_after, g2_after, _ = req_json("GET", f"/api/projects/{p2}/refs/graph")
+            self.assertEqual(st_p2_after, 200)
+            self.assertFalse(any(pk["standard_code"] == "DB11/T 685-2021" for pk in g2_after["loaded_packs"]))
+
+            # 6. POST /refs/build-graph: scanned image-only PDF -> 400 INVALID_DOCUMENT; text standard -> 201 + searchable!
+            scanned_pdf_doc = fitz.open()
+            scanned_pdf_doc.new_page(width=595, height=842)
+            scanned_pdf_bytes = scanned_pdf_doc.tobytes()
+            scanned_pdf_doc.close()
+
+            st_scan, scan_err, _ = req_json(
+                "POST",
+                f"/api/projects/{p1}/refs/build-graph",
+                {
+                    "filename": "scanned_only.pdf",
+                    "scope": "project",
+                    "content_base64": base64.b64encode(scanned_pdf_bytes).decode("ascii"),
+                },
+            )
+            self.assertEqual(st_scan, 400)
+            self.assertEqual(scan_err.get("code"), "INVALID_DOCUMENT")
+
+            sample_std_text = (
+                "DB11/T 9999-2025 北京市绿色校园节水专项技术规程\n\n"
+                "4.1.1 新建中小学校必须采用一级水效节水器具，雨水回用率不应低于30%。\n"
+                "4.2.1 校园雨水调蓄设施最小有效容积应满足 V >= 50 * (site_area / 1000)，其中 site_area 为规划净用地面积(m²)。\n"
+                "4.3.1 教学楼屋顶宜同步设置雨水收集与下凹式绿地衔接设施。\n"
+            )
+            st_bg, bg_res, _ = req_json(
+                "POST",
+                f"/api/projects/{p1}/refs/build-graph",
+                {
+                    "filename": "DB11_9999_2025.txt",
+                    "scope": "project",
+                    "standard_code": "DB11/T 9999-2025",
+                    "title": "北京市绿色校园节水专项技术规程",
+                    "content_base64": base64.b64encode(sample_std_text.encode("utf-8")).decode("ascii"),
+                },
+            )
+            self.assertEqual(st_bg, 201)
+            self.assertEqual(bg_res["standard_code"], "DB11/T 9999-2025")
+            self.assertGreaterEqual(bg_res["clauses_count"], 2)
+            self.assertTrue(any(pk["standard_code"] == "DB11/T 9999-2025" for pk in bg_res["loaded_packs"]))
+
+            # Clean up extracted pack via DELETE
+            st_bg_del, bg_del_res, _ = req_json(
+                "DELETE",
+                f"/api/projects/{p1}/refs/jsonl-packs/{urllib.parse.quote(bg_res['slug'])}?scope=project",
+            )
+            self.assertEqual(st_bg_del, 200)
+            self.assertTrue(bg_del_res["deleted"])
+
+            # 7. [V099-P1-1] Regression: Chinese-slug red-header standard build-graph + export-zip (strict ASCII fallback + UTF-8 filename*)
+            cn_std_text = (
+                "朝发改〔2026〕88号 朝阳区绿色低碳校园建设实施细则\n\n"
+                "第1条 朝阳区新建中小学校须全面执行二星级及以上绿色建筑标准。\n"
+                "第2条 校园屋顶可利用面积光伏铺设比例不应低于50%，并同步核计地源热泵补助资金。\n"
+            )
+            st_cn, cn_res, _ = req_json(
+                "POST",
+                f"/api/projects/{p1}/refs/build-graph",
+                {
+                    "filename": "07_朝阳区绿色低碳校园建设实施细则_2026红头文件.txt",
+                    "scope": "project",
+                    "standard_code": "朝发改-2026-88号",
+                    "title": "朝阳区绿色低碳校园建设实施细则",
+                    "content_base64": base64.b64encode(cn_std_text.encode("utf-8")).decode("ascii"),
+                },
+            )
+            self.assertEqual(st_cn, 201)
+            cn_slug = cn_res["slug"]
+            self.assertIn("朝发改", cn_slug)
+
+            st_cn_exp, cn_zip, cn_hdrs = req_bin(
+                "GET",
+                f"/api/projects/{p1}/refs/jsonl-packs/{urllib.parse.quote(cn_slug)}/export-zip",
+            )
+            self.assertEqual(st_cn_exp, 200)
+            self.assertIn("application/zip", cn_hdrs.get("content-type", ""))
+            cd_val = cn_hdrs.get("content-disposition", "")
+            cd_val.encode("ascii")  # Header MUST be 100% pure ASCII / latin-1 safe
+            self.assertIn("filename*=UTF-8''", cd_val)
+            self.assertTrue(cn_zip.startswith(b"PK\x03\x04"))
+
+            st_cn_del, cn_del_res, _ = req_json(
+                "DELETE",
+                f"/api/projects/{p1}/refs/jsonl-packs/{urllib.parse.quote(cn_slug)}?scope=project",
+            )
+            self.assertEqual(st_cn_del, 200)
+            self.assertTrue(cn_del_res["deleted"])
+        finally:
+            server.shutdown()
+            server.server_close()
+
     @staticmethod
     def _make_commented_docx(
         chapter_heading: str,

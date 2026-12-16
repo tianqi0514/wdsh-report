@@ -147,15 +147,14 @@ def build_plugin_bundle(out_dir: Path, version_override: Optional[str] = None) -
         if not (pkg_dir / req_rel).is_file():
             raise RuntimeError(f"Staged bundle missing required file: {req_rel}")
 
-    # Syntax check JS files with node --check (including compiled Plate IIFE bundle when present)
+    # Syntax check JS files with node --check (plugin shell + all frontend assets/*.js including atlas & Plate bundle)
     js_check_files = [
         pkg_dir / "dist" / "index.js",
         pkg_dir / "dist" / "client.browser.js",
-        pkg_dir / "dist" / "site" / "assets" / "app.js",
     ]
-    plate_bundle_js = pkg_dir / "dist" / "site" / "assets" / "plate-editor.bundle.js"
-    if plate_bundle_js.is_file():
-        js_check_files.append(plate_bundle_js)
+    for asset_js in sorted((pkg_dir / "dist" / "site" / "assets").glob("*.js")):
+        if asset_js.is_file():
+            js_check_files.append(asset_js)
     for js_file in js_check_files:
         res = subprocess.run(["node", "--check", str(js_file)], capture_output=True, text=True)
         if res.returncode != 0:
@@ -171,18 +170,18 @@ def build_plugin_bundle(out_dir: Path, version_override: Optional[str] = None) -
     if leaked_nm:
         raise RuntimeError(f"Offline bundle gate failed: leaked node_modules/editor-plate paths ({leaked_nm[:5]})")
 
-    # (b) ZERO external CDN URLs in compiled plate-editor.bundle.* (air-gapped LAN compliance)
+    # (b) ZERO external CDN URLs in staged frontend assets (air-gapped LAN compliance)
     cdn_re = re.compile(
         r"https?://(?:cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com|fonts\.googleapis\.com|fonts\.gstatic\.com|esm\.sh)\b",
         re.IGNORECASE,
     )
-    for plate_asset in sorted((pkg_dir / "dist" / "site" / "assets").glob("plate-editor.bundle.*")):
-        if not plate_asset.is_file() or plate_asset.suffix.lower() not in {".js", ".mjs", ".css"}:
+    for staged_asset in sorted((pkg_dir / "dist" / "site" / "assets").glob("*")):
+        if not staged_asset.is_file() or staged_asset.suffix.lower() not in {".js", ".mjs", ".css"}:
             continue
-        asset_text = plate_asset.read_text(encoding="utf-8", errors="ignore")
+        asset_text = staged_asset.read_text(encoding="utf-8", errors="ignore")
         cdn_hits = sorted(set(cdn_re.findall(asset_text)))
         if cdn_hits:
-            raise RuntimeError(f"Offline bundle gate failed: external CDN URLs in {plate_asset.name}: {cdn_hits[:5]}")
+            raise RuntimeError(f"Offline bundle gate failed: external CDN URLs in {staged_asset.name}: {cdn_hits[:5]}")
 
     # Syntax check all staged Python files (without leaving __pycache__ in pkg_dir)
     py_files = sorted((pkg_dir / "dist" / "backend").rglob("*.py"))

@@ -281,7 +281,14 @@ def _classify_folder_cat(filename: str) -> str:
 
 def _build_content_disposition(filename: str, fallback_ascii: str) -> str:
     quoted = urllib.parse.quote(filename, safe="")
-    return f'attachment; filename="{fallback_ascii}"; filename*=UTF-8\'\'{quoted}'
+    raw_fb = str(fallback_ascii or "download").strip()
+    fb_path = Path(raw_fb)
+    ext = re.sub(r"[^A-Za-z0-9.]+", "", fb_path.suffix)
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", fb_path.stem).strip("._-")
+    if not stem:
+        stem = "download"
+    safe_ascii = f"{stem}{ext}"
+    return f'attachment; filename="{safe_ascii}"; filename*=UTF-8\'\'{quoted}'
 
 
 # ==================== SERVER-SIDE BLOCK HTML SANITIZER (v0.9.0 P0 XSS HARDENING) ====================
@@ -716,7 +723,7 @@ class WorkbenchApp:
         self.db = WorkbenchDB(config)
         self.standards_graph = StandardsGraphEngine(config.packs_dir)
         self._read_cache_lock = threading.Lock()
-        self._read_cache: Dict[Tuple[str, str], Tuple[int, str, bytes]] = {}
+        self._read_cache: Dict[Tuple[str, str], Tuple[Tuple[int, int, str], bytes]] = {}
         self._read_cache_max = 256
         if ai_engine is not None:
             self.ai = ai_engine
@@ -742,25 +749,27 @@ class WorkbenchApp:
         cache_key: str,
         compute_fn: Any,
     ) -> Tuple[int, str, bytes, Dict[str, str]]:
-        """Serve pure-computation read-only GET endpoints from project_rev-versioned RAM cache."""
+        """Serve pure-computation read-only GET endpoints from (project_rev, graph_rev, updated_at)-versioned RAM cache."""
         pid = str(proj["id"])
         rev = self.db.get_project_rev(pid)
+        graph_rev = self.standards_graph.get_graph_rev()
         upd_at = str(proj.get("updated_at") or "")
+        version_sig = (rev, graph_rev, upd_at)
         full_key = (pid, cache_key)
         with self._read_cache_lock:
             hit = self._read_cache.get(full_key)
-            if hit is not None and hit[0] == rev and hit[1] == upd_at:
+            if hit is not None and hit[0] == version_sig:
                 return (
                     200,
                     "application/json; charset=utf-8",
-                    hit[2],
+                    hit[1],
                     {"Cache-Control": "no-store", "X-Read-Cache": "HIT"},
                 )
 
         data = compute_fn()
         payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
-        # Double-check project_rev after compute so an in-flight write can never be overwritten with stale data
-        if self.db.get_project_rev(pid) == rev:
+        # Double-check both project_rev & graph_rev after compute so an in-flight write can never cache stale data
+        if self.db.get_project_rev(pid) == rev and self.standards_graph.get_graph_rev() == graph_rev:
             with self._read_cache_lock:
                 if len(self._read_cache) >= self._read_cache_max:
                     try:
@@ -768,7 +777,7 @@ class WorkbenchApp:
                         self._read_cache.pop(oldest, None)
                     except StopIteration:
                         pass
-                self._read_cache[full_key] = (rev, upd_at, payload)
+                self._read_cache[full_key] = (version_sig, payload)
         return (
             200,
             "application/json; charset=utf-8",
@@ -2500,36 +2509,22 @@ class WorkbenchApp:
             return _ok({"deleted": True, "id": did})
 
         # ---- THREE-SOURCE REFERENCES & CLAUSE GRAPH ----
-        if sub == "/refs/import-jsonl-pack" and method == "POST":
-            proj = self._require_project(pid)
-            pack_id = proj.get("pack_id") or "edu-school"
-            ctype = headers.get("content-type", "")
-            zip_bytes = b""
-            fname = "standard_pack.zip"
-            if "multipart/form-data" in ctype.lower():
-                _fields, files_dict = _parse_multipart(ctype, body)
-                if not files_dict:
-                    raise APIError("未检测到上传的 JSONL 标准图谱包 (.zip)", status=400, code="NO_FILE")
-                _fk, (fname, zip_bytes) = next(iter(files_dict.items()))
-            else:
-                data = _json_body()
-                fname = str(data.get("filename") or "standard_pack.zip").strip()
-                if data.get("content_base64"):
-                    try:
-                        zip_bytes = base64.b64decode(data["content_base64"])
-                    except Exception as exc:
-                        raise APIError(f"无效的 base64 压缩包内容: {exc}", status=400, code="INVALID_BASE64")
-                else:
-                    raise APIError("请上传 multipart .zip 文件或提供 content_base64", status=400, code="MISSING_CONTENT")
+        def _register_jsonl_ref_source(
+            *,
+            proj_id: str,
+            pack_id_val: str,
+            slug_val: str,
+            std_code_val: str,
+            title_val: str,
+            scope_val: str,
+            fname_val: str,
+            clauses_cnt: int,
+            tables_cnt: int,
+            formulas_cnt: int,
+            extra_dirs_val: List[Any],
+        ) -> None:
             try:
-                imp = self.standards_graph.import_jsonl_zip(zip_bytes, self.db.project_jsonl_dir(pid, create=True))
-            except ValueError as exc:
-                raise APIError(str(exc), status=400, code="INVALID_JSONL_PACK")
-
-            # Also register an adopted ref_sources entry so FTS5 / 规范与政策 list surfaces the imported standard immediately
-            extra_dirs = self.db.get_project_jsonl_dirs(pid)
-            try:
-                g_preview = self.standards_graph.get_clause_graph(pack_id, imp["standard_code"], extra_dirs=extra_dirs)
+                g_preview = self.standards_graph.get_clause_graph(pack_id_val, std_code_val, extra_dirs=extra_dirs_val)
                 ref_clauses = [
                     {
                         "clause_no": c.get("clause_no") or "",
@@ -2540,44 +2535,279 @@ class WorkbenchApp:
                     }
                     for c in (g_preview.get("clauses") or [])[:20]
                 ]
+                pub_label = "全局共享 JSONL 标准图谱包" if scope_val == "global" else "热导入 JSONL 标准图谱包"
                 self.db.upsert_ref(
-                    pid,
+                    proj_id,
                     {
-                        "id": f"jsonl_{imp['slug']}",
+                        "id": f"jsonl_{slug_val}",
                         "ref_type": "standard",
-                        "code": imp["standard_code"],
-                        "title": imp["title"],
+                        "code": std_code_val,
+                        "title": title_val,
                         "status": "current",
-                        "publisher": "热导入 JSONL 标准图谱包",
+                        "publisher": pub_label,
                         "adopted": 1,
-                        "summary": f"已通过 {fname} 热导入 {imp['clauses_count']} 条条款、{imp['tables_count']} 张附表、{imp['formulas_count']} 个公式。",
+                        "summary": f"已通过 {fname_val} 载入 {clauses_cnt} 条条款、{tables_cnt} 张附表、{formulas_cnt} 个公式。",
                         "clauses": ref_clauses,
                     },
                 )
             except Exception:
                 pass
 
+        if sub == "/refs/import-jsonl-pack" and method == "POST":
+            proj = self._require_project(pid)
+            pack_id = proj.get("pack_id") or "edu-school"
+            ctype = headers.get("content-type", "")
+            zip_bytes = b""
+            fname = "standard_pack.zip"
+            scope_raw = (query.get("scope", [""])[0] or "").strip().lower()
+            if "multipart/form-data" in ctype.lower():
+                fields, files_dict = _parse_multipart(ctype, body)
+                if not files_dict:
+                    raise APIError("未检测到上传的 JSONL 标准图谱包 (.zip)", status=400, code="NO_FILE")
+                _fk, (fname, zip_bytes) = next(iter(files_dict.items()))
+                if fields.get("scope"):
+                    scope_raw = str(fields.get("scope") or "").strip().lower()
+            else:
+                data = _json_body()
+                fname = str(data.get("filename") or "standard_pack.zip").strip()
+                if data.get("scope"):
+                    scope_raw = str(data.get("scope") or "").strip().lower()
+                if data.get("content_base64"):
+                    try:
+                        zip_bytes = base64.b64decode(data["content_base64"])
+                    except Exception as exc:
+                        raise APIError(f"无效的 base64 压缩包内容: {exc}", status=400, code="INVALID_BASE64")
+                else:
+                    raise APIError("请上传 multipart .zip 文件或提供 content_base64", status=400, code="MISSING_CONTENT")
+
+            scope = "global" if scope_raw == "global" else "project"
+            target_dir = (
+                self.db.shared_jsonl_dir(pack_id, create=True)
+                if scope == "global"
+                else self.db.project_jsonl_dir(pid, create=True)
+            )
+            try:
+                imp = self.standards_graph.import_jsonl_zip(zip_bytes, target_dir)
+            except ValueError as exc:
+                raise APIError(str(exc), status=400, code="INVALID_JSONL_PACK")
+
+            extra_dirs = self.db.get_project_scoped_jsonl_dirs(pid, pack_id=pack_id)
+            _register_jsonl_ref_source(
+                proj_id=pid,
+                pack_id_val=pack_id,
+                slug_val=imp["slug"],
+                std_code_val=imp["standard_code"],
+                title_val=imp["title"],
+                scope_val=scope,
+                fname_val=fname,
+                clauses_cnt=imp["clauses_count"],
+                tables_cnt=imp["tables_count"],
+                formulas_cnt=imp["formulas_count"],
+                extra_dirs_val=extra_dirs,
+            )
+
             self.db.log_decision(
                 pid,
                 "import_jsonl_pack",
                 "standard_graph",
                 imp["standard_code"],
-                {"filename": fname, "clauses_count": imp["clauses_count"], "formulas_count": imp["formulas_count"]},
+                {"filename": fname, "scope": scope, "clauses_count": imp["clauses_count"], "formulas_count": imp["formulas_count"]},
                 actor="human",
             )
             return _ok(
                 {
                     **imp,
+                    "scope": scope,
                     "filename": fname,
                     "loaded_standards": self.standards_graph.list_loaded_standards(pack_id, extra_dirs=extra_dirs),
+                    "loaded_packs": self.standards_graph.list_loaded_packs(pack_id, extra_dirs=extra_dirs),
                 },
                 status=201,
+            )
+
+        if sub == "/refs/build-graph" and method == "POST":
+            proj = self._require_project(pid)
+            pack_id = proj.get("pack_id") or "edu-school"
+            ctype = headers.get("content-type", "")
+            fbytes = b""
+            fname = "standard.pdf"
+            scope_raw = (query.get("scope", [""])[0] or "").strip().lower()
+            std_code_in = ""
+            title_in = ""
+            region_in = ""
+            if "multipart/form-data" in ctype.lower():
+                fields, files_dict = _parse_multipart(ctype, body)
+                if not files_dict:
+                    raise APIError("未检测到上传的规范 PDF/DOCX/TXT 文件", status=400, code="NO_FILE")
+                _fk, (fname, fbytes) = next(iter(files_dict.items()))
+                if fields.get("scope"):
+                    scope_raw = str(fields.get("scope") or "").strip().lower()
+                std_code_in = str(fields.get("standard_code") or "").strip()
+                title_in = str(fields.get("title") or "").strip()
+                region_in = str(fields.get("region") or "").strip()
+            else:
+                data = _json_body()
+                fname = str(data.get("filename") or "standard.pdf").strip()
+                if data.get("scope"):
+                    scope_raw = str(data.get("scope") or "").strip().lower()
+                std_code_in = str(data.get("standard_code") or "").strip()
+                title_in = str(data.get("title") or "").strip()
+                region_in = str(data.get("region") or "").strip()
+                if data.get("content_base64"):
+                    try:
+                        fbytes = base64.b64decode(data["content_base64"])
+                    except Exception as exc:
+                        raise APIError(f"无效的 base64 文件内容: {exc}", status=400, code="INVALID_BASE64")
+                elif data.get("content_text"):
+                    fbytes = str(data["content_text"]).encode("utf-8")
+                else:
+                    raise APIError("请上传 multipart 规范文件或提供 content_base64", status=400, code="MISSING_CONTENT")
+
+            scope = "global" if scope_raw == "global" else "project"
+            target_dir = (
+                self.db.shared_jsonl_dir(pack_id, create=True)
+                if scope == "global"
+                else self.db.project_jsonl_dir(pid, create=True)
+            )
+            try:
+                from . import standard_extractor as std_ext_mod
+            except Exception as exc:
+                raise APIError(f"标准图谱在线抽取模块不可用: {exc}", status=500, code="EXTRACTOR_UNAVAILABLE")
+
+            slot_keys = [s["slot_key"] for s in self.db.list_slots(pid)]
+            try:
+                ext = std_ext_mod.build_standard_graph_from_document(
+                    self.ai,
+                    fname,
+                    fbytes,
+                    target_dir,
+                    pack_id=pack_id,
+                    standard_code=std_code_in,
+                    title=title_in,
+                    region=region_in,
+                    slot_keys=slot_keys,
+                )
+            except ValueError as exc:
+                raise APIError(str(exc), status=400, code="INVALID_DOCUMENT")
+
+            self.standards_graph.invalidate_cache()
+            extra_dirs = self.db.get_project_scoped_jsonl_dirs(pid, pack_id=pack_id)
+            _register_jsonl_ref_source(
+                proj_id=pid,
+                pack_id_val=pack_id,
+                slug_val=ext["slug"],
+                std_code_val=ext["standard_code"],
+                title_val=ext["title"],
+                scope_val=scope,
+                fname_val=fname,
+                clauses_cnt=int(ext.get("clauses_count") or 0),
+                tables_cnt=int(ext.get("tables_count") or 0),
+                formulas_cnt=int(ext.get("formulas_count") or 0),
+                extra_dirs_val=extra_dirs,
+            )
+
+            self.db.log_decision(
+                pid,
+                "build_standard_graph",
+                "standard_graph",
+                ext["standard_code"],
+                {
+                    "filename": fname,
+                    "scope": scope,
+                    "clauses_count": ext.get("clauses_count", 0),
+                    "formulas_count": ext.get("formulas_count", 0),
+                    "pages_count": ext.get("pages_count", 0),
+                },
+                actor="human",
+            )
+            return _ok(
+                {
+                    "standard_code": ext["standard_code"],
+                    "slug": ext["slug"],
+                    "title": ext["title"],
+                    "scope": scope,
+                    "clauses_count": int(ext.get("clauses_count") or 0),
+                    "rules_count": int(ext.get("rules_count") or 0),
+                    "mandatory_count": int(ext.get("mandatory_count") or 0),
+                    "formulas_count": int(ext.get("formulas_count") or 0),
+                    "tables_count": int(ext.get("tables_count") or 0),
+                    "relations_count": int(ext.get("relations_count") or 0),
+                    "pages_count": int(ext.get("pages_count") or 0),
+                    "source_origin": ext.get("source_origin") or "pdf_extract",
+                    "filename": fname,
+                    "loaded_standards": self.standards_graph.list_loaded_standards(pack_id, extra_dirs=extra_dirs),
+                    "loaded_packs": self.standards_graph.list_loaded_packs(pack_id, extra_dirs=extra_dirs),
+                },
+                status=201,
+            )
+
+        m_pack_export = re.match(r"^/refs/jsonl-packs/([^/]+)/export-zip$", sub)
+        if m_pack_export and method == "GET":
+            proj = self._require_project(pid)
+            pack_id = proj.get("pack_id") or "edu-school"
+            slug = urllib.parse.unquote(m_pack_export.group(1))
+            req_scope = (query.get("scope", [""])[0] or "").strip().lower() or None
+            extra_dirs = self.db.get_project_scoped_jsonl_dirs(pid, pack_id=pack_id)
+            try:
+                zip_name, zip_bytes = self.standards_graph.export_jsonl_pack_zip(
+                    pack_id, slug, extra_dirs=extra_dirs, scope=req_scope
+                )
+            except KeyError as exc:
+                raise APIError(str(exc), status=404, code="PACK_NOT_FOUND")
+            except ValueError as exc:
+                raise APIError(str(exc), status=400, code="INVALID_SLUG")
+            return (
+                200,
+                "application/zip",
+                zip_bytes,
+                {
+                    "Cache-Control": "no-store",
+                    "Content-Disposition": _build_content_disposition(zip_name, f"{slug}.zip"),
+                },
+            )
+
+        m_pack_del = re.match(r"^/refs/jsonl-packs/([^/]+)$", sub)
+        if m_pack_del and method == "DELETE":
+            proj = self._require_project(pid)
+            pack_id = proj.get("pack_id") or "edu-school"
+            slug = urllib.parse.unquote(m_pack_del.group(1))
+            req_scope = (query.get("scope", [""])[0] or "").strip().lower() or None
+            try:
+                res = self.standards_graph.delete_jsonl_pack(
+                    pack_id,
+                    slug,
+                    project_jsonl_dir=self.db.project_jsonl_dir(pid, create=False),
+                    shared_jsonl_dir=self.db.shared_jsonl_dir(pack_id, create=False),
+                    scope=req_scope,
+                )
+            except PermissionError as exc:
+                raise APIError(str(exc), status=400, code="BUILTIN_PROTECTED")
+            except KeyError as exc:
+                raise APIError(str(exc), status=404, code="PACK_NOT_FOUND")
+            except ValueError as exc:
+                raise APIError(str(exc), status=400, code="INVALID_SLUG")
+
+            self.db.delete_ref(pid, f"jsonl_{res['slug']}")
+            self.db.log_decision(
+                pid,
+                "delete_jsonl_pack",
+                "standard_graph",
+                res["standard_code"],
+                {"slug": res["slug"], "scope": res["scope"]},
+                actor="human",
+            )
+            extra_dirs = self.db.get_project_scoped_jsonl_dirs(pid, pack_id=pack_id)
+            return _ok(
+                {
+                    **res,
+                    "loaded_standards": self.standards_graph.list_loaded_standards(pack_id, extra_dirs=extra_dirs),
+                    "loaded_packs": self.standards_graph.list_loaded_packs(pack_id, extra_dirs=extra_dirs),
+                }
             )
 
         if sub == "/refs/graph" and method == "GET":
             proj = self._require_project(pid)
             pack_id = proj.get("pack_id") or "edu-school"
-            extra_dirs = self.db.get_project_jsonl_dirs(pid)
             code = (query.get("code", [""])[0] or "").strip() or None
             clause = (query.get("clause", [""])[0] or "").strip() or None
             q = (query.get("q", [""])[0] or "").strip()
@@ -2587,27 +2817,51 @@ class WorkbenchApp:
                 limit = int(query.get("limit", ["12"])[0] or 12)
             except ValueError:
                 limit = 12
-            if code and not q and not chapter_id and not modality:
-                g_res = self.standards_graph.get_clause_graph(pack_id, code, clause_no=clause, extra_dirs=extra_dirs)
-                g_res["pruned_standards"] = []
-                g_res["loaded_standards"] = self.standards_graph.list_loaded_standards(pack_id, extra_dirs=extra_dirs)
-                return _ok(g_res)
-            res = self.standards_graph.search_clauses(
-                pack_id,
-                query=q,
-                standard_code=code,
-                clause_no=clause,
-                chapter_id=chapter_id,
-                modality=modality,
-                limit=limit,
-                extra_dirs=extra_dirs,
-            )
-            return _ok(res)
+            cache_k = f"refs_graph|{code or ''}|{clause or ''}|{q}|{chapter_id or ''}|{modality or ''}|{limit}"
+
+            def _compute_refs_graph() -> Dict[str, Any]:
+                extra_dirs = self.db.get_project_scoped_jsonl_dirs(pid, pack_id=pack_id)
+                slots_map = {s["slot_key"]: s for s in self.db.list_slots(pid)}
+                vitals = calc_mod.compute_vitals(self.db, pid)
+                chapters = self.db.list_chapters(pid)
+                loaded_packs = self.standards_graph.list_loaded_packs(pack_id, extra_dirs=extra_dirs)
+                atlas = self.standards_graph.build_atlas(
+                    pack_id,
+                    project_meta=proj,
+                    vitals=vitals,
+                    slots_map=slots_map,
+                    chapters=chapters,
+                    extra_dirs=extra_dirs,
+                )
+                if code and not q and not chapter_id and not modality:
+                    g_res = self.standards_graph.get_clause_graph(pack_id, code, clause_no=clause, extra_dirs=extra_dirs)
+                    g_res["clauses"] = self.standards_graph.enrich_clauses_with_eval_hints(g_res.get("clauses") or [], slots_map)
+                    g_res["pruned_standards"] = []
+                    g_res["loaded_standards"] = self.standards_graph.list_loaded_standards(pack_id, extra_dirs=extra_dirs)
+                    g_res["loaded_packs"] = loaded_packs
+                    g_res["atlas"] = atlas
+                    return g_res
+                res = self.standards_graph.search_clauses(
+                    pack_id,
+                    query=q,
+                    standard_code=code,
+                    clause_no=clause,
+                    chapter_id=chapter_id,
+                    modality=modality,
+                    limit=limit,
+                    extra_dirs=extra_dirs,
+                )
+                res["clauses"] = self.standards_graph.enrich_clauses_with_eval_hints(res.get("clauses") or [], slots_map)
+                res["loaded_packs"] = loaded_packs
+                res["atlas"] = atlas
+                return res
+
+            return self._cached_json_get(proj, cache_k, _compute_refs_graph)
 
         if sub == "/refs/precedence" and method == "GET":
             proj = self._require_project(pid)
             pack_id = proj.get("pack_id") or "edu-school"
-            extra_dirs = self.db.get_project_jsonl_dirs(pid)
+            extra_dirs = self.db.get_project_scoped_jsonl_dirs(pid, pack_id=pack_id)
             prec = self.standards_graph.get_precedence(pack_id, extra_dirs=extra_dirs)
             chapter_id = (query.get("chapter_id", [""])[0] or "").strip()
             if chapter_id:

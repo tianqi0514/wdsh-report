@@ -985,15 +985,40 @@ class WorkbenchDB:
         p.mkdir(parents=True, exist_ok=True)
         return p
 
+    def shared_jsonl_dir(self, pack_id: str = "edu-school", create: bool = False) -> Path:
+        safe_pack = re.sub(r"[^A-Za-z0-9_\-]", "_", str(pack_id or "edu-school").strip()) or "edu-school"
+        p = self.config.data_dir / "shared_standards" / safe_pack
+        if create:
+            p.mkdir(parents=True, exist_ok=True)
+        return p
+
     def project_jsonl_dir(self, project_id: str, create: bool = False) -> Path:
         p = self.project_dir(project_id) / "jsonl_standards"
         if create:
             p.mkdir(parents=True, exist_ok=True)
         return p
 
-    def get_project_jsonl_dirs(self, project_id: str) -> List[Path]:
-        p = self.project_jsonl_dir(project_id, create=False)
-        return [p] if (p.exists() and p.is_dir()) else []
+    def get_project_scoped_jsonl_dirs(
+        self,
+        project_id: str,
+        pack_id: Optional[str] = None,
+    ) -> List[Tuple[str, Path]]:
+        """Return existing user JSONL directories in ascending precedence: global shared -> project override."""
+        eff_pack = pack_id
+        if not eff_pack:
+            proj = self.get_project(project_id)
+            eff_pack = (proj.get("pack_id") if proj else None) or "edu-school"
+        out: List[Tuple[str, Path]] = []
+        sdir = self.shared_jsonl_dir(eff_pack, create=False)
+        if sdir.exists() and sdir.is_dir():
+            out.append(("global", sdir))
+        pdir = self.project_jsonl_dir(project_id, create=False)
+        if pdir.exists() and pdir.is_dir():
+            out.append(("project", pdir))
+        return out
+
+    def get_project_jsonl_dirs(self, project_id: str, pack_id: Optional[str] = None) -> List[Path]:
+        return [p for _scope, p in self.get_project_scoped_jsonl_dirs(project_id, pack_id=pack_id)]
 
     # ==================== SCHEMA INITIALIZATION ====================
 
@@ -2831,6 +2856,12 @@ class WorkbenchDB:
             conn.execute("UPDATE ref_sources SET adopted = ? WHERE id = ?", (1 if adopted else 0, ref_id))
             row = conn.execute("SELECT * FROM ref_sources WHERE id = ?", (ref_id,)).fetchone()
         return self._row_to_ref(row) if row else None
+
+    def delete_ref(self, project_id: str, ref_id: str) -> bool:
+        with self._connect(self.project_db_path(project_id)) as conn:
+            cur = conn.execute("DELETE FROM ref_sources WHERE id = ?", (str(ref_id),))
+            conn.execute("DELETE FROM ref_sources_fts WHERE id = ?", (str(ref_id),))
+            return cur.rowcount > 0
 
     # ==================== INTERFACES ====================
 
