@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Undo2,
   Redo2,
@@ -24,6 +25,7 @@ import {
   Sigma,
   AlertCircle,
   ChevronDownSquare,
+  ChevronDown,
   Columns2,
   Link as LinkIcon,
   Calendar,
@@ -33,8 +35,44 @@ import {
   Hash,
   BookOpen,
   Slash,
+  Plus,
+  Type,
 } from 'lucide-react';
 import { usePlateWorkbench } from '../context';
+
+type OpenMenuKind = 'format' | 'align' | 'insert' | null;
+
+const TEXT_COLORS: Array<{ value: string; label: string; swatch: string }> = [
+  { value: '', label: '默认', swatch: '#1c1e20' },
+  { value: '#141515', label: '黑曜石', swatch: '#141515' },
+  { value: '#3D5A68', label: '板岩蓝', swatch: '#3D5A68' },
+  { value: '#B84B27', label: '陶土橙', swatch: '#B84B27' },
+  { value: '#2E7D5B', label: '合规绿', swatch: '#2E7D5B' },
+  { value: '#C62828', label: '警示红', swatch: '#C62828' },
+];
+
+const BG_COLORS: Array<{ value: string; label: string; swatch: string }> = [
+  { value: '', label: '无', swatch: 'transparent' },
+  { value: '#FEF08A', label: '暖黄', swatch: '#FEF08A' },
+  { value: '#DBEAFE', label: '浅蓝', swatch: '#DBEAFE' },
+  { value: '#DCFCE7', label: '浅绿', swatch: '#DCFCE7' },
+  { value: '#FFEDD5', label: '浅橙', swatch: '#FFEDD5' },
+];
+
+const LINE_HEIGHTS: Array<{ value: string; label: string }> = [
+  { value: '', label: '默认' },
+  { value: '1.5', label: '1.5×' },
+  { value: '1.75', label: '1.75×' },
+  { value: '2.0', label: '2.0×' },
+  { value: '2.2', label: '2.2×' },
+];
+
+const ALIGN_OPTIONS: Array<{ value: string; label: string; Icon: any }> = [
+  { value: 'left', label: '左对齐', Icon: AlignLeft },
+  { value: 'center', label: '居中对齐', Icon: AlignCenter },
+  { value: 'right', label: '右对齐', Icon: AlignRight },
+  { value: 'justify', label: '两端对齐', Icon: AlignJustify },
+];
 
 export function FixedToolbar() {
   const {
@@ -48,6 +86,11 @@ export function FixedToolbar() {
     setSuggestionMode,
   } = usePlateWorkbench();
 
+  const [openMenu, setOpenMenu] = useState<OpenMenuKind>(null);
+  const [menuPos, setMenuPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
+  const trackRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+
   const getActiveHandle = () => {
     if (activeBlockId && handlesRef.current.has(activeBlockId)) {
       return handlesRef.current.get(activeBlockId)!;
@@ -56,9 +99,7 @@ export function FixedToolbar() {
     return first.done ? null : first.value;
   };
 
-  const run = (cmd: string, payload?: any) => (e: React.MouseEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
+  const execCommand = (cmd: string, payload?: any) => {
     const h = getActiveHandle();
     if (!h) {
       callbacks.onNotify?.('请先点击一个已展开的正文段落');
@@ -67,278 +108,501 @@ export function FixedToolbar() {
     h.exec(cmd, payload);
   };
 
+  const run = (cmd: string, payload?: any, closeAfter = false) => (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    execCommand(cmd, payload);
+    if (closeAfter) setOpenMenu(null);
+  };
+
+  const togglePopover = (kind: Exclude<OpenMenuKind, null>, estWidth: number) => (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (openMenu === kind) {
+      setOpenMenu(null);
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const maxLeft = Math.max(8, window.innerWidth - estWidth - 10);
+    const left = Math.max(8, Math.min(rect.left, maxLeft));
+    const top = Math.min(rect.bottom + 6, Math.max(40, window.innerHeight - 240));
+    setMenuPos({ top, left });
+    setOpenMenu(kind);
+  };
+
+  useEffect(() => {
+    if (!openMenu) return;
+    const onDocDown = (ev: MouseEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (target && (popoverRef.current?.contains(target) || target.closest('.pft-menu-trigger'))) {
+        return;
+      }
+      setOpenMenu(null);
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setOpenMenu(null);
+    };
+    const onResize = () => setOpenMenu(null);
+    document.addEventListener('mousedown', onDocDown, true);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', onResize);
+    return () => {
+      document.removeEventListener('mousedown', onDocDown, true);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [openMenu]);
+
   const fmt = activeFormat;
   const isLocked = Boolean(fmt?.locked);
+  const hasExtraFormat = Boolean(
+    fmt?.superscript || fmt?.subscript || fmt?.code || fmt?.color || fmt?.backgroundColor || fmt?.lineHeight
+  );
+  const activeAlign = ALIGN_OPTIONS.find((o) => o.value === (fmt?.align || 'left')) || ALIGN_OPTIONS[0];
+  const ActiveAlignIcon = activeAlign.Icon;
+
+  const renderPopover = () => {
+    if (!openMenu) return null;
+
+    let body: React.ReactNode = null;
+    let widthCls = '';
+
+    if (openMenu === 'format') {
+      widthCls = 'pft-popover-format';
+      body = (
+        <>
+          <div className="pft-pop-section">
+            <div className="pft-pop-label">字符样式</div>
+            <div className="pft-pop-row">
+              <button
+                type="button"
+                className={`pft-pop-chip ${fmt?.superscript ? 'active' : ''}`}
+                onMouseDown={run('superscript', undefined, true)}
+                title="上标（如 m²）"
+              >
+                <Superscript size={13} /> 上标
+              </button>
+              <button
+                type="button"
+                className={`pft-pop-chip ${fmt?.subscript ? 'active' : ''}`}
+                onMouseDown={run('subscript', undefined, true)}
+                title="下标（如 CO₂）"
+              >
+                <Subscript size={13} /> 下标
+              </button>
+              <button
+                type="button"
+                className={`pft-pop-chip ${fmt?.code ? 'active' : ''}`}
+                onMouseDown={run('code', undefined, true)}
+                title="行内代码"
+              >
+                <Code size={13} /> 代码
+              </button>
+            </div>
+          </div>
+
+          <div className="pft-pop-section">
+            <div className="pft-pop-label">文字颜色</div>
+            <div className="pft-pop-swatches">
+              {TEXT_COLORS.map((c) => (
+                <button
+                  key={c.label}
+                  type="button"
+                  className={`pft-swatch-btn ${(fmt?.color || '') === c.value ? 'active' : ''}`}
+                  onMouseDown={run('color', c.value, true)}
+                  title={`文字颜色：${c.label}`}
+                >
+                  <span className="pft-swatch-dot" style={{ background: c.swatch }} />
+                  <span>{c.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="pft-pop-section">
+            <div className="pft-pop-label">背景高亮</div>
+            <div className="pft-pop-swatches">
+              {BG_COLORS.map((c) => (
+                <button
+                  key={c.label}
+                  type="button"
+                  className={`pft-swatch-btn ${(fmt?.backgroundColor || '') === c.value ? 'active' : ''}`}
+                  onMouseDown={run('backgroundColor', c.value, true)}
+                  title={`背景高亮：${c.label}`}
+                >
+                  <span
+                    className={`pft-swatch-dot ${!c.value ? 'is-none' : ''}`}
+                    style={{ background: c.swatch }}
+                  />
+                  <span>{c.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="pft-pop-section">
+            <div className="pft-pop-label">段落行距</div>
+            <div className="pft-pop-row">
+              {LINE_HEIGHTS.map((lh) => (
+                <button
+                  key={lh.label}
+                  type="button"
+                  className={`pft-pop-chip ${(fmt?.lineHeight || '') === lh.value ? 'active' : ''}`}
+                  onMouseDown={run('lineHeight', lh.value, true)}
+                  title={`行距：${lh.label}`}
+                >
+                  {lh.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </>
+      );
+    } else if (openMenu === 'align') {
+      widthCls = 'pft-popover-align';
+      body = (
+        <div className="pft-pop-list">
+          {ALIGN_OPTIONS.map(({ value, label, Icon }) => (
+            <button
+              key={value}
+              type="button"
+              className={`pft-pop-item ${(fmt?.align || 'left') === value ? 'active' : ''}`}
+              onMouseDown={run('align', value, true)}
+              title={label}
+            >
+              <Icon size={13} />
+              <span>{label}</span>
+            </button>
+          ))}
+        </div>
+      );
+    } else if (openMenu === 'insert') {
+      widthCls = 'pft-popover-insert';
+      body = (
+        <div className="pft-pop-list">
+          <button type="button" className="pft-pop-item" onMouseDown={run('insert:callout', undefined, true)} title="插入高亮提示框">
+            <AlertCircle size={13} /> <span>高亮提示框</span>
+          </button>
+          <button type="button" className="pft-pop-item" onMouseDown={run('insert:toggle', undefined, true)} title="插入折叠详情块">
+            <ChevronDownSquare size={13} /> <span>折叠详情块</span>
+          </button>
+          <button type="button" className="pft-pop-item" onMouseDown={run('insert:columns', undefined, true)} title="插入双栏对照布局">
+            <Columns2 size={13} /> <span>双栏布局</span>
+          </button>
+          <button type="button" className="pft-pop-item" onMouseDown={run('insert:equation', undefined, true)} title="插入工程数学公式">
+            <Sigma size={13} /> <span>工程公式</span>
+          </button>
+          <button type="button" className="pft-pop-item" onMouseDown={run('insert:link', undefined, true)} title="插入超链接">
+            <LinkIcon size={13} /> <span>超链接</span>
+          </button>
+          <button type="button" className="pft-pop-item" onMouseDown={run('insert:date', undefined, true)} title="插入当前日期">
+            <Calendar size={13} /> <span>当前日期</span>
+          </button>
+          <button type="button" className="pft-pop-item" onMouseDown={run('insert:hr', undefined, true)} title="插入分割线">
+            <Minus size={13} /> <span>分割线</span>
+          </button>
+        </div>
+      );
+    }
+
+    return createPortal(
+      <div
+        ref={popoverRef}
+        className={`pft-popover ${widthCls} plate-scope`}
+        style={{ top: menuPos.top, left: menuPos.left }}
+        data-editor-chrome="1"
+        onMouseDown={(e) => e.preventDefault()}
+      >
+        {body}
+      </div>,
+      document.body
+    ) as unknown as React.ReactNode;
+  };
 
   return (
     <div
       className="plate-fixed-toolbar plate-scope"
       id="plate-fixed-toolbar"
       role="toolbar"
-      aria-label="Plate AI 富文本工具栏"
+      aria-label="富文本与 AI 写作工具栏"
       onMouseDown={(e) => {
         if ((e.target as HTMLElement).tagName !== 'SELECT') {
           e.preventDefault();
         }
       }}
     >
-      {/* Undo / Redo */}
-      <div className="pft-group">
-        <button type="button" className="pft-btn" onMouseDown={run('undo')} title="撤销 (⌘Z)">
-          <Undo2 size={13} />
-        </button>
-        <button type="button" className="pft-btn" onMouseDown={run('redo')} title="重做 (⌘⇧Z)">
-          <Redo2 size={13} />
-        </button>
+      <div
+        ref={trackRef}
+        className="pft-scroll-track"
+        onWheel={(e) => {
+          const el = trackRef.current;
+          if (!el || el.scrollWidth <= el.clientWidth) return;
+          if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+            el.scrollLeft += e.deltaY;
+          }
+        }}
+      >
+        {/* Undo / Redo */}
+        <div className="pft-group">
+          <button type="button" className="pft-btn" onMouseDown={run('undo')} title="撤销 (⌘Z)">
+            <Undo2 size={13} />
+          </button>
+          <button type="button" className="pft-btn" onMouseDown={run('redo')} title="重做 (⌘⇧Z)">
+            <Redo2 size={13} />
+          </button>
+        </div>
+        <span className="pft-sep" />
+
+        {/* Heading / Font / Size */}
+        <div className="pft-group">
+          <select
+            className="pft-select"
+            aria-label="段落层级"
+            title="段落层级"
+            value={fmt?.blockType || 'p'}
+            onChange={(e) => execCommand('heading', e.target.value)}
+          >
+            <option value="p">正文</option>
+            <option value="h2">二级标题</option>
+            <option value="h3">三级标题</option>
+            <option value="h4">四级标题</option>
+            <option value="blockquote">引用块</option>
+          </select>
+
+          <select
+            className="pft-select pft-select-sm"
+            aria-label="字体"
+            title="字体"
+            value={fmt?.fontFamily || ''}
+            onChange={(e) => execCommand('fontFamily', e.target.value)}
+          >
+            <option value="">默认字体</option>
+            <option value="FangSong, 仿宋, serif">仿宋公文</option>
+            <option value="SimHei, 黑体, sans-serif">黑体</option>
+            <option value="'Microsoft YaHei', 微软雅黑, sans-serif">微软雅黑</option>
+          </select>
+
+          <select
+            className="pft-select pft-select-xs"
+            aria-label="字号"
+            title="字号"
+            value={fmt?.fontSize || ''}
+            onChange={(e) => execCommand('fontSize', e.target.value)}
+          >
+            <option value="">默认</option>
+            <option value="12px">12</option>
+            <option value="13px">13</option>
+            <option value="14.5px">14.5</option>
+            <option value="16px">16</option>
+            <option value="18px">18</option>
+            <option value="20px">20</option>
+          </select>
+        </div>
+        <span className="pft-sep" />
+
+        {/* High-frequency Marks + Format Popover */}
+        <div className="pft-group">
+          <button type="button" className={`pft-btn ${fmt?.bold ? 'active' : ''}`} onMouseDown={run('bold')} title="加粗 (⌘B)">
+            <Bold size={13} />
+          </button>
+          <button type="button" className={`pft-btn ${fmt?.italic ? 'active' : ''}`} onMouseDown={run('italic')} title="斜体 (⌘I)">
+            <Italic size={13} />
+          </button>
+          <button type="button" className={`pft-btn ${fmt?.underline ? 'active' : ''}`} onMouseDown={run('underline')} title="下划线 (⌘U)">
+            <Underline size={13} />
+          </button>
+          <button type="button" className={`pft-btn ${fmt?.strikethrough ? 'active' : ''}`} onMouseDown={run('strikethrough')} title="删除线">
+            <Strikethrough size={13} />
+          </button>
+          <button
+            type="button"
+            id="btn-plate-format-menu"
+            className={`pft-btn pft-label-btn pft-menu-trigger ${openMenu === 'format' || hasExtraFormat ? 'active' : ''}`}
+            onMouseDown={togglePopover('format', 276)}
+            title="更多字符格式（上下标、代码、字色、底色、行距）"
+            aria-expanded={openMenu === 'format'}
+          >
+            <Type size={12} /> 格式 <ChevronDown size={11} />
+          </button>
+        </div>
+        <span className="pft-sep" />
+
+        {/* Align Popover + Lists */}
+        <div className="pft-group">
+          <button
+            type="button"
+            id="btn-plate-align-menu"
+            className={`pft-btn pft-menu-trigger ${openMenu === 'align' || (fmt?.align && fmt.align !== 'left') ? 'active' : ''}`}
+            onMouseDown={togglePopover('align', 132)}
+            title={`对齐方式（当前：${activeAlign.label}）`}
+            aria-expanded={openMenu === 'align'}
+          >
+            <ActiveAlignIcon size={13} />
+            <ChevronDown size={10} />
+          </button>
+          <button type="button" className="pft-btn" onMouseDown={run('ul')} title="无序列表">
+            <List size={13} />
+          </button>
+          <button type="button" className="pft-btn" onMouseDown={run('ol')} title="有序列表">
+            <ListOrdered size={13} />
+          </button>
+          <button type="button" className="pft-btn" id="btn-plate-todo" onMouseDown={run('todo')} title="待办清单">
+            <CheckSquare size={13} />
+          </button>
+        </div>
+        <span className="pft-sep" />
+
+        {/* Table + Insert Popover */}
+        <div className="pft-group">
+          <button type="button" className="pft-btn" onMouseDown={run('table:insert')} title="插入可合并表格（3×3）">
+            <TableIcon size={13} />
+          </button>
+          <button
+            type="button"
+            id="btn-plate-insert-menu"
+            className={`pft-btn pft-label-btn pft-menu-trigger ${openMenu === 'insert' ? 'active' : ''}`}
+            onMouseDown={togglePopover('insert', 164)}
+            title="插入富媒体块（提示框、折叠块、双栏、公式、链接、日期、分割线）"
+            aria-expanded={openMenu === 'insert'}
+          >
+            <Plus size={12} /> 插入 <ChevronDown size={11} />
+          </button>
+        </div>
+        <span className="pft-sep" />
+
+        {/* Review & Search */}
+        <div className="pft-group">
+          <button
+            type="button"
+            id="btn-plate-suggestion-mode"
+            className={`pft-btn pft-label-btn ${suggestionMode ? 'active-warn' : ''}`}
+            onMouseDown={(e) => {
+              e.preventDefault();
+              const next = !suggestionMode;
+              setSuggestionMode(next);
+              handlesRef.current.forEach((h) => {
+                try {
+                  const isBlkLocked = Boolean(h.getFormatState().locked);
+                  h.editor.setOption({ key: 'suggestion' } as any, 'isSuggesting', next && !isBlkLocked);
+                } catch (_) {}
+              });
+              callbacks.onNotify?.(
+                next ? '✎ 已开启修订追踪模式（新增与删除均显示红绿标记）' : '已退出修订追踪模式'
+              );
+            }}
+            title="切换修订追踪模式"
+          >
+            <GitCompareArrows size={12} /> 修订
+          </button>
+          <button
+            type="button"
+            id="btn-plate-add-comment"
+            className="pft-btn pft-label-btn"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              const h = getActiveHandle();
+              if (!h) {
+                callbacks.onNotify?.('请先选中正文文字再添加行内批注');
+                return;
+              }
+              h.addCommentOnSelection();
+            }}
+            title="对当前选区添加行内批注"
+          >
+            <MessageSquarePlus size={12} /> 批注
+          </button>
+          <button
+            type="button"
+            id="btn-plate-find"
+            className={`pft-btn ${findOpen ? 'active' : ''}`}
+            onMouseDown={(e) => {
+              e.preventDefault();
+              setFindOpen(!findOpen);
+            }}
+            title="查找与替换 (⌘F)"
+          >
+            <Search size={13} />
+          </button>
+        </div>
+        <span className="pft-sep" />
+
+        {/* Domain Controls */}
+        <div className="pft-group">
+          <button
+            type="button"
+            id="btn-plate-insert-slot"
+            className="pft-btn pft-label-btn"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              callbacks.onOpenSlotPicker?.(activeBlockId || '', e.currentTarget);
+            }}
+            title="插入联动参数"
+          >
+            <Hash size={12} /> 插参数
+          </button>
+          <button
+            type="button"
+            id="btn-plate-insert-ref"
+            className="pft-btn pft-label-btn"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              callbacks.onOpenQuickRef?.(activeBlockId || '');
+            }}
+            title="检索并插入规范与政策引用"
+          >
+            <BookOpen size={12} /> 插规范
+          </button>
+          <button
+            type="button"
+            id="btn-plate-lock-blk"
+            className={`pft-btn pft-label-btn ${isLocked ? 'active-warn' : ''}`}
+            onMouseDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              const bid = activeBlockId || getActiveHandle()?.blockId;
+              if (bid) callbacks.onToggleBlockLock?.(bid);
+            }}
+            title={isLocked ? '解锁当前段' : '锁定当前段（防止 AI 自动覆盖）'}
+          >
+            {isLocked ? <Unlock size={12} /> : <Lock size={12} />} {isLocked ? '解锁段' : '锁当前段'}
+          </button>
+          <button
+            type="button"
+            id="btn-plate-slash-menu"
+            className="pft-btn"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              const rect = e.currentTarget.getBoundingClientRect();
+              callbacks.onSlashTrigger?.(activeBlockId || '', rect);
+            }}
+            title="呼出 13 条工程快捷命令"
+          >
+            <Slash size={12} />
+          </button>
+        </div>
       </div>
-      <span className="pft-sep" />
 
-      {/* Block Type / Font / Size */}
-      <div className="pft-group">
-        <select
-          className="pft-select"
-          aria-label="段落层级"
-          value={fmt?.blockType || 'p'}
-          onChange={(e) => {
-            const h = getActiveHandle();
-            if (h) h.exec('heading', e.target.value);
-          }}
-        >
-          <option value="p">正文</option>
-          <option value="h2">二级标题</option>
-          <option value="h3">三级标题</option>
-          <option value="h4">四级标题</option>
-          <option value="blockquote">引用块</option>
-        </select>
-
-        <select
-          className="pft-select pft-select-sm"
-          aria-label="字体"
-          value={fmt?.fontFamily || ''}
-          onChange={(e) => {
-            const h = getActiveHandle();
-            if (h) h.exec('fontFamily', e.target.value);
-          }}
-          title="字体 (FontKit)"
-        >
-          <option value="">默认字体</option>
-          <option value="FangSong, 仿宋, serif">仿宋公文</option>
-          <option value="SimHei, 黑体, sans-serif">黑体</option>
-          <option value="'Microsoft YaHei', 微软雅黑, sans-serif">微软雅黑</option>
-        </select>
-
-        <select
-          className="pft-select pft-select-xs"
-          aria-label="字号"
-          value={fmt?.fontSize || ''}
-          onChange={(e) => {
-            const h = getActiveHandle();
-            if (h) h.exec('fontSize', e.target.value);
-          }}
-          title="字号 (FontKit)"
-        >
-          <option value="">默认</option>
-          <option value="12px">12</option>
-          <option value="13px">13</option>
-          <option value="14.5px">14.5</option>
-          <option value="16px">16</option>
-          <option value="18px">18</option>
-          <option value="20px">20</option>
-        </select>
-      </div>
-      <span className="pft-sep" />
-
-      {/* Basic Marks + Color */}
-      <div className="pft-group">
-        <button type="button" className={`pft-btn ${fmt?.bold ? 'active' : ''}`} onMouseDown={run('bold')} title="加粗 (⌘B)">
-          <Bold size={13} />
-        </button>
-        <button type="button" className={`pft-btn ${fmt?.italic ? 'active' : ''}`} onMouseDown={run('italic')} title="斜体 (⌘I)">
-          <Italic size={13} />
-        </button>
-        <button type="button" className={`pft-btn ${fmt?.underline ? 'active' : ''}`} onMouseDown={run('underline')} title="下划线 (⌘U)">
-          <Underline size={13} />
-        </button>
-        <button type="button" className={`pft-btn ${fmt?.strikethrough ? 'active' : ''}`} onMouseDown={run('strikethrough')} title="删除线">
-          <Strikethrough size={13} />
-        </button>
-        <button type="button" className={`pft-btn ${fmt?.superscript ? 'active' : ''}`} onMouseDown={run('superscript')} title="上标 (如 m²)">
-          <Superscript size={13} />
-        </button>
-        <button type="button" className={`pft-btn ${fmt?.subscript ? 'active' : ''}`} onMouseDown={run('subscript')} title="下标 (如 CO₂)">
-          <Subscript size={13} />
-        </button>
-        <button type="button" className={`pft-btn ${fmt?.code ? 'active' : ''}`} onMouseDown={run('code')} title="行内代码">
-          <Code size={13} />
-        </button>
-
-        {/* Quick Color & Highlight */}
-        <select
-          className="pft-select pft-select-xs"
-          aria-label="文字颜色"
-          value={fmt?.color || ''}
-          onChange={(e) => {
-            const h = getActiveHandle();
-            if (h) h.exec('color', e.target.value);
-          }}
-          title="文字颜色"
-        >
-          <option value="">A</option>
-          <option value="#141515">黑曜石</option>
-          <option value="#3D5A68">板岩蓝</option>
-          <option value="#B84B27">陶土橙</option>
-          <option value="#2E7D5B">合规绿</option>
-          <option value="#C62828">警示红</option>
-        </select>
-
-        <select
-          className="pft-select pft-select-xs"
-          aria-label="背景高亮"
-          value={fmt?.backgroundColor || ''}
-          onChange={(e) => {
-            const h = getActiveHandle();
-            if (h) h.exec('backgroundColor', e.target.value);
-          }}
-          title="背景高亮"
-        >
-          <option value="">底色</option>
-          <option value="#FEF08A">暖黄</option>
-          <option value="#DBEAFE">浅蓝</option>
-          <option value="#DCFCE7">浅绿</option>
-          <option value="#FFEDD5">浅橙</option>
-        </select>
-      </div>
-      <span className="pft-sep" />
-
-      {/* Align + Line Height + Lists */}
-      <div className="pft-group">
-        <button type="button" className={`pft-btn ${fmt?.align === 'left' ? 'active' : ''}`} onMouseDown={run('align', 'left')} title="左对齐">
-          <AlignLeft size={13} />
-        </button>
-        <button type="button" className={`pft-btn ${fmt?.align === 'center' ? 'active' : ''}`} onMouseDown={run('align', 'center')} title="居中对齐">
-          <AlignCenter size={13} />
-        </button>
-        <button type="button" className={`pft-btn ${fmt?.align === 'right' ? 'active' : ''}`} onMouseDown={run('align', 'right')} title="右对齐">
-          <AlignRight size={13} />
-        </button>
-        <button type="button" className={`pft-btn ${fmt?.align === 'justify' ? 'active' : ''}`} onMouseDown={run('align', 'justify')} title="两端对齐">
-          <AlignJustify size={13} />
-        </button>
-        <select
-          className="pft-select pft-select-xs"
-          aria-label="行距"
-          value={fmt?.lineHeight || ''}
-          onChange={(e) => {
-            const h = getActiveHandle();
-            if (h) h.exec('lineHeight', e.target.value);
-          }}
-          title="行距 (LineHeightKit)"
-        >
-          <option value="">行距</option>
-          <option value="1.5">1.5×</option>
-          <option value="1.75">1.75×</option>
-          <option value="2.0">2.0×</option>
-          <option value="2.2">2.2×</option>
-        </select>
-        <button type="button" className="pft-btn" onMouseDown={run('ul')} title="无序列表 (ul)">
-          <List size={13} />
-        </button>
-        <button type="button" className="pft-btn" onMouseDown={run('ol')} title="有序列表 (ol)">
-          <ListOrdered size={13} />
-        </button>
-        <button type="button" className="pft-btn" id="btn-plate-todo" onMouseDown={run('todo')} title="待办清单 (TodoList)">
-          <CheckSquare size={13} />
-        </button>
-      </div>
-      <span className="pft-sep" />
-
-      {/* Rich Insertions: Table / Callout / Toggle / Columns / Math / Link / Date / HR */}
-      <div className="pft-group">
-        <button type="button" className="pft-btn" onMouseDown={run('table:insert')} title="插入可合并表格 (3×3)">
-          <TableIcon size={13} />
-        </button>
-        <button type="button" className="pft-btn" onMouseDown={run('insert:callout')} title="插入高亮提示框 (Callout)">
-          <AlertCircle size={13} />
-        </button>
-        <button type="button" className="pft-btn" onMouseDown={run('insert:toggle')} title="插入折叠详情块 (Toggle)">
-          <ChevronDownSquare size={13} />
-        </button>
-        <button type="button" className="pft-btn" onMouseDown={run('insert:columns')} title="插入双栏布局 (Columns)">
-          <Columns2 size={13} />
-        </button>
-        <button type="button" className="pft-btn" onMouseDown={run('insert:equation')} title="插入 KaTeX 工程公式">
-          <Sigma size={13} />
-        </button>
-        <button type="button" className="pft-btn" onMouseDown={run('insert:link')} title="插入超链接">
-          <LinkIcon size={13} />
-        </button>
-        <button type="button" className="pft-btn" onMouseDown={run('insert:date')} title="插入当前日期">
-          <Calendar size={13} />
-        </button>
-        <button type="button" className="pft-btn" onMouseDown={run('insert:hr')} title="插入分割线">
-          <Minus size={13} />
-        </button>
-      </div>
-      <span className="pft-sep" />
-
-      {/* Track Changes (SuggestionKit) + CommentKit + Find/Replace */}
-      <div className="pft-group">
-        <button
-          type="button"
-          id="btn-plate-suggestion-mode"
-          className={`pft-btn pft-label-btn ${suggestionMode ? 'active-warn' : ''}`}
-          onMouseDown={(e) => {
-            e.preventDefault();
-            const next = !suggestionMode;
-            setSuggestionMode(next);
-            handlesRef.current.forEach((h) => {
-              try {
-                const isBlkLocked = Boolean(h.getFormatState().locked);
-                h.editor.setOption({ key: 'suggestion' } as any, 'isSuggesting', next && !isBlkLocked);
-              } catch (_) {}
-            });
-            callbacks.onNotify?.(
-              next ? '✎ 已开启 Track Changes 修订追踪模式（新增/删除均显示红绿标记）' : '已退出 Track Changes 修订追踪模式'
-            );
-          }}
-          title="切换 Track Changes 修订追踪模式"
-        >
-          <GitCompareArrows size={12} /> 修订追踪
-        </button>
-        <button
-          type="button"
-          id="btn-plate-add-comment"
-          className="pft-btn pft-label-btn"
-          onMouseDown={(e) => {
-            e.preventDefault();
-            const h = getActiveHandle();
-            if (!h) {
-              callbacks.onNotify?.('请先选中正文文字再添加行内批注');
-              return;
-            }
-            h.addCommentOnSelection();
-          }}
-          title="对当前选区添加行内批注 (CommentKit)"
-        >
-          <MessageSquarePlus size={12} /> 批注
-        </button>
-        <button
-          type="button"
-          id="btn-plate-find"
-          className={`pft-btn ${findOpen ? 'active' : ''}`}
-          onMouseDown={(e) => {
-            e.preventDefault();
-            setFindOpen(!findOpen);
-          }}
-          title="查找与替换 (⌘F)"
-        >
-          <Search size={13} />
-        </button>
-      </div>
-      <span className="pft-sep" />
-
-      {/* Domain & Official AI CTA */}
-      <div className="pft-group">
+      {/* Right-pinned AI CTA (always visible without scrolling on narrow viewports) */}
+      <div className="pft-pinned-right">
         <button
           type="button"
           id="btn-plate-ai-menu"
@@ -347,86 +611,18 @@ export function FixedToolbar() {
             e.preventDefault();
             const h = getActiveHandle();
             if (!h) {
-              callbacks.onNotify?.('请先点击一个正文段落以唤起 Plate AI');
+              callbacks.onNotify?.('请先点击一个正文段落以唤起 AI 写作助手');
               return;
             }
             h.openAiMenu('edit');
           }}
-          title="唤起官方 Plate AI 助手 (⌘J)：续写/润色/强条补强/审校批注"
+          title="唤起 AI 写作助手 (⌘J)：续写、润色、强条补强与审校批注"
         >
           <Sparkles size={12} /> AI (⌘J)
         </button>
-        <button
-          type="button"
-          id="btn-plate-insert-slot"
-          className="pft-btn pft-label-btn"
-          onMouseDown={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-          }}
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            callbacks.onOpenSlotPicker?.(activeBlockId || '', e.currentTarget);
-          }}
-          title="插入联动参数芯片 (SlotChip)"
-        >
-          <Hash size={12} /> 插参数
-        </button>
-        <button
-          type="button"
-          id="btn-plate-insert-ref"
-          className="pft-btn pft-label-btn"
-          onMouseDown={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-          }}
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            callbacks.onOpenQuickRef?.(activeBlockId || '');
-          }}
-          title="检索并插入规范/政策引用芯片 (CitationPill)"
-        >
-          <BookOpen size={12} /> 插规范
-        </button>
-        <button
-          type="button"
-          id="btn-plate-lock-blk"
-          className={`pft-btn pft-label-btn ${isLocked ? 'active-warn' : ''}`}
-          onMouseDown={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-          }}
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            const bid = activeBlockId || getActiveHandle()?.blockId;
-            if (bid) callbacks.onToggleBlockLock?.(bid);
-          }}
-          title={isLocked ? '解锁当前段' : '锁定当前段（V7 防 AI 覆盖）'}
-        >
-          {isLocked ? <Unlock size={12} /> : <Lock size={12} />} {isLocked ? '解锁段' : '锁当前段'}
-        </button>
-        <button
-          type="button"
-          id="btn-plate-slash-menu"
-          className="pft-btn"
-          onMouseDown={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-          }}
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            const rect = e.currentTarget.getBoundingClientRect();
-            callbacks.onSlashTrigger?.(activeBlockId || '', rect);
-          }}
-          title="呼出 13 条工程 / 快捷命令"
-        >
-          <Slash size={12} />
-        </button>
       </div>
+
+      {renderPopover()}
     </div>
   );
 }

@@ -148,6 +148,7 @@ export function AIMenuOverlay({
   const [lockedSugData, setLockedSugData] = useState<any>(null);
   const [errText, setErrText] = useState<string>('');
   const inputRef = useRef<HTMLInputElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (open) {
@@ -157,7 +158,18 @@ export function AIMenuOverlay({
       setAiCommentData(null);
       setAiTableData(null);
       setLockedSugData(null);
-      setTimeout(() => inputRef.current?.focus(), 30);
+      requestAnimationFrame(() => {
+        try {
+          panelRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        } catch (_) {}
+      });
+      setTimeout(() => {
+        try {
+          inputRef.current?.focus({ preventScroll: true });
+        } catch {
+          inputRef.current?.focus();
+        }
+      }, 30);
     }
   }, [open, initialTool, initialPrompt]);
 
@@ -301,7 +313,7 @@ export function AIMenuOverlay({
   const handleAccept = () => {
     if (!lastAssistantText.trim()) return;
     if (locked) {
-      callbacks.onNotify?.('🔒 该段落处于 V7 人工锁定态，AI 修改已作为非破坏性红绿建议卡挂载，请点击段顶建议卡确认。', 4200);
+      callbacks.onNotify?.('🔒 该段落处于人工锁定态，AI 修改已作为非破坏性修订建议卡挂载，请点击段顶建议卡确认。', 4200);
       onClose();
       return;
     }
@@ -335,7 +347,7 @@ export function AIMenuOverlay({
     if (!tableHtml && !cellContent) return;
 
     if (locked || lockedSugData) {
-      callbacks.onNotify?.('🔒 该段落处于 V7 人工锁定态，表格修订已作为红绿建议卡挂载，请点击段顶建议卡确认。', 4200);
+      callbacks.onNotify?.('🔒 该段落处于人工锁定态，表格修订已作为修订建议卡挂载，请点击段顶建议卡确认。', 4200);
       onClose();
       return;
     }
@@ -450,6 +462,7 @@ export function AIMenuOverlay({
 
   return (
     <div
+      ref={panelRef}
       className="plate-ai-panel"
       contentEditable={false}
       data-editor-chrome="1"
@@ -457,8 +470,8 @@ export function AIMenuOverlay({
     >
       <div className="plate-ai-head">
         <span className="plate-ai-title">
-          <Sparkles size={13} /> Plate AI 写作引擎（DeepSeek 实时流式）
-          {locked && <span className="plate-ai-lock-tag"><ShieldAlert size={11} /> V7 锁段保护：仅出红绿建议卡</span>}
+          <Sparkles size={13} /> AI 写作助手
+          {locked && <span className="plate-ai-lock-tag"><ShieldAlert size={11} /> 锁段保护：仅出修订建议卡</span>}
         </span>
         <div className="plate-ai-modes">
           {([
@@ -537,7 +550,7 @@ export function AIMenuOverlay({
 
       {isStreaming && (
         <div className="plate-ai-loading">
-          <span className="spinner" /> 正在流式调用 DeepSeek（挂载当前项目槽位与 &lt;2ms 标准图谱）… 按 Esc 可随时中断
+          <span className="spinner" /> 正在智能生成（已关联项目统一参数与规范图谱）… 按 Esc 可随时中断
         </div>
       )}
 
@@ -569,7 +582,7 @@ export function AIMenuOverlay({
             <div className="plate-ai-actions" style={{ marginTop: 8 }}>
               {locked || lockedSugData ? (
                 <span className="plate-ai-lock-note">
-                  🔒 V7 人工锁保护：已同步生成表格修订红绿建议卡（原文未被自动覆写）
+                  🔒 人工锁保护：已同步生成表格修订建议卡（原文未被自动覆写）
                 </span>
               ) : (
                 <button type="button" className="plate-ai-accept" onClick={handleApplyTableUpdate}>
@@ -601,7 +614,7 @@ export function AIMenuOverlay({
             <div className="plate-ai-actions">
               {locked || lockedSugData ? (
                 <span className="plate-ai-lock-note">
-                  🔒 V7 人工锁保护：已同步生成段顶红绿修订建议卡（原文未被自动覆写）
+                  🔒 人工锁保护：已同步生成段顶修订建议卡（原文未被自动覆写）
                 </span>
               ) : (
                 <button type="button" className="plate-ai-accept" onClick={handleAccept}>

@@ -233,9 +233,9 @@ def _lint_blocks(
                     "chapter_id": cid,
                     "block_id": bid,
                     "title": f"无来源硬编码指标：{m.group(0)}",
-                    "detail": f"段落《{blk['title']}》中「{m.group(0)}」未绑定 SlotChip 单一真相源，改数时无法自动联动。",
+                    "detail": f"段落《{blk['title']}》中「{m.group(0)}」未绑定项目基准参数标签，修改参数时无法自动联动。",
                     "matched_text": m.group(0),
-                    "fix_action": "建议将该数值绑定至项目参数表 SlotChip",
+                    "fix_action": "建议将该数值绑定至项目参数表基准参数",
                     "auto_fixable": False,
                     "status": "open",
                 }
@@ -260,8 +260,8 @@ def _lint_blocks(
                         "severity": "error",
                         "chapter_id": cid,
                         "block_id": bid,
-                        "title": f"缺口诚实性违背（依赖缺失槽位 {', '.join(missing_refs)}）",
-                        "detail": f"段落《{blk['title']}》依赖的槽位 {missing_refs} 尚缺失，禁止直接写“符合/达标”，必须明确标注“资料不足”并留白。",
+                        "title": f"缺口诚实性违背（依赖缺失参数 {', '.join(missing_refs)}）",
+                        "detail": f"段落《{blk['title']}》依赖的参数 {missing_refs} 尚缺失，禁止直接写“符合/达标”，必须明确标注“资料不足”并留白。",
                         "matched_text": ",".join(missing_refs),
                         "fix_action": "请改为诚实留白（资料不足）或先补齐缺失参数",
                         "auto_fixable": False,
@@ -291,8 +291,8 @@ def _lint_blocks(
                                 "severity": "warning",
                                 "chapter_id": cid,
                                 "block_id": bid,
-                                "title": f"槽位「{slots_map[ms]['label']}」已补齐但正文仍残留“资料不足”",
-                                "detail": f"槽位 {ms}={slots_map[ms]['value']}{slots_map[ms]['unit']} 已入库，请更新或扩写段落《{blk['title']}》。",
+                                "title": f"参数「{slots_map[ms]['label']}」已补齐但正文仍残留“资料不足”",
+                                "detail": f"参数 {slots_map[ms]['label']}={slots_map[ms]['value']}{slots_map[ms]['unit']} 已入库，请更新或扩写段落《{blk['title']}》。",
                                 "matched_text": "资料不足",
                                 "fix_action": "点击一键生成或编辑解锁该留白段",
                                 "auto_fixable": False,
@@ -313,7 +313,7 @@ def _lint_blocks(
                         "title": f"疑似 Tier-3 历史参考项目串数：{leak}",
                         "detail": f"段落《{blk['title']}》出现历史参考报告旧值「{leak}」，严禁将参考历史数据作为本项目事实。",
                         "matched_text": leak,
-                        "fix_action": "删除历史参考串数并替换为本项目确认槽位",
+                        "fix_action": "删除历史参考串数并替换为本项目确认参数",
                         "auto_fixable": False,
                         "status": "open",
                     }
@@ -354,7 +354,7 @@ def _lint_blocks(
                         "chapter_id": cid,
                         "block_id": bid,
                         "title": f"跨章口径不一致：{slot['label']}（正文「{rendered}」≠ 台账「{expected}」）",
-                        "detail": f"段落《{blk['title']}》中的芯片 {canon} 显示值与唯一真相源不一致。",
+                        "detail": f"段落《{blk['title']}》中的参数「{slot['label']}」显示值与项目基准参数台账不一致。",
                         "matched_text": rendered,
                         "fix_action": f"同步刷新为 {expected}",
                         "auto_fixable": not blk.get("locked"),
@@ -1034,7 +1034,7 @@ def run_metamorphic_tests(db: WorkbenchDB, project_id: str) -> Dict[str, Any]:
                 "id": "MT-P03",
                 "name": "地勘缺失严格传播与V3防编造拦截",
                 "perturbation": "geotech_bearing → MISSING (None)",
-                "expected": "槽位保持 None（绝不填 0），且 V3 门禁拦截“完全满足”越权断言",
+                "expected": "缺失参数保持空值（绝不填 0），且 V3 门禁拦截“完全满足”越权断言",
                 "actual": f"geotech_bearing={geo_val}，V3 越权断言拦截={'已拦截' if v3_blocked else '未拦截'}",
                 "passed": ok3,
                 "detail": "验证缺料诚实边界在产业园专项债项目中严格生效。",
@@ -1068,7 +1068,7 @@ def run_metamorphic_tests(db: WorkbenchDB, project_id: str) -> Dict[str, Any]:
                 "expected": "总投资、预备费与亩均投资强度严格上升，且预备费率恒等于 5.00%",
                 "actual": f"总投资 {d4_before['total_investment']} → {d4_after['total_investment']} 万元；亩均强度 {d4_before['investment_intensity']} → {d4_after['investment_intensity']} 万元/亩",
                 "passed": ok4,
-                "detail": "验证建安+市政配套+其他费+5%基本预备费与亩均投资强度确定性联动。",
+                "detail": "验证建安+市政配套+其他费+5%基本预备费与亩均投资强度联动核算。",
             }
         )
     elif pack_id == "hospital":
@@ -1134,7 +1134,7 @@ def run_metamorphic_tests(db: WorkbenchDB, project_id: str) -> Dict[str, Any]:
                 "expected": "FNPV(5%) 与 FIRR 严格单调上升",
                 "actual": f"FNPV {cf_before['fnpv']} → {cf_after['fnpv']} 万元；FIRR {cf_before['firr']}% → {cf_after['firr']}%",
                 "passed": ok2,
-                "detail": "验证二分法全投资财务现金流模型单调性与 0 LLM 确定性求解。",
+                "detail": "验证全投资财务现金流模型单调性与自动数值求解。",
             }
         )
 
@@ -1149,7 +1149,7 @@ def run_metamorphic_tests(db: WorkbenchDB, project_id: str) -> Dict[str, Any]:
                 "id": "MT-H03",
                 "name": "地勘缺失严格传播与V3防编造拦截",
                 "perturbation": "geotech_bearing → MISSING (None)",
-                "expected": "槽位保持 None（绝不填 0），且 V3 拦截“完全满足”越权断言",
+                "expected": "缺失参数保持空值（绝不填 0），且 V3 拦截“完全满足”越权断言",
                 "actual": f"geotech_bearing={geo_val}，V3 越权断言拦截={'已拦截' if v3_blocked else '未拦截'}",
                 "passed": ok3,
                 "detail": "验证缺料诚实边界在医疗建筑项目中严格生效。",
@@ -1232,7 +1232,7 @@ def run_metamorphic_tests(db: WorkbenchDB, project_id: str) -> Dict[str, Any]:
                 "expected": "在校生数精确 +20%，生均地上建面同比下降 1/1.2，总用地面积保持不变",
                 "actual": f"在校生 {int(d2_before['total_students'] or 0)} → {int(d2_after['total_students'] or 0)} 人（×{stu_ratio:.2f}），生均建面 {d2_before['area_per_student']} → {d2_after['area_per_student']} m²/人",
                 "passed": ok2,
-                "detail": "验证规模参数对派生指标的精确比例律与非相关槽位不变性。",
+                "detail": "验证规模参数对派生指标的精确比例律与非相关参数不变性。",
             }
         )
 
@@ -1247,7 +1247,7 @@ def run_metamorphic_tests(db: WorkbenchDB, project_id: str) -> Dict[str, Any]:
                 "id": "MT-03",
                 "name": "地勘缺失严格传播与V3防编造拦截",
                 "perturbation": "geotech_bearing → MISSING (None)",
-                "expected": "槽位保持 None（绝不静默填 0），且 V3 门禁拦截肯定性合规结论",
+                "expected": "缺失参数保持空值（绝不静默填 0），且 V3 门禁拦截肯定性合规结论",
                 "actual": f"geotech_bearing={geo_val}，V3 越权断言拦截={'已拦截' if v3_blocked else '未拦截'}",
                 "passed": ok3,
                 "detail": "验证缺料场景严格遵循诚实留白，杜绝 AI 幻觉写“达标”。",
@@ -1278,7 +1278,7 @@ def run_metamorphic_tests(db: WorkbenchDB, project_id: str) -> Dict[str, Any]:
                 "expected": "估算总投资与基本预备费严格上升，且预备费率恒等于 5.00%",
                 "actual": f"总投资 {d4_before['total_investment']} → {d4_after['total_investment']} 万元，预备费率 {ratio_after * 100:.2f}%",
                 "passed": ok4,
-                "detail": "验证投资估算公式链确定性守恒（0 算术误差）。",
+                "detail": "验证投资估算公式链联动守恒与汇总精确一致。",
             }
         )
 

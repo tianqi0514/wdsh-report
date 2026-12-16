@@ -257,7 +257,7 @@
       "status": "derived",
       "owner": "ai",
       "locked": false,
-      "source_file": "calc.py 自动计算",
+      "source_file": "系统公式自动核算",
       "source_page": "",
       "source_quote": "办学规模 × 每班人数上限 = 24 × 45 = 1080人",
       "formula": "class_count × students_per_class"
@@ -271,7 +271,7 @@
       "status": "derived",
       "owner": "ai",
       "locked": false,
-      "source_file": "calc.py 自动计算",
+      "source_file": "系统公式自动核算",
       "source_page": "",
       "source_quote": "城市高中每班教师2.9人 + 职工0.6人 = 3.5 × 24 = 84人",
       "formula": "(2.9 + 0.6) × class_count"
@@ -327,7 +327,7 @@
       "status": "derived",
       "owner": "ai",
       "locked": false,
-      "source_file": "calc.py 自动计算",
+      "source_file": "系统公式自动核算",
       "source_page": "",
       "source_quote": "地上19200 + 地下8228 = 27428m²",
       "formula": "above_ground_area + underground_area"
@@ -355,7 +355,7 @@
       "status": "derived",
       "owner": "ai",
       "locked": false,
-      "source_file": "calc.py 自动计算",
+      "source_file": "系统公式自动核算",
       "source_page": "",
       "source_quote": "地上建筑面积 ÷ 总用地面积 = 19200 / 24000 = 0.80",
       "formula": "above_ground_area / site_area"
@@ -369,7 +369,7 @@
       "status": "derived",
       "owner": "ai",
       "locked": false,
-      "source_file": "calc.py 自动计算",
+      "source_file": "系统公式自动核算",
       "source_page": "",
       "source_quote": "总用地面积 ÷ 在校生总数 = 24000 / 1080 = 22.22 m²/人",
       "formula": "site_area / total_students"
@@ -383,7 +383,7 @@
       "status": "derived",
       "owner": "ai",
       "locked": false,
-      "source_file": "calc.py 自动计算",
+      "source_file": "系统公式自动核算",
       "source_page": "",
       "source_quote": "地上建筑面积 ÷ 在校生总数 = 19200 / 1080 = 17.78 m²/人",
       "formula": "above_ground_area / total_students"
@@ -397,7 +397,7 @@
       "status": "derived",
       "owner": "ai",
       "locked": false,
-      "source_file": "calc.py 自动计算（京人防发〔2020〕106号）",
+      "source_file": "系统公式自动核算（京人防发〔2020〕106号）",
       "source_page": "",
       "source_quote": "容积率≤1.5时按地上建面9%配建：19200 × 9% = 1728m²",
       "formula": "above_ground_area × 9%"
@@ -495,7 +495,7 @@
       "status": "derived",
       "owner": "ai",
       "locked": false,
-      "source_file": "calc.py 自动计算",
+      "source_file": "系统公式自动核算",
       "source_page": "",
       "source_quote": "(工程费用 + 其他费) × 5% = 1078.70 万元",
       "formula": "(eng_cost + other_cost) × 5%"
@@ -509,7 +509,7 @@
       "status": "derived",
       "owner": "ai",
       "locked": false,
-      "source_file": "calc.py 自动计算",
+      "source_file": "系统公式自动核算",
       "source_page": "",
       "source_quote": "工程费用 + 其他费 + 5%预备费 = 22652.79 万元（按评审纪要更新后为23209.03万元）",
       "formula": "eng_cost + other_cost + contingency_cost"
@@ -537,7 +537,7 @@
       "status": "derived",
       "owner": "ai",
       "locked": false,
-      "source_file": "calc.py 自动计算（京发改〔2023〕1309号）",
+      "source_file": "系统公式自动核算（京发改〔2023〕1309号）",
       "source_page": "",
       "source_quote": "可再生能源供热装机占比100%≥60%，按30%测算市级资金补助：1860 × 30% = 558万元",
       "formula": "renewable_energy_cost × 30% (京发改〔2023〕1309号)"
@@ -854,7 +854,7 @@
           "slot_keys": ["total_investment", "eng_cost", "other_cost", "contingency_cost"],
           "ref_ids": ["STD-16", "STD-27"],
           "blank_meta": null,
-          "verdict": {"result": "符合", "clause": "财建〔2016〕504号", "note": "calc.py 0误差自动核算"},
+          "verdict": {"result": "符合", "clause": "财建〔2016〕504号", "note": "依据 CECA/GC 1-2015 自动核算"},
           "suggestion": null
         },
         {
@@ -1031,9 +1031,9 @@
       "chapter_id": "ch10",
       "block_id": "blk_ch10_1",
       "title": "跨章口径打架与历史串数拦截",
-      "detail": "已拦截旧草稿第5章1020人笔误与旧校参考报告 13,928.01m² / 16,087.30万 串入第10章，全篇统一绑定唯一真相源。",
+      "detail": "已拦截旧草稿第5章1020人笔误与旧校参考报告 13,928.01m² / 16,087.30万 串入第10章，全篇统一绑定项目基准参数。",
       "matched_text": "1020人 / 13928.01m²",
-      "fix_action": "统一绑定 project_slots 与 calc.py 派生槽位",
+      "fix_action": "统一绑定项目核心技术经济参数与公式派生指标",
       "auto_fixable": true,
       "status": "fixed"
     }

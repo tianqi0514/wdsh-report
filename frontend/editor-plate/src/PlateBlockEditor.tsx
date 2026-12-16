@@ -662,7 +662,7 @@ export function PlateBlockEditor({
       }
 
       if (locked) {
-        callbacks.onNotify?.('🔒 当前段落已人工锁定（V7 保护），请先解锁后再编辑或插入');
+        callbacks.onNotify?.('🔒 当前段落已人工锁定，请先解锁后再编辑或插入');
         return false;
       }
 
@@ -1062,7 +1062,7 @@ export function PlateBlockEditor({
       if (nodes.length) {
         (editor.tf as any).insertNodes(nodes);
         markDirtyAndSync();
-        callbacks.onNotify?.('✓ 已通过 @platejs/docx 洁净粘贴 Word 富文本（自动剔除 mso 脏样式）');
+        callbacks.onNotify?.('✓ 已洁净粘贴 Word 富文本（已自动清理冗余样式）');
       }
     } catch (_) {
       const plain = e.clipboardData?.getData('text/plain') || '';
@@ -1078,7 +1078,7 @@ export function PlateBlockEditor({
     >
       {hasSuggestions && !locked && (
         <div className="plate-sug-banner" contentEditable={false} data-editor-chrome="1">
-          <span>✎ 本段含 Track Changes 修订追踪标记</span>
+          <span>✎ 本段含修订追踪标记</span>
           <div style={{ display: 'flex', gap: 6 }}>
             <button
               type="button"
@@ -1088,7 +1088,7 @@ export function PlateBlockEditor({
                 resolveAllSuggestionsInEditor(editor, true);
                 markDirtyAndSync();
                 flushSave();
-                callbacks.onNotify?.('✓ 已接受本段全部 Track Changes 修订并保存');
+                callbacks.onNotify?.('✓ 已接受本段全部修订并保存');
               }}
             >
               <Check size={11} /> 接受全部修订
@@ -1101,7 +1101,7 @@ export function PlateBlockEditor({
                 resolveAllSuggestionsInEditor(editor, false);
                 markDirtyAndSync();
                 flushSave();
-                callbacks.onNotify?.('已拒绝本段全部 Track Changes 修订');
+                callbacks.onNotify?.('已拒绝本段全部修订');
               }}
             >
               <X size={11} /> 拒绝全部

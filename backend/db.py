@@ -2225,6 +2225,12 @@ class WorkbenchDB:
             val = format_slot_value(d["value"])
         d["value"] = val
         d["locked"] = bool(d["locked"])
+        raw_src = str(d.get("source_file") or "")
+        if "calc.py" in raw_src:
+            raw_src = re.sub(r"calc\.py\s*(?:确定性计算|自动计算|确定性汇总)?", "系统公式自动核算", raw_src).strip()
+        if "资料不足（缺失传播）" in raw_src:
+            raw_src = raw_src.replace("资料不足（缺失传播）", "待补充基础参数")
+        d["source_file"] = raw_src
         d["group"] = d.get("group_name") or "基础参数"
         d["type"] = "text" if str(d.get("slot_key") or "") in _TEXT_SLOT_KEYS else "number"
         d["waived"] = d.get("status") == "waived"

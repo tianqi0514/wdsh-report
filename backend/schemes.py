@@ -295,7 +295,7 @@ def _build_comparison_html(
     )
     intro = (
         f"<p><strong>方案比选概述：</strong>依据发改投资规〔2023〕304号关于建设方案多方案比选论证要求，"
-        f"基于项目单一真相源基准口径，构建共 {len(columns)} 套建设比选方案开展 0 误差确定性技术经济对比分析。</p>"
+        f"基于项目当前核定基准口径，构建共 {len(columns)} 套建设比选方案开展技术经济对比分析。</p>"
     )
     cap = "<p><strong>表 方案比选主要技术经济指标对比汇总表</strong></p>"
     rec = f"<p><strong>比选结论与推荐意见：</strong>{html_lib.escape(recommendation_text)}</p>"
@@ -330,7 +330,7 @@ def evaluate_schemes(
     baseline_obj = {
         "id": "baseline",
         "name": "基准方案（当前口径）",
-        "description": "项目当前唯一真相源生效参数口径",
+        "description": "项目当前生效基准参数口径",
         "is_baseline": True,
         "is_recommended": not has_rec,
         "overrides": {},
@@ -444,7 +444,7 @@ def evaluate_schemes(
     else:
         rec_text = (
             f"当前项目采用基准方案（估算总投资 {_fmt_metric(base_metrics.get('total_investment'), '万元')}），"
-            f"各项核心技术经济指标均经确定性引擎核算闭环；可新增比选方案开展造价与规模敏感性对比。"
+            f"各项核心技术经济指标已自动核算闭合；可新增比选方案开展造价与规模敏感性对比。"
         )
 
     summary_html = _build_comparison_html(pack_id, columns, table_rows, rec_text)

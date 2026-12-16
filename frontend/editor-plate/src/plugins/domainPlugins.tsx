@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React from 'react';
 import { PlateElement, createPlatePlugin } from 'platejs/react';
 import { NODE_TYPES } from '../htmlCodec';
 import { usePlateWorkbench } from '../context';
@@ -13,14 +13,15 @@ function formatSlotLiveValue(slot: SlotRecord | undefined, fallbackText: string,
     return {
       text: fallbackText || slotKey,
       isMissing: false,
-      tooltip: `${slotKey}（单击查全链路溯源 / 双击就地微编辑）`,
+      tooltip: `${slotKey}（点击编辑参数或查看全链路溯源）`,
     };
   }
   const isMissing =
     slot.value === null ||
     slot.value === undefined ||
     String(slot.value).trim() === '' ||
-    slot.status === 'missing';
+    slot.status === 'missing' ||
+    slot.status === 'waived';
   const unitRaw = String(slot.unit || '').trim();
   const unit = !unitRaw || unitRaw === '无' || unitRaw === '-' || unitRaw === '—' ? '' : unitRaw;
   let text = '';
@@ -35,14 +36,13 @@ function formatSlotLiveValue(slot: SlotRecord | undefined, fallbackText: string,
         : String(slot.value);
     text = unit ? `${valStr} ${unit}` : valStr;
   }
-  const tooltip = `${slot.label || slotKey} · 来源：${slot.source_file || '计算派生'}（单击查全链路溯源 / 双击就地微编辑）`;
+  const tooltip = `${slot.label || slotKey} · 来源：${slot.source_file || '自动核算'}（点击编辑参数或查看全链路溯源）`;
   return { text, isMissing, tooltip };
 }
 
 export function SlotChipElement(props: any) {
   const { element, children } = props;
   const { slotMap, changedSlotKeys, callbacks } = usePlateWorkbench();
-  const clickTimerRef = useRef<number | null>(null);
   const slotKey = String(element.slotKey || '');
   const slotLocked = Boolean(element.slotLocked);
   const slot = slotMap[slotKey];
@@ -51,6 +51,7 @@ export function SlotChipElement(props: any) {
 
   const cls = [
     'slot-chip',
+    'plate-slot-chip',
     isMissing ? 'missing' : '',
     isUpdated ? 'updated' : '',
   ]
@@ -61,37 +62,26 @@ export function SlotChipElement(props: any) {
     <PlateElement
       {...props}
       as="span"
+      className={cls}
       attributes={{
         ...props.attributes,
         contentEditable: false,
         'data-slot-key': slotKey,
         'data-locked': slotLocked ? 'true' : undefined,
-      }}
-      className={cls}
-      title={tooltip}
-      onMouseDown={(e: React.MouseEvent) => {
-        e.preventDefault();
-        e.stopPropagation();
-      }}
-      onClick={(e: React.MouseEvent<HTMLSpanElement>) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const rect = e.currentTarget.getBoundingClientRect();
-        if (clickTimerRef.current) window.clearTimeout(clickTimerRef.current);
-        clickTimerRef.current = window.setTimeout(() => {
-          clickTimerRef.current = null;
-          callbacks.onSlotClick?.(slotKey, rect);
-        }, 210);
-      }}
-      onDoubleClick={(e: React.MouseEvent<HTMLSpanElement>) => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (clickTimerRef.current) {
-          window.clearTimeout(clickTimerRef.current);
-          clickTimerRef.current = null;
-        }
-        const rect = e.currentTarget.getBoundingClientRect();
-        callbacks.onSlotDblClick?.(slotKey, rect);
+        title: tooltip,
+        onMouseDown: (e: React.MouseEvent) => {
+          e.preventDefault();
+          e.stopPropagation();
+        },
+        onClick: (e: React.MouseEvent<HTMLSpanElement>) => {
+          e.preventDefault();
+          e.stopPropagation();
+          callbacks.onSlotClick?.(slotKey, e.currentTarget);
+        },
+        onDoubleClick: (e: React.MouseEvent<HTMLSpanElement>) => {
+          e.preventDefault();
+          e.stopPropagation();
+        },
       }}
     >
       {text}
@@ -112,28 +102,28 @@ export function CitationPillElement(props: any) {
     <PlateElement
       {...props}
       as="span"
+      className="cite-pill"
       attributes={{
         ...props.attributes,
         contentEditable: false,
         'data-ref-id': refId || undefined,
         'data-ref-code': refCode || undefined,
         'data-clause-no': clauseNo || undefined,
-      }}
-      className="cite-pill"
-      title="点击在右侧展开标准条款图谱与受影响段落透镜"
-      onMouseDown={(e: React.MouseEvent) => {
-        e.preventDefault();
-        e.stopPropagation();
-      }}
-      onClick={(e: React.MouseEvent) => {
-        e.preventDefault();
-        e.stopPropagation();
-        callbacks.onCiteClick?.({
-          refId,
-          refCode,
-          clauseNo,
-          rawText: label,
-        });
+        title: '点击在右侧展开标准条款图谱与受影响段落透镜',
+        onMouseDown: (e: React.MouseEvent) => {
+          e.preventDefault();
+          e.stopPropagation();
+        },
+        onClick: (e: React.MouseEvent) => {
+          e.preventDefault();
+          e.stopPropagation();
+          callbacks.onCiteClick?.({
+            refId,
+            refCode,
+            clauseNo,
+            rawText: label,
+          });
+        },
       }}
     >
       {label}
@@ -152,24 +142,28 @@ export function BlankInlineElement(props: any) {
     <PlateElement
       {...props}
       as="span"
+      className="blank-inline"
       attributes={{
         ...props.attributes,
         contentEditable: false,
         'data-blank': 'true',
         'data-missing-slot': slotKey || undefined,
-      }}
-      className="blank-inline"
-      title={slotKey ? `缺料留白槽位：${slotKey}（点击查看溯源或补录）` : '诚实缺料留白占位'}
-      onMouseDown={(e: React.MouseEvent) => {
-        e.preventDefault();
-        e.stopPropagation();
-      }}
-      onClick={(e: React.MouseEvent<HTMLSpanElement>) => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (slotKey) {
-          callbacks.onSlotDblClick?.(slotKey, e.currentTarget.getBoundingClientRect());
-        }
+        title: slotKey ? `待补参数：${slotKey}（点击编辑参数或查看溯源）` : '缺料留白占位',
+        onMouseDown: (e: React.MouseEvent) => {
+          e.preventDefault();
+          e.stopPropagation();
+        },
+        onClick: (e: React.MouseEvent<HTMLSpanElement>) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (slotKey) {
+            if (callbacks.onSlotClick) {
+              callbacks.onSlotClick(slotKey, e.currentTarget);
+            } else {
+              callbacks.onSlotDblClick?.(slotKey, e.currentTarget.getBoundingClientRect());
+            }
+          }
+        },
       }}
     >
       {label}

@@ -1260,7 +1260,7 @@
         "clause_no": "2.1",
         "title": "医疗建筑配建人防面积与战时医疗救护工程",
         "text": "新建民用建筑按不小于地上建筑面积的9%配建防空地下室，综合医院可结合建设人防急救医院/救护站，平时作地下车库使用。",
-        "commentary": "由 calc.py 确定性计算 civil_defense_area = above_ground_area × 9%。",
+        "commentary": "按地上建筑面积 × 9% 自动核算配建人防面积。",
         "pdf_pages": "§2.1",
         "modality": "mandatory"
       }

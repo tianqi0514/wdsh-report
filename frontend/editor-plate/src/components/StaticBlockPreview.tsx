@@ -1,4 +1,4 @@
-import React, { useMemo, useRef } from 'react';
+import React, { useMemo } from 'react';
 import katex from 'katex';
 import { MessageSquare } from 'lucide-react';
 import {
@@ -24,14 +24,15 @@ function formatLiveSlot(
     return {
       text: fallbackText || slotKey,
       isMissing: false,
-      tooltip: `${slotKey}（单击查全链路溯源 / 双击就地微编辑）`,
+      tooltip: `${slotKey}（点击编辑参数或查看全链路溯源）`,
     };
   }
   const isMissing =
     slot.value === null ||
     slot.value === undefined ||
     String(slot.value).trim() === '' ||
-    slot.status === 'missing';
+    slot.status === 'missing' ||
+    slot.status === 'waived';
   const unitRaw = String(slot.unit || '').trim();
   const unit = !unitRaw || unitRaw === '无' || unitRaw === '-' || unitRaw === '—' ? '' : unitRaw;
   let text = '';
@@ -49,7 +50,7 @@ function formatLiveSlot(
   return {
     text,
     isMissing,
-    tooltip: `${slot.label || slotKey} · 来源：${slot.source_file || '计算派生'}（单击查全链路溯源 / 双击就地微编辑）`,
+    tooltip: `${slot.label || slotKey} · 来源：${slot.source_file || '自动核算'}（点击编辑参数或查看全链路溯源）`,
   };
 }
 
@@ -114,7 +115,6 @@ export const StaticBlockPreview = React.memo(function StaticBlockPreview({
     findOpen,
     findQuery,
   } = usePlateWorkbench();
-  const slotClickTimerRef = useRef<number | null>(null);
   const locked = Boolean(block.locked);
   const effectiveHtml = htmlOverride !== undefined ? htmlOverride : (block.html_content || '');
 
@@ -197,7 +197,7 @@ export const StaticBlockPreview = React.memo(function StaticBlockPreview({
         const slot = slotMap[sk];
         const isUpdated = changedSlotKeys.has(sk);
         const { text, isMissing, tooltip } = formatLiveSlot(slot, String(node.fallbackText || ''), sk);
-        const cls = ['slot-chip', isMissing ? 'missing' : '', isUpdated ? 'updated' : '']
+        const cls = ['slot-chip', 'plate-slot-chip', isMissing ? 'missing' : '', isUpdated ? 'updated' : '']
           .filter(Boolean)
           .join(' ');
         return (
@@ -210,21 +210,11 @@ export const StaticBlockPreview = React.memo(function StaticBlockPreview({
             onClick={(e) => {
               e.preventDefault();
               e.stopPropagation();
-              const rect = e.currentTarget.getBoundingClientRect();
-              if (slotClickTimerRef.current) window.clearTimeout(slotClickTimerRef.current);
-              slotClickTimerRef.current = window.setTimeout(() => {
-                slotClickTimerRef.current = null;
-                callbacks.onSlotClick?.(sk, rect);
-              }, 210);
+              callbacks.onSlotClick?.(sk, e.currentTarget);
             }}
             onDoubleClick={(e) => {
               e.preventDefault();
               e.stopPropagation();
-              if (slotClickTimerRef.current) {
-                window.clearTimeout(slotClickTimerRef.current);
-                slotClickTimerRef.current = null;
-              }
-              callbacks.onSlotDblClick?.(sk, e.currentTarget.getBoundingClientRect());
             }}
           >
             {text}
@@ -269,7 +259,11 @@ export const StaticBlockPreview = React.memo(function StaticBlockPreview({
               if (sk) {
                 e.preventDefault();
                 e.stopPropagation();
-                callbacks.onSlotDblClick?.(sk, e.currentTarget.getBoundingClientRect());
+                if (callbacks.onSlotClick) {
+                  callbacks.onSlotClick(sk, e.currentTarget);
+                } else {
+                  callbacks.onSlotDblClick?.(sk, e.currentTarget.getBoundingClientRect());
+                }
               }
             }}
           >

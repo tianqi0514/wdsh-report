@@ -43,7 +43,7 @@ export interface HostCallbacks {
     }
   ) => Promise<boolean | void> | boolean | void;
   onAuthExpired?: () => void;
-  onSlotClick?: (slotKey: string, rect?: DOMRect) => void;
+  onSlotClick?: (slotKey: string, anchorEl?: HTMLElement | DOMRect) => void;
   onSlotDblClick?: (slotKey: string, rect?: DOMRect) => void;
   onCiteClick?: (info: {
     refId: string;

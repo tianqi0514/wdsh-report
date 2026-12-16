@@ -580,7 +580,7 @@ function TableActionToolbar({ element }: { element: any }) {
         type="button"
         className={`ptb-btn ${canMerge ? 'ptb-accent' : ''}`}
         onMouseDown={runTableOp('merge')}
-        title="合并框选单元格 (colspan/rowspan)"
+        title="合并框选单元格"
       >
         <Merge size={11} /> 合并单元格
       </button>
@@ -734,15 +734,18 @@ export function InlineEquationElement(props: any) {
     <PlateElement
       {...props}
       as="span"
-      attributes={{ ...props.attributes, contentEditable: false }}
       className="plate-inline-math"
-      title={readOnly ? tex : `行内公式：${tex}（点击修改）`}
-      onClick={(e: React.MouseEvent) => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (readOnly || editing) return;
-        setDraft(tex);
-        setEditing(true);
+      attributes={{
+        ...props.attributes,
+        contentEditable: false,
+        title: readOnly ? tex : `行内公式：${tex}（点击修改）`,
+        onClick: (e: React.MouseEvent) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (readOnly || editing) return;
+          setDraft(tex);
+          setEditing(true);
+        },
       }}
     >
       {editing && !readOnly ? (

@@ -164,7 +164,7 @@ def _extract_c1_area_data(tables: List[Dict[str, Any]], vitals: Dict[str, Any]) 
         if above is not None and under is not None:
             subtitle += f"（地上 {above:,.0f} m² · 地下 {under:,.0f} m²）"
     else:
-        subtitle = "建筑面积槽位尚未完善（补齐地上/地下建面后自动生成构成图）"
+        subtitle = "建筑面积参数尚未完善（补齐地上/地下建面后自动生成构成图）"
     return {
         "id": "C1",
         "fig_no": "图 3-1",
@@ -204,9 +204,9 @@ def _extract_c2_investment_data(tables: List[Dict[str, Any]], vitals: Dict[str, 
     total_inv = parse_numeric(vitals.get("total_investment")) or sum(x["value"] for x in items)
     if items and total_inv and total_inv > 0:
         yi = total_inv / 10000.0
-        subtitle = f"估算总投资 {total_inv:,.2f} 万元（约 {yi:.2f} 亿元）· 0 误差闭合"
+        subtitle = f"估算总投资 {total_inv:,.2f} 万元（约 {yi:.2f} 亿元）"
     else:
-        subtitle = "投资估算槽位尚未完善（补齐工程费与其他费后自动生成构成图）"
+        subtitle = "投资估算参数尚未完善（补齐工程费与其他费后自动生成构成图）"
     return {
         "id": "C2",
         "fig_no": "图 7-1",
@@ -582,7 +582,7 @@ def _render_c1(data: Dict[str, Any], with_png: bool = True) -> Tuple[str, Option
 
     items: List[Dict[str, Any]] = data.get("items") or []
     if not items:
-        _draw_empty_state(cv, "在左侧导入设计提资或填写地上/地下建筑面积后，图表将 0 误差实时更新。")
+        _draw_empty_state(cv, "在左侧导入设计提资或填写地上/地下建筑面积后，图表将自动实时更新。")
         return cv.finalize_svg(), (cv.finalize_png() if with_png else None)
 
     # Legend top-right
@@ -669,7 +669,7 @@ def _render_c2(data: Dict[str, Any], with_png: bool = True) -> Tuple[str, Option
         cv.rect(rx, bar_y, rw, 12, fill="#EFF4F8", rx=4.0)
         cv.rect(rx, bar_y, max(4.0, rw * (pct / 100.0)), 12, fill=it["color"], rx=4.0)
 
-    cv.text(rx, CHART_H - 22, "口径依据：CECA/GC 1-2015 与 calc.py 确定性核算（含 5% 基本预备费）", size=10.0, color=COLOR_MUTED)
+    cv.text(rx, CHART_H - 22, "注：依据 CECA/GC 1-2015 投资估算规范及项目核定参数自动绘制（含 5% 基本预备费）", size=10.0, color=COLOR_MUTED)
     return cv.finalize_svg(), (cv.finalize_png() if with_png else None)
 
 
@@ -764,7 +764,7 @@ def _render_c3(data: Dict[str, Any], with_png: bool = True) -> Tuple[str, Option
         cv.rect(px0, top_y + 4, pill_w, 24, fill="#EEF5F9", stroke="#B6CEDE", stroke_width=1.0, rx=6.0)
         cv.text(px0 + pill_w / 2.0, top_y + 20, pill_txt, size=10.5, color="#1E3A5F", bold=True, anchor="middle")
 
-    cv.text(left_x, CHART_H - 12, "单位：万元（基准折现率 5.00%，由 calc.py 确定性计算引擎 0 误差绘制）", size=9.5, color=COLOR_MUTED)
+    cv.text(left_x, CHART_H - 12, "注：单位为万元，基准折现率 5.00%，数据依据项目核定估算参数自动绘制", size=9.5, color=COLOR_MUTED)
     return cv.finalize_svg(), (cv.finalize_png() if with_png else None)
 
 

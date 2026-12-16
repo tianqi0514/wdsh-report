@@ -145,7 +145,7 @@
         const inv = Number(vitals.total_investment);
         parts.push(inv >= 10000 ? `${(inv / 10000).toFixed(2)}亿` : `${Math.round(inv)}万`);
       }
-      projSub = parts.join(' · ') || project.pack_id || 'STANDARD_JSONL_RUNTIME_V1';
+      projSub = parts.join(' · ') || project.pack_id || '标准规范图谱包';
     }
 
     // Standards map (merge rawAtlas.standards + loaded_packs + clause standards)
@@ -1176,7 +1176,7 @@
           w: 176,
           h: 42,
           label: `⊞ ${trunc(item.data.slot_key, 16)}`,
-          subtitle: '联动参数槽位',
+          subtitle: '联动工程参数',
           data: item.data,
         });
       }
@@ -1187,7 +1187,7 @@
           source: viaEv ? viaEv.id : pid,
           target: item.id,
           type: item.kind === 'chapter' ? 'SUPPORTS_REPORT_SECTION' : 'CHECK_SLOT',
-          label: item.kind === 'chapter' ? '适用章节' : '校验槽位',
+          label: item.kind === 'chapter' ? '适用章节' : '校验参数',
           color: item.kind === 'chapter' ? '#A78BFA' : '#F59E6C',
           subtle: true,
         });
@@ -1203,7 +1203,7 @@
         { x: xCol1, label: '01 · 规范本体' },
         { x: xCol2, label: '02 · 核心条款 / 强条' },
         { x: xCol3, label: '03 · 说明 · 附表 · 公式' },
-        { x: xCol4, label: '04 · 适用章节 & 槽位' },
+        { x: xCol4, label: '04 · 适用章节 & 参数' },
       ],
     };
   }
@@ -1582,7 +1582,7 @@
           ${ATLAS.mode === 'constellation' ? `<button type="button" class="sg-act-btn" data-sg-focus-std="${escAttr(cl.standard_code)}" data-sg-focus-clause="${escAttr(cl.clause_no || '')}">🎯 条款拓扑</button>` : ''}
         </div>
         <div class="sg-drawer-sec">
-          <div class="sg-drawer-sec-title">📜 权威条文原文（sources.jsonl）</div>
+          <div class="sg-drawer-sec-title">📜 权威条文原文</div>
           <div class="sg-drawer-quote">${escHtml(cl.text || cl.summary || '暂无正文摘录')}</div>
         </div>
         ${fms.length ? `
@@ -1640,7 +1640,7 @@
           <div class="sg-formula-expr">${escHtml(fm.linear_expression || fm.expression || fm.formula || '—')}</div>
           ${fm.project_eval_hint
             ? `<div class="sg-eval-hint">⚡ ${escHtml(fm.project_eval_hint)}</div>`
-            : `<div class="sg-drawer-sub" style="margin-top:6px;">补充对应项目参数槽位后将自动实时估算参考值</div>`}
+            : `<div class="sg-drawer-sub" style="margin-top:6px;">补充对应项目参数后将自动实时估算参考值</div>`}
         </div>
         ${vars.length ? `
           <div class="sg-drawer-sec">
@@ -1729,7 +1729,7 @@
     const d = node.data || {};
     drawer.innerHTML = `
       <div class="sg-drawer-hero">
-        <div class="sg-drawer-kicker">${node.kind === 'slot' ? '⊞ 联动参数槽位' : (node.kind === 'commentary' ? '💬 条文说明' : '⚠ 适用条件与例外')}</div>
+        <div class="sg-drawer-kicker">${node.kind === 'slot' ? '⊞ 联动工程参数' : (node.kind === 'commentary' ? '💬 条文说明' : '⚠ 适用条件与例外')}</div>
         <div class="sg-drawer-title">${escHtml(node.label)}</div>
       </div>
       <div class="sg-drawer-quote">${escHtml(d.text || d.slot_key || node.subtitle || '')}</div>
@@ -1780,17 +1780,41 @@
     if (!stage || !ATLAS.layout) return;
     const rect = stage.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
-    // Reserve breathing room for top floating filter bar (52px) & bottom zoom/legend dock (48px)
-    const padTop = 52;
-    const padBottom = 48;
-    const padSide = 22;
-    const availW = Math.max(240, rect.width - padSide * 2);
-    const availH = Math.max(220, rect.height - padTop - padBottom);
-    const scaleX = availW / ATLAS.layout.width;
-    const scaleY = availH / ATLAS.layout.height;
-    ATLAS.scale = Math.max(0.5, Math.min(1.15, Math.min(scaleX, scaleY)));
-    ATLAS.tx = padSide + (availW - ATLAS.layout.width * ATLAS.scale) / 2;
-    ATLAS.ty = padTop + (availH - ATLAS.layout.height * ATLAS.scale) / 2;
+    // Compute ACTUAL rendered node bounding box so NO node (e.g., CH01–CH05) can ever clip on any edge!
+    const nodes = Array.isArray(ATLAS.layout.nodes) ? ATLAS.layout.nodes : [];
+    let minX = 0;
+    let minY = 0;
+    let maxX = ATLAS.layout.width || 1280;
+    let maxY = ATLAS.layout.height || 760;
+    if (nodes.length) {
+      minX = Infinity;
+      minY = Infinity;
+      maxX = -Infinity;
+      maxY = -Infinity;
+      nodes.forEach((n) => {
+        const hw = n.w ? n.w / 2 : (n.r || 54);
+        const hh = n.h ? n.h / 2 : (n.r || 54);
+        if (n.x - hw < minX) minX = n.x - hw;
+        if (n.x + hw > maxX) maxX = n.x + hw;
+        if (n.y - hh < minY) minY = n.y - hh;
+        if (n.y + hh > maxY) maxY = n.y + hh;
+      });
+      if (Array.isArray(ATLAS.layout.columnHeaders) && ATLAS.layout.columnHeaders.length) {
+        minY = Math.min(minY, 8);
+      }
+    }
+    const contentW = Math.max(120, maxX - minX);
+    const contentH = Math.max(120, maxY - minY);
+    const padTop = 58;
+    const padBottom = 56;
+    const padSide = 30;
+    const availW = Math.max(220, rect.width - padSide * 2);
+    const availH = Math.max(200, rect.height - padTop - padBottom);
+    const scaleX = availW / contentW;
+    const scaleY = availH / contentH;
+    ATLAS.scale = Math.max(0.42, Math.min(1.15, Math.min(scaleX, scaleY)));
+    ATLAS.tx = padSide + (availW - contentW * ATLAS.scale) / 2 - minX * ATLAS.scale;
+    ATLAS.ty = padTop + (availH - contentH * ATLAS.scale) / 2 - minY * ATLAS.scale;
     applyTransform();
   }
 
@@ -1838,6 +1862,7 @@
 
           <div class="sg-atlas-head-right">
             <select id="sg-atlas-std-select" class="sg-std-select" title="切换聚焦标准"></select>
+            <button type="button" class="sg-drawer-toggle-btn" id="sg-drawer-toggle" title="展开/收起条款详情抽屉">详情 ▸</button>
             <button type="button" class="sg-close-btn" id="sg-atlas-close" title="关闭 (Esc)">✕ 关闭</button>
           </div>
         </header>
@@ -1862,7 +1887,8 @@
               <button type="button" class="sg-zoom-btn sg-zoom-txt" id="sg-zoom-reset" title="重置视图">↺ 重置</button>
             </div>
 
-            <div class="sg-legend-bar">
+            <button type="button" class="sg-legend-toggle-btn" id="sg-legend-toggle" title="显示或隐藏节点图例">图例 ▾</button>
+            <div class="sg-legend-bar" id="sg-legend-bar">
               <span><i style="background:#F5B841;"></i>全文强规</span>
               <span><i style="background:#E87A52;"></i>地方标准</span>
               <span><i style="background:#6FA3B8;"></i>现行国标</span>
@@ -1874,6 +1900,10 @@
           </div>
 
           <aside class="sg-atlas-drawer" id="sg-atlas-drawer">
+            <div class="sg-drawer-mobile-head">
+              <span>节点详情与权威原文</span>
+              <button type="button" class="sg-close-btn" id="sg-drawer-close" style="padding:3px 10px;">✕ 收起</button>
+            </div>
             <div class="sg-atlas-drawer-body" id="sg-atlas-drawer-body"></div>
           </aside>
         </div>
@@ -1893,6 +1923,21 @@
 
       if (target.closest('#sg-atlas-close')) {
         close();
+        return;
+      }
+      if (target.closest('#sg-drawer-toggle')) {
+        const dr = document.getElementById('sg-atlas-drawer');
+        if (dr) dr.classList.toggle('drawer-open');
+        return;
+      }
+      if (target.closest('#sg-drawer-close')) {
+        const dr = document.getElementById('sg-atlas-drawer');
+        if (dr) dr.classList.remove('drawer-open');
+        return;
+      }
+      if (target.closest('#sg-legend-toggle')) {
+        const lg = document.getElementById('sg-legend-bar');
+        if (lg) lg.classList.toggle('legend-open');
         return;
       }
       const modeBtn = target.closest('[data-sg-set-mode]');
@@ -1995,7 +2040,7 @@
 
     stage.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
-      if (e.target && e.target.closest && e.target.closest('.sg-filter-bar, .sg-zoom-dock, .sg-legend-bar')) return;
+      if (e.target && e.target.closest && e.target.closest('.sg-filter-bar, .sg-zoom-dock, .sg-legend-bar, .sg-legend-toggle-btn')) return;
       ATLAS.isDragging = true;
       ATLAS.dragMoved = false;
       ATLAS.dragStartX = e.clientX;
@@ -2040,7 +2085,10 @@
       if (ATLAS.dragMoved) return;
       const nodeEl = e.target && e.target.closest ? e.target.closest('.sg-node') : null;
       if (nodeEl) {
-        selectNode(nodeEl.getAttribute('data-node-id'));
+        selectNode(nodeEl.getAttribute('data-node-id'), { openDrawer: true });
+      } else {
+        const dr = document.getElementById('sg-atlas-drawer');
+        if (dr) dr.classList.remove('drawer-open');
       }
     });
 
@@ -2052,6 +2100,10 @@
       if (node && node.kind === 'standard' && ATLAS.mode === 'constellation') {
         focusStandardTopology(node.data.standard_code, '');
       }
+    });
+
+    window.addEventListener('resize', () => {
+      if (ATLAS.open) fitCanvas();
     });
 
     return modal;
@@ -2084,7 +2136,7 @@
     }
   }
 
-  function selectNode(nodeId) {
+  function selectNode(nodeId, opts = {}) {
     ATLAS.selectedNodeId = nodeId || null;
     const svg = document.getElementById('sg-atlas-svg');
     if (svg) {
@@ -2093,6 +2145,10 @@
       });
     }
     renderDrawer();
+    if (opts.openDrawer && ATLAS.selectedNodeId) {
+      const dr = document.getElementById('sg-atlas-drawer');
+      if (dr) dr.classList.add('drawer-open');
+    }
   }
 
   function renderStage(opts = {}) {
@@ -2184,6 +2240,10 @@
     ATLAS.open = true;
 
     modal.classList.add('open');
+    const dr = document.getElementById('sg-atlas-drawer');
+    if (dr) dr.classList.remove('drawer-open');
+    const lg = document.getElementById('sg-legend-bar');
+    if (lg) lg.classList.remove('legend-open');
     syncControlsUi();
     renderStage({ fit: true });
 

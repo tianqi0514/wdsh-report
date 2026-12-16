@@ -444,10 +444,10 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
         add_input("renewable_subsidy_rate", "新能源与财政", "市级新能源补助比例", 0.30 if bj1309 else 0.0, "%", FMT_PCT, True, "京发改〔2023〕1309号（采纳后为 30%）")
         add_input("public_grant_per_student", "新能源与财政", "生均公用经费基准", 0.28, "万元/生·年", FMT_DEC2, True, "北京市公办中学财政运维基准")
         if use_real_op:
-            add_input("annual_operating_cost", "新能源与财政", "实测年运维经费", real_op_v, "万元/年", FMT_MONEY, True, "优先采用项目实测年运维经费（对齐 calc.py T5/C3 口径）")
+            add_input("annual_operating_cost", "新能源与财政", "实测年运维经费", real_op_v, "万元/年", FMT_MONEY, True, "优先采用项目实测年运维经费（与财务现金流测算表口径一致）")
         add_input("energy_saving_rate", "新能源与财政", "新能源年综合节费率", 0.12, "%", FMT_PCT, True, "地源热泵/光伏年节电节费率 12%")
         if use_real_sav:
-            add_input("annual_energy_saving", "新能源与财政", "实测新能源年节电节费", real_sav_v, "万元/年", FMT_MONEY, True, "优先采用项目实测年节电节费（对齐 calc.py T5/C3 口径）")
+            add_input("annual_energy_saving", "新能源与财政", "实测新能源年节电节费", real_sav_v, "万元/年", FMT_MONEY, True, "优先采用项目实测年节电节费（与财务现金流测算表口径一致）")
         add_input("discount_rate", "财务基准参数", "基准折现率 (ic)", 0.05, "%", FMT_PCT, True, "政府投资项目折现基准 5.00%")
 
         if is_nine_year_school:
@@ -487,7 +487,7 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
             ("1", "丙类多层标准厂房", "地上", f"={p_ref['factory_area']}", "首层高≥7.2m、活荷载≥8kN/m²，大柱网预留吊装（GB 55001/55037）"),
             ("2", "研发中试与产业办公楼", "地上", f"={p_ref['rd_office_area']}", "高精尖企业研发中试与总部办公空间（纳入可租赁面积）"),
             ("3", "园区配套服务设施", "地上", f"={p_ref['support_area']}", "员工餐厅、展厅、物业服务中心（严控 ≤7% 行政配套红线）"),
-            ("4", "其他产业辅助用房（差额闭合项）", "地上", f"=MAX(0,{ab_ref}-{p_ref['factory_area']}-{p_ref['rd_office_area']}-{p_ref['support_area']})", "危废暂存库、连廊及公用工程地上用房（确保 0 误差闭合）"),
+            ("4", "其他产业辅助用房（差额闭合项）", "地上", f"=MAX(0,{ab_ref}-{p_ref['factory_area']}-{p_ref['rd_office_area']}-{p_ref['support_area']})", "危废暂存库、连廊及公用工程地上用房（与地上建面合计一致）"),
         ]
     elif pack_id == "hospital":
         weights_h = [
@@ -542,7 +542,7 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
     ws3.cell(row=r3, column=4, value=f"=SUM(D{ab_start}:D{r3 - 1})").number_format = FMT_MONEY
     ws3.cell(row=r3, column=5, value=f"=IF($D${r3}>0,D{r3}/$D${r3},0)").number_format = FMT_PCT
     ws3.cell(row=r3, column=6, value=f"=IF({scale_ref}>0,D{r3}/{scale_ref},0)").number_format = FMT_DEC2
-    ws3.cell(row=r3, column=7, value="与规划地上计容建筑面积 0 误差闭合")
+    ws3.cell(row=r3, column=7, value="与规划地上计容建筑面积一致")
     _style_row(ws3, r3, 7, kind="subtotal", right_cols={4, 5, 6}, center_cols={1, 3})
     r3 += 1
 
@@ -585,7 +585,7 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
     ws3.cell(row=r3, column=4, value=f"=SUM(D{un_start}:D{r3 - 1})").number_format = FMT_MONEY
     ws3.cell(row=r3, column=5, value=f"=IF($D${r3}>0,D{r3}/$D${r3},0)").number_format = FMT_PCT
     ws3.cell(row=r3, column=6, value=f"=IF({scale_ref}>0,D{r3}/{scale_ref},0)").number_format = FMT_DEC2
-    ws3.cell(row=r3, column=7, value="与方案设计地下建筑面积 0 误差闭合")
+    ws3.cell(row=r3, column=7, value="与方案设计地下建筑面积一致")
     _style_row(ws3, r3, 7, kind="subtotal", right_cols={4, 5, 6}, center_cols={1, 3})
     r3 += 1
 
@@ -595,7 +595,7 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
     ws3.cell(row=r3, column=4, value=f"=D{ab_sub_row}+D{un_sub_row}").number_format = FMT_MONEY
     ws3.cell(row=r3, column=5, value=f"=IF($D${r3}>0,D{r3}/$D${r3},0)").number_format = FMT_PCT
     ws3.cell(row=r3, column=6, value=f"=IF({scale_ref}>0,D{r3}/{scale_ref},0)").number_format = FMT_DEC2
-    ws3.cell(row=r3, column=7, value="地上小计 + 地下小计 = 总建筑面积（0 误差）")
+    ws3.cell(row=r3, column=7, value="地上小计与地下小计之和与总建筑面积一致")
     _style_row(ws3, r3, 7, kind="total", right_cols={4, 5, 6}, center_cols={1, 3})
 
     # =========================================================================
@@ -711,7 +711,7 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
     ws4.cell(row=t3_cont_row, column=4, value=f"=IF($C${t3_tot_row}>0,C{t3_cont_row}/$C${t3_tot_row},0)").number_format = FMT_PCT
     ws4.cell(row=t3_cont_row, column=5, value=f"=IF({tot_area_ref}>0,C{t3_cont_row}*10000/{tot_area_ref},0)").number_format = FMT_MONEY
     ws4.cell(row=t3_cont_row, column=6, value=f"=IF({scale_ref}>0,C{t3_cont_row}/{scale_ref},0)").number_format = FMT_MONEY
-    ws4.cell(row=t3_cont_row, column=7, value="按前期各部分工程及费用之和 × 5% 确定性计取")
+    ws4.cell(row=t3_cont_row, column=7, value="按前期各部分工程及费用之和 × 5% 计取")
     _style_row(ws4, t3_cont_row, 7, kind="subtotal", right_cols={3, 4, 5, 6}, center_cols={1})
 
     # Total investment row
@@ -722,7 +722,7 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
     ws4.cell(row=t3_tot_row, column=4, value=f"=IF($C${t3_tot_row}>0,C{t3_tot_row}/$C${t3_tot_row},0)").number_format = FMT_PCT
     ws4.cell(row=t3_tot_row, column=5, value=f"=IF({tot_area_ref}>0,C{t3_tot_row}*10000/{tot_area_ref},0)").number_format = FMT_MONEY
     ws4.cell(row=t3_tot_row, column=6, value=f"=IF({scale_ref}>0,C{t3_tot_row}/{scale_ref},0)").number_format = FMT_MONEY
-    ws4.cell(row=t3_tot_row, column=7, value="CECA/GC 1-2015 · 与 Sheet 1 参数总览及全篇报告 0 误差闭合")
+    ws4.cell(row=t3_tot_row, column=7, value="依据 CECA/GC 1-2015 汇总，与 Sheet 1 参数总览及全篇报告一致")
     _style_row(ws4, t3_tot_row, 7, kind="total", right_cols={3, 4, 5, 6}, center_cols={1})
 
     t3_tot_ref = _abs_sref(S4, "C", t3_tot_row)
@@ -1196,7 +1196,7 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
             ("6", "容积率", "—", f"={p_ref['far']}", FMT_DEC2, "工业项目一般 ≥1.20", "自然资发〔2023〕72号", '=IF(D10>=1.2,"符合 (≥1.20集约)","低于1.20下限需复核")'),
             ("7", "行政办公及配套用地占比", "%", f"=IF(ISBLANK({p_ref['admin_land_ratio_pct']}),\"\",{p_ref['admin_land_ratio_pct']})", FMT_PCT, "刚性红线 ≤7.00%", "自然资发〔2023〕72号", f'=IF(ISBLANK({p_ref["admin_land_ratio_pct"]}),"待补充",IF(D11<=0.07,"符合 (≤7%红线)","超7%红线不合规"))'),
             ("8", "建筑控制高度", "m", f"=IF(ISBLANK({p_ref['building_height']}),\"\",{p_ref['building_height']})", FMT_DEC2, "丙类多层厂房控高 ≤24m", "GB 55037-2022", f'=IF(ISBLANK({p_ref["building_height"]}),"待补充",IF(D12<=24,"符合 (≤24m)","高层厂房需加强防火"))'),
-            ("9", "估算总投资", "万元", f"={t3_tot_ref}", FMT_MONEY, "建安+市政配套+其他+5%预备费", "CECA/GC 1-2015", '=IF(D13>0,"0误差闭合","待补充")'),
+            ("9", "估算总投资", "万元", f"={t3_tot_ref}", FMT_MONEY, "建安+市政配套+其他+5%预备费", "CECA/GC 1-2015", '=IF(D13>0,"已核算","待补充")'),
             ("10", "亩均投资强度", "万元/亩", f"={p_ref['investment_intensity']}", FMT_MONEY, "一线/先进制造园区 ≥300", "自然资发〔2023〕72号", '=IF(D14>=300,"达标 (≥300万/亩)","低于300万/亩需复核")'),
             ("11", "拟申请地方政府专项债", "万元", f"={p_ref['special_bond_amount']}", FMT_MONEY, "资本金比例 ≥20%", "财预〔2020〕94号", '=IF(D15<=D13*0.8,"资本金比例合规","资本金不足20%")'),
             ("12", "专项债本息覆盖倍数 (DSCR)", "倍", f"={p_ref['dscr']}", FMT_DSCR, "刚性要求 ≥1.20×", "财预〔2020〕94号", '=IF(D16>=1.2,"达标 (≥1.20×)","未达标 (<1.20×预警)")'),
@@ -1213,7 +1213,7 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
             ("6", "容积率", "—", f"={p_ref['far']}", FMT_DEC2, "常规 1.0–2.5", "规划条件", '=IF(D10<=0,"待补充",IF(D10<=2.5,"符合","高密度需院感交通论证"))'),
             ("7", "配建人防工程面积", "m²", f"={p_ref['civil_defense_area']}", FMT_MONEY, "≥地上建面 × 9%", "京人防发〔2020〕106号", f'=IF(D11>={p_ref["above_ground_area"]}*0.09-0.1,"符合 (9%达标)","不足9%红线")'),
             ("8", "大型医疗设备购置费", "万元", f"={p_ref['medical_equip_cost']}", FMT_MONEY, "乙类设备许可单列", "投资估算单列口径", '=IF(D12>0,"已单列","待补充")'),
-            ("9", "估算总投资", "万元", f"={t3_tot_ref}", FMT_MONEY, "建安+设备+其他+5%预备费", "CECA/GC 1-2015", '=IF(D13>0,"0误差闭合","待补充")'),
+            ("9", "估算总投资", "万元", f"={t3_tot_ref}", FMT_MONEY, "建安+设备+其他+5%预备费", "CECA/GC 1-2015", '=IF(D13>0,"已核算","待补充")'),
             ("10", "财务内部收益率 (FIRR)", "%", f"={p_ref['firr']}", FMT_PCT, "基准折现率 5.00%", "12年期全投资现金流", '=IF(D14>=0.05,"财务可行 (≥5%)","公益性需财政补助")'),
             ("11", "财务净现值 FNPV(5%)", "万元", f"={p_ref['fnpv']}", FMT_MONEY, "≥0 万元", "12年期全投资现金流", '=IF(D15>=0,"净现值为正","需财政补助兜底")'),
         ]
@@ -1229,7 +1229,7 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
             ("8", "容积率", "—", f"={p_ref['far']}", FMT_DEC2, "教育用地常规 ≤1.20", "规划条件", '=IF(D12<=0,"待补充",IF(D12<=1.2,"符合","超常规需专题论证"))'),
             ("9", "建筑控制高度", "m", f"=IF(ISBLANK({p_ref['building_height']}),\"\",{p_ref['building_height']})", FMT_DEC2, "中学教学用房 ≤5层/24m", "GB 50099-2011 §4.3.2", f'=IF(ISBLANK({p_ref["building_height"]}),"待补充",IF(D13<=24,"符合 (≤24m)","超控高需核查"))'),
             ("10", "配建人防工程面积", "m²", f"={p_ref['civil_defense_area']}", FMT_MONEY, "≥地上建面 × 9%", "京人防发〔2020〕106号", f'=IF(D14>={p_ref["above_ground_area"]}*0.09-0.1,"符合 (9%达标)","不足9%红线")'),
-            ("11", "估算总投资", "万元", f"={t3_tot_ref}", FMT_MONEY, "工程费+其他费+5%预备费", "CECA/GC 1-2015", '=IF(D15>0,"0误差闭合","待补充")'),
+            ("11", "估算总投资", "万元", f"={t3_tot_ref}", FMT_MONEY, "工程费+其他费+5%预备费", "CECA/GC 1-2015", '=IF(D15>0,"已核算","待补充")'),
             ("12", "新能源 30% 市级补助", "万元", f"={p_ref['renewable_subsidy']}", FMT_MONEY, "新能源投资 × 30%", "京发改〔2023〕1309号", '=IF(D16>0,"可申报30%市级补助","未触发或待补投资")'),
         ]
 
@@ -1404,7 +1404,7 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
             ws8,
             n8,
             f"{proj['name']} — 多方案技术经济比选分析表（What-If 沙盘）",
-            "基准方案联动 Sheet 1 单一真相源，各比选方案差值与变动率全部采用活公式（=D5-C5 / =IF(C5<>0,(D5-C5)/C5,0)）自动核算。",
+            "基准方案联动 Sheet 1 基准参数口径，各比选方案差值与变动率全部采用活公式（=D5-C5 / =IF(C5<>0,(D5-C5)/C5,0)）自动核算。",
         )
         _write_table_headers(ws8, 4, s8_headers)
         ws8.freeze_panes = "A5"

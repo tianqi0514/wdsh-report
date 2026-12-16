@@ -2470,12 +2470,12 @@ def build_review_brief(db: WorkbenchDB, project_id: str) -> Dict[str, Any]:
     else:
         lines.append("- 尚未触发 DeepSeek Reasoner 独立盲审（可在右侧「双核复核」一键运行）。")
 
-    lines.extend(["", "## 二、V1–V10 确定性硬伤扫描结果"])
+    lines.extend(["", "## 二、V1–V10 专项合规核查结果"])
     if lint_res["findings"]:
         for f in lint_res["findings"]:
             lines.append(f"- **[{f['rule_id']} / {f['severity']}]** ({f['chapter_id']}) {f['title']} — {f['detail']}")
     else:
-        lines.append("- V1–V10 全部 10 项确定性门禁 0 硬伤通过。")
+        lines.append("- V1–V10 全部 10 项合规核查规则均已通过。")
 
     lines.extend(["", "## 三、关键数值与 ±10% 敏感性分析 Top 5"])
     if sensitivity:

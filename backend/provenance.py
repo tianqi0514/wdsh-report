@@ -165,7 +165,7 @@ def _build_pack_formulas(
                     parts.append(f"{_fmt(m_cls)} × {_fmt(m_per)}")
                 stu_sub = f"{' + '.join(parts)} = {_fmt(tot_stu)} 人"
             else:
-                stu_sub = "上游参数待补充（缺失传播）"
+                stu_sub = "上游参数待补充"
         else:
             stu_inputs = ["class_count", "students_per_class"]
             stu_expr = "class_count * students_per_class"
@@ -173,7 +173,7 @@ def _build_pack_formulas(
             stu_sub = (
                 f"{_fmt(cls_cnt)} × {_fmt(stu_per)} = {_fmt(tot_stu)} 人"
                 if (cls_cnt is not None and stu_per is not None and tot_stu is not None)
-                else "上游参数待补充（缺失传播）"
+                else "上游参数待补充"
             )
 
         specs = [
@@ -207,7 +207,7 @@ def _build_pack_formulas(
                 "substituted_expr": (
                     f"(2.9 + 0.6) × {_fmt(cls_cnt)} = {_fmt(staff)} 人"
                     if (cls_cnt is not None and staff is not None)
-                    else "上游参数待补充（缺失传播）"
+                    else "上游参数待补充"
                 ),
                 "inputs": ["class_count"],
                 "standard_ref": {"code": "京编办中小学编制标准", "clause": "核定口径", "title": "北京市中小学教职工编制配置标准"},
@@ -225,7 +225,7 @@ def _build_pack_formulas(
                 "substituted_expr": (
                     f"{_fmt(above_a)} + {_fmt(under_a)} = {_fmt(tot_a)} m²"
                     if (above_a is not None and under_a is not None and tot_a is not None)
-                    else "上游参数待补充（缺失传播）"
+                    else "上游参数待补充"
                 ),
                 "inputs": ["above_ground_area", "underground_area"],
                 "standard_ref": {"code": "发改投资规〔2023〕304号", "clause": "第五章", "title": "政府投资项目可行性研究报告编写通用大纲"},
@@ -243,7 +243,7 @@ def _build_pack_formulas(
                 "substituted_expr": (
                     f"{_fmt(above_a)} / {_fmt(site_a)} = {_fmt(far_v)}"
                     if (above_a is not None and site_a is not None and far_v is not None)
-                    else "上游参数待补充（缺失传播）"
+                    else "上游参数待补充"
                 ),
                 "inputs": ["above_ground_area", "site_area"],
                 "standard_ref": {"code": "GB 50099-2011", "clause": "4.2.3", "title": "中小学校设计规范"},
@@ -265,7 +265,7 @@ def _build_pack_formulas(
                 "substituted_expr": (
                     f"{_fmt(site_a)} / {_fmt(tot_stu)} = {_fmt(lps)} m²/人"
                     if (site_a is not None and tot_stu is not None and lps is not None)
-                    else "上游参数待补充（缺失传播）"
+                    else "上游参数待补充"
                 ),
                 "inputs": ["site_area", "total_students"],
                 "standard_ref": {"code": "GB 50099-2011", "clause": "4.1.2", "title": "中小学校设计规范"},
@@ -287,7 +287,7 @@ def _build_pack_formulas(
                 "substituted_expr": (
                     f"{_fmt(above_a)} / {_fmt(tot_stu)} = {_fmt(aps)} m²/人"
                     if (above_a is not None and tot_stu is not None and aps is not None)
-                    else "上游参数待补充（缺失传播）"
+                    else "上游参数待补充"
                 ),
                 "inputs": ["above_ground_area", "total_students"],
                 "standard_ref": {"code": "GB 50099-2011", "clause": "5.1.1", "title": "中小学校设计规范"},
@@ -309,7 +309,7 @@ def _build_pack_formulas(
                 "substituted_expr": (
                     f"{_fmt(above_a)} × 9% = {_fmt(cd_a)} m²"
                     if (above_a is not None and cd_a is not None)
-                    else "上游参数待补充（缺失传播）"
+                    else "上游参数待补充"
                 ),
                 "inputs": ["above_ground_area"],
                 "standard_ref": {"code": "京人防发〔2020〕106号", "clause": "第4条", "title": "北京市结合民用建筑修建防空地下室管理规定"},
@@ -327,11 +327,11 @@ def _build_pack_formulas(
                 "substituted_expr": (
                     f"({_fmt(eng_c)} + {_fmt(oth_c)}) × 5% = {_fmt(cont_c)} 万元"
                     if (eng_c is not None and oth_c is not None and cont_c is not None)
-                    else "上游参数待补充（缺失传播）"
+                    else "上游参数待补充"
                 ),
                 "inputs": ["eng_cost", "other_cost"],
                 "standard_ref": {"code": "发改投资规〔2023〕304号", "clause": "7.1", "title": "政府投资项目可行性研究报告编写通用大纲"},
-                "compliance": {"status": "ok" if cont_c is not None else "missing", "benchmark": "第一、二部分费用合计的 5%", "note": "5% 预备费零误差确定性核算" if cont_c is not None else "待补齐工程费用及其他费"},
+                "compliance": {"status": "ok" if cont_c is not None else "missing", "benchmark": "第一、二部分费用合计的 5%", "note": "按第一、二部分费用合计的 5% 计取" if cont_c is not None else "待补齐工程费用及其他费"},
             },
             {
                 "slot_key": "total_investment",
@@ -345,7 +345,7 @@ def _build_pack_formulas(
                 "substituted_expr": (
                     f"{_fmt(eng_c)} + {_fmt(oth_c)} + {_fmt(cont_c)} = {_fmt(tot_inv)} 万元"
                     if (eng_c is not None and oth_c is not None and cont_c is not None and tot_inv is not None)
-                    else "上游参数待补充（缺失传播）"
+                    else "上游参数待补充"
                 ),
                 "inputs": ["eng_cost", "other_cost", "contingency_cost"],
                 "standard_ref": {"code": "发改投资规〔2023〕304号", "clause": "7.1", "title": "政府投资项目可行性研究报告编写通用大纲"},
@@ -363,7 +363,7 @@ def _build_pack_formulas(
                 "substituted_expr": (
                     f"{_fmt(ren_c)} × 30% = {_fmt(ren_sub)} 万元"
                     if (bj1309_adopted and ren_c is not None and ren_sub is not None)
-                    else ("未采纳京发改〔2023〕1309号，不计列补助" if not bj1309_adopted else "上游参数待补充（缺失传播）")
+                    else ("未采纳京发改〔2023〕1309号，不计列补助" if not bj1309_adopted else "上游参数待补充")
                 ),
                 "inputs": ["renewable_energy_cost"],
                 "standard_ref": {"code": "京发改〔2023〕1309号", "clause": "第3条", "title": "关于进一步支持可再生能源供热高质量发展的若干措施"},
@@ -408,7 +408,7 @@ def _build_pack_formulas(
                 "substituted_expr": (
                     f"{_fmt(above_a)} + {_fmt(under_a)} = {_fmt(tot_a)} m²"
                     if (above_a is not None and under_a is not None and tot_a is not None)
-                    else "上游参数待补充（缺失传播）"
+                    else "上游参数待补充"
                 ),
                 "inputs": ["above_ground_area", "underground_area"],
                 "standard_ref": {"code": "GB 51039-2014", "clause": "5.1.1", "title": "综合医院建筑设计规范"},
@@ -426,7 +426,7 @@ def _build_pack_formulas(
                 "substituted_expr": (
                     f"{_fmt(above_a)} / {_fmt(site_a)} = {_fmt(far_v)}"
                     if (above_a is not None and site_a is not None and far_v is not None)
-                    else "上游参数待补充（缺失传播）"
+                    else "上游参数待补充"
                 ),
                 "inputs": ["above_ground_area", "site_area"],
                 "standard_ref": {"code": "GB 51039-2014", "clause": "4.2", "title": "综合医院建筑设计规范"},
@@ -444,7 +444,7 @@ def _build_pack_formulas(
                 "substituted_expr": (
                     f"{_fmt(apb_num)} / {_fmt(beds)} = {_fmt(apb)} m²/床"
                     if (apb_num is not None and beds is not None and apb is not None)
-                    else "上游参数待补充（缺失传播）"
+                    else "上游参数待补充"
                 ),
                 "inputs": ["total_area", "bed_count"],
                 "standard_ref": {"code": "建标 110-2021", "clause": "第17条", "title": "综合医院建设标准"},
@@ -466,7 +466,7 @@ def _build_pack_formulas(
                 "substituted_expr": (
                     f"{_fmt(above_a)} × 9% = {_fmt(cd_a)} m²"
                     if (above_a is not None and cd_a is not None)
-                    else "上游参数待补充（缺失传播）"
+                    else "上游参数待补充"
                 ),
                 "inputs": ["above_ground_area"],
                 "standard_ref": {"code": "京人防发〔2020〕106号", "clause": "第4条", "title": "民用建筑修建防空地下室管理规定"},
@@ -484,7 +484,7 @@ def _build_pack_formulas(
                 "substituted_expr": (
                     f"({_fmt(eng_c)} + {_fmt(med_c)} + {_fmt(oth_c)}) × 5% = {_fmt(cont_c)} 万元"
                     if (eng_c is not None and med_c is not None and oth_c is not None and cont_c is not None)
-                    else "上游参数待补充（缺失传播）"
+                    else "上游参数待补充"
                 ),
                 "inputs": ["eng_cost", "medical_equip_cost", "other_cost"],
                 "standard_ref": {"code": "发改投资规〔2023〕304号", "clause": "7.1", "title": "政府投资项目可行性研究报告编写通用大纲"},
@@ -502,7 +502,7 @@ def _build_pack_formulas(
                 "substituted_expr": (
                     f"{_fmt(eng_c)} + {_fmt(med_c)} + {_fmt(oth_c)} + {_fmt(cont_c)} = {_fmt(tot_inv)} 万元"
                     if (eng_c is not None and med_c is not None and oth_c is not None and cont_c is not None and tot_inv is not None)
-                    else "上游参数待补充（缺失传播）"
+                    else "上游参数待补充"
                 ),
                 "inputs": ["eng_cost", "medical_equip_cost", "other_cost", "contingency_cost"],
                 "standard_ref": {"code": "发改投资规〔2023〕304号", "clause": "7.1", "title": "政府投资项目可行性研究报告编写通用大纲"},
@@ -520,7 +520,7 @@ def _build_pack_formulas(
                 "substituted_expr": (
                     f"IRR(总投 {_fmt(tot_inv)}万, 达产收入 {_fmt(ann_rev)}万/年, 成本 {_fmt(ann_op)}万/年) = {_fmt(firr)}%"
                     if (firr is not None and tot_inv is not None)
-                    else "上游参数待补充（缺失传播）"
+                    else "上游参数待补充"
                 ),
                 "inputs": ["total_investment", "annual_medical_revenue", "annual_operating_cost"],
                 "standard_ref": {"code": "发改投资规〔2023〕304号", "clause": "7.3", "title": "建设项目经济评价方法与参数"},
@@ -542,7 +542,7 @@ def _build_pack_formulas(
                 "substituted_expr": (
                     f"NPV(5%, 12年净现金流) = {_fmt(fnpv)} 万元"
                     if fnpv is not None
-                    else "上游参数待补充（缺失传播）"
+                    else "上游参数待补充"
                 ),
                 "inputs": ["total_investment", "annual_medical_revenue", "annual_operating_cost"],
                 "standard_ref": {"code": "发改投资规〔2023〕304号", "clause": "7.3", "title": "建设项目经济评价方法与参数"},
@@ -593,7 +593,7 @@ def _build_pack_formulas(
                 "substituted_expr": (
                     f"{_fmt(mu)} × 666.67 = {_fmt(site_a)} m²"
                     if (mu is not None and site_a is not None)
-                    else "上游参数待补充（缺失传播）"
+                    else "上游参数待补充"
                 ),
                 "inputs": ["site_area_mu"],
                 "standard_ref": {"code": "自然资发〔2023〕72号", "clause": "总则", "title": "工业项目建设用地控制指标"},
@@ -611,7 +611,7 @@ def _build_pack_formulas(
                 "substituted_expr": (
                     f"{_fmt(above_a)} + {_fmt(under_a)} = {_fmt(tot_a)} m²"
                     if (above_a is not None and under_a is not None and tot_a is not None)
-                    else "上游参数待补充（缺失传播）"
+                    else "上游参数待补充"
                 ),
                 "inputs": ["above_ground_area", "underground_area"],
                 "standard_ref": {"code": "发改投资规〔2023〕304号", "clause": "第五章", "title": "政府投资项目可行性研究报告编写通用大纲"},
@@ -629,7 +629,7 @@ def _build_pack_formulas(
                 "substituted_expr": (
                     f"{_fmt(fac_a)} + {_fmt(rd_a)} = {_fmt(lease_a)} m²"
                     if (fac_a is not None and rd_a is not None and lease_a is not None)
-                    else "上游参数待补充（缺失传播）"
+                    else "上游参数待补充"
                 ),
                 "inputs": ["factory_area", "rd_office_area"],
                 "standard_ref": {"code": "自然资发〔2023〕72号", "clause": "第4条", "title": "工业项目建设用地控制指标"},
@@ -647,7 +647,7 @@ def _build_pack_formulas(
                 "substituted_expr": (
                     f"{_fmt(above_a)} / {_fmt(site_a)} = {_fmt(far_v)}"
                     if (above_a is not None and site_a is not None and far_v is not None)
-                    else "上游参数待补充（缺失传播）"
+                    else "上游参数待补充"
                 ),
                 "inputs": ["above_ground_area", "site_area"],
                 "standard_ref": {"code": "自然资发〔2023〕72号", "clause": "附表", "title": "工业项目建设用地控制指标"},
@@ -669,7 +669,7 @@ def _build_pack_formulas(
                 "substituted_expr": (
                     f"({_fmt(eng_c)} + {_fmt(infra_c)} + {_fmt(oth_c)}) × 5% = {_fmt(cont_c)} 万元"
                     if (eng_c is not None and infra_c is not None and oth_c is not None and cont_c is not None)
-                    else "上游参数待补充（缺失传播）"
+                    else "上游参数待补充"
                 ),
                 "inputs": ["eng_cost", "infra_cost", "other_cost"],
                 "standard_ref": {"code": "发改投资规〔2023〕304号", "clause": "7.1", "title": "政府投资项目可行性研究报告编写通用大纲"},
@@ -687,7 +687,7 @@ def _build_pack_formulas(
                 "substituted_expr": (
                     f"{_fmt(eng_c)} + {_fmt(infra_c)} + {_fmt(oth_c)} + {_fmt(cont_c)} = {_fmt(tot_inv)} 万元"
                     if (eng_c is not None and infra_c is not None and oth_c is not None and cont_c is not None and tot_inv is not None)
-                    else "上游参数待补充（缺失传播）"
+                    else "上游参数待补充"
                 ),
                 "inputs": ["eng_cost", "infra_cost", "other_cost", "contingency_cost"],
                 "standard_ref": {"code": "发改投资规〔2023〕304号", "clause": "7.1", "title": "政府投资项目可行性研究报告编写通用大纲"},
@@ -705,7 +705,7 @@ def _build_pack_formulas(
                 "substituted_expr": (
                     f"{_fmt(tot_inv)} / {_fmt(mu)} = {_fmt(inv_int)} 万元/亩"
                     if (tot_inv is not None and mu is not None and inv_int is not None)
-                    else "上游参数待补充（缺失传播）"
+                    else "上游参数待补充"
                 ),
                 "inputs": ["total_investment", "site_area_mu"],
                 "standard_ref": {"code": "自然资发〔2023〕72号", "clause": "附表", "title": "工业项目建设用地控制指标"},
@@ -727,7 +727,7 @@ def _build_pack_formulas(
                 "substituted_expr": (
                     f"{_fmt(tot_op_net)} / {_fmt(tot_ds)} = {_fmt(dscr_v)} 倍"
                     if (tot_op_net is not None and tot_ds is not None and dscr_v is not None)
-                    else "上游参数待补充（缺失传播）"
+                    else "上游参数待补充"
                 ),
                 "inputs": ["special_bond_amount", "bond_interest_rate_pct", "bond_term_years", "annual_rent_revenue", "annual_service_revenue", "annual_operating_cost", "occupancy_rate_pct"],
                 "standard_ref": {"code": "财预〔2020〕94号", "clause": "第3条", "title": "关于加快地方政府专项债券发行使用有关工作的通知"},
@@ -749,7 +749,7 @@ def _build_pack_formulas(
                 "substituted_expr": (
                     f"IRR(总投 {_fmt(tot_inv)}万, 年租金 {_fmt(rent_r)}万, 配套服务 {_fmt(svc_r or 0)}万, 出租率 {_fmt(occ_p if occ_p is not None else 90)}%, 运营成本 {_fmt(op_c)}万) = {_fmt(firr)}%"
                     if (firr is not None and tot_inv is not None)
-                    else "上游参数待补充（缺失传播）"
+                    else "上游参数待补充"
                 ),
                 "inputs": ["total_investment", "annual_rent_revenue", "annual_service_revenue", "occupancy_rate_pct", "annual_operating_cost"],
                 "standard_ref": {"code": "发改投资规〔2023〕304号", "clause": "7.3", "title": "建设项目经济评价方法与参数"},
@@ -771,7 +771,7 @@ def _build_pack_formulas(
                 "substituted_expr": (
                     f"NPV(5%, 12年净现金流) = {_fmt(fnpv)} 万元"
                     if fnpv is not None
-                    else "上游参数待补充（缺失传播）"
+                    else "上游参数待补充"
                 ),
                 "inputs": ["total_investment", "annual_rent_revenue", "annual_service_revenue", "occupancy_rate_pct", "annual_operating_cost"],
                 "standard_ref": {"code": "发改投资规〔2023〕304号", "clause": "7.3", "title": "建设项目经济评价方法与参数"},
@@ -809,7 +809,7 @@ def _build_pack_formulas(
                 u_disp = calc_mod.format_slot_display(s, uk)
                 u_label = s.get("label") or (sp["label"] if sp else uk)
                 u_status = s.get("status") or ("missing" if u_val is None else "confirmed")
-                u_src = s.get("source_file") or ("calc.py 确定性计算" if is_formula else "")
+                u_src = s.get("source_file") or ("系统公式自动核算" if is_formula else "")
                 u_page = s.get("source_page") or ""
             elif sp is not None:
                 u_val = sp["value"]
@@ -817,7 +817,7 @@ def _build_pack_formulas(
                 u_disp = f"{_fmt(u_val)} {u_unit}".strip() if u_val is not None else "待补充"
                 u_label = sp["label"]
                 u_status = "derived" if u_val is not None else "missing"
-                u_src = "calc.py 确定性计算"
+                u_src = "系统公式自动核算"
                 u_page = ""
             else:
                 continue
@@ -1162,7 +1162,11 @@ def _build_constraints(
                 affected = _find_affected_blocks(std_code, cno, ref_id=rid)
                 pdf_p = cl.get("pdf_pages")
                 pages_list = pdf_p if isinstance(pdf_p, list) else ([pdf_p] if pdf_p else [])
-                explains = [{"id": f"{rid}_exp_{idx}", "clause_no": cno, "text": str(cl["commentary"]), "pdf_pages": pages_list}] if cl.get("commentary") else []
+                raw_exp = str(cl.get("commentary") or "")
+                if "calc.py" in raw_exp:
+                    raw_exp = re.sub(r"由\s*calc\.py\s*确定性计算", "按规范公式自动核算", raw_exp)
+                    raw_exp = re.sub(r"calc\.py\s*(?:确定性计算|自动计算)?", "系统公式自动核算", raw_exp)
+                explains = [{"id": f"{rid}_exp_{idx}", "clause_no": cno, "text": raw_exp, "pdf_pages": pages_list}] if raw_exp else []
                 constraints.append(
                     {
                         "category": "constraint",
