@@ -119,6 +119,7 @@
     slotClickTimer: null,
     preWriteChecklistOpen: false,
     pendingWriteContinuation: null,
+    pendingExportGate: null,
   };
 
   /* ==================== UTILITIES & API CLIENT ==================== */
@@ -1055,7 +1056,248 @@
     }
   }
 
-  async function exportDeliverable(kind) {
+  function buildLocalExportReadinessFallback() {
+    const counts = computePendingCounts();
+    const undrafted = (STATE.chapters || [])
+      .filter((c) => {
+        const total = Number(c.total_blocks || 0);
+        const ready = Number(c.ready_blocks || 0);
+        const pend = Number(c.pending_blocks || 0);
+        return total === 0 || (ready === 0 && pend > 0);
+      })
+      .map((c) => ({
+        chapter_id: c.id,
+        title: c.num ? `第${c.num}章 ${c.title || c.id}` : (c.title || c.id),
+      }));
+    const openLintErrors = ((STATE.lint && STATE.lint.findings) || [])
+      .filter((f) => f.status !== 'fixed' && String(f.severity || 'error').toLowerCase() === 'error').length;
+    const pendingInterfaces = Number(counts.pendingInterfaces || 0);
+    const pendingDiffs = Number(counts.pendingDiffs || 0);
+    const missingSlots = Array.isArray(counts.missingSlots) ? counts.missingSlots.length : 0;
+    const blockerCount = undrafted.length + openLintErrors + pendingInterfaces + pendingDiffs + missingSlots;
+    return {
+      ready: blockerCount === 0,
+      undrafted_chapters: undrafted,
+      open_lint_errors: openLintErrors,
+      pending_interfaces: pendingInterfaces,
+      pending_diffs: pendingDiffs,
+      missing_slots: missingSlots,
+      blocker_count: blockerCount,
+      _source: 'local',
+    };
+  }
+
+  function normalizeExportReadiness(res) {
+    if (!res || typeof res !== 'object') return buildLocalExportReadinessFallback();
+    const undrafted = Array.isArray(res.undrafted_chapters) ? res.undrafted_chapters : [];
+    const openLintErrors = Math.max(0, Number(res.open_lint_errors || 0));
+    const pendingInterfaces = Math.max(0, Number(res.pending_interfaces || 0));
+    const pendingDiffs = Math.max(0, Number(res.pending_diffs || 0));
+    const missingSlots = Math.max(0, Number(res.missing_slots || 0));
+    const sum = undrafted.length + openLintErrors + pendingInterfaces + pendingDiffs + missingSlots;
+    const rawBlocker = Number(res.blocker_count);
+    const blockerCount = Number.isFinite(rawBlocker) ? Math.max(rawBlocker, sum) : sum;
+    return {
+      ready: Boolean(res.ready) && blockerCount === 0,
+      undrafted_chapters: undrafted,
+      open_lint_errors: openLintErrors,
+      pending_interfaces: pendingInterfaces,
+      pending_diffs: pendingDiffs,
+      missing_slots: missingSlots,
+      blocker_count: blockerCount,
+      _source: 'api',
+    };
+  }
+
+  async function fetchExportReadiness() {
+    if (!STATE.projectId) return buildLocalExportReadinessFallback();
+    try {
+      const res = await apiFetch(projApi('export-readiness'));
+      return normalizeExportReadiness(res);
+    } catch (_) {
+      return buildLocalExportReadinessFallback();
+    }
+  }
+
+  function formatChapterLabelForGate(chObj) {
+    if (!chObj) return '';
+    const cid = String(chObj.chapter_id || chObj.id || '').trim();
+    const rawTitle = String(chObj.title || '').trim();
+    const localCh = (STATE.chapters || []).find((c) => c.id === cid);
+    if (rawTitle && /^第\d+章/.test(rawTitle)) return rawTitle;
+    if (localCh && localCh.num) {
+      return `第${localCh.num}章 ${rawTitle || localCh.title || cid}`;
+    }
+    return rawTitle || cid;
+  }
+
+  function openExportReadinessGateModal(kind, readiness) {
+    const r = readiness || buildLocalExportReadinessFallback();
+    STATE.pendingExportGate = { kind, readiness: r };
+    const isZip = kind === 'zip';
+    const deliverableLabel = isZip ? '完整报批归档包 (.zip)' : '报批 Word 详稿 · 送审清洁版 (.docx)';
+    const undrafted = Array.isArray(r.undrafted_chapters) ? r.undrafted_chapters : [];
+    const firstUndraftedId = undrafted[0] ? String(undrafted[0].chapter_id || undrafted[0].id || '') : '';
+
+    const items = [];
+    if (undrafted.length > 0) {
+      const chChips = undrafted.map((ch) => {
+        const cid = String(ch.chapter_id || ch.id || '');
+        const lbl = formatChapterLabelForGate(ch);
+        return `<button type="button" class="exp-gate-ch-chip" onclick="closeModal();loadChapter('${escJsArg(cid)}')">${escHtml(lbl)} →</button>`;
+      }).join('');
+      items.push(`
+        <div class="exp-gate-item">
+          <div class="exp-gate-item-head">
+            <div class="exp-gate-item-title">
+              <strong>未完成写稿章节</strong>
+              <span class="pill warn">${undrafted.length} 章待写</span>
+            </div>
+            <div class="exp-gate-item-actions">
+              ${firstUndraftedId ? `<button type="button" class="btn btn-xs btn-slate" id="btn-gate-fix-chapters" onclick="goFixExportBlocker('chapters','${escJsArg(firstUndraftedId)}')">去补写章节 →</button>` : ''}
+              <button type="button" class="btn btn-xs" onclick="goFixExportBlocker('progress')">批量生成</button>
+            </div>
+          </div>
+          <div class="exp-gate-item-desc">以下章节仍处于未成稿骨架态，建议先由 AI 生成并审校后再导出正式送审稿：</div>
+          <div class="exp-gate-ch-list">${chChips}</div>
+        </div>`);
+    }
+
+    if (r.open_lint_errors > 0) {
+      items.push(`
+        <div class="exp-gate-item is-err">
+          <div class="exp-gate-item-head">
+            <div class="exp-gate-item-title">
+              <strong>V1–V10 合规硬伤未清零</strong>
+              <span class="pill err">${r.open_lint_errors} 处硬伤</span>
+            </div>
+            <button type="button" class="btn btn-xs btn-terra" id="btn-gate-fix-lint" onclick="goFixExportBlocker('lint')">去审校台修复 →</button>
+          </div>
+          <div class="exp-gate-item-desc">检测到废止规范、口径冲突、串行业脏词或缺失占位等报批硬伤，建议先在统一审校台一键清零。</div>
+        </div>`);
+    }
+
+    if (r.pending_interfaces > 0) {
+      items.push(`
+        <div class="exp-gate-item">
+          <div class="exp-gate-item-head">
+            <div class="exp-gate-item-title">
+              <strong>跨专业接口条件单待签认</strong>
+              <span class="pill warn">${r.pending_interfaces} 项待签认</span>
+            </div>
+            <button type="button" class="btn btn-xs btn-terra" id="btn-gate-fix-interfaces" onclick="goFixExportBlocker('interfaces')">去审校台签认 →</button>
+          </div>
+          <div class="exp-gate-item-desc">存在上下游专业参数变更尚未复核签认，可能引起机电/建筑/造价章节口径不一致。</div>
+        </div>`);
+    }
+
+    if (r.pending_diffs > 0) {
+      items.push(`
+        <div class="exp-gate-item is-err">
+          <div class="exp-gate-item-head">
+            <div class="exp-gate-item-title">
+              <strong>提资文件差异未裁决</strong>
+              <span class="pill err">${r.pending_diffs} 处待裁决</span>
+            </div>
+            <button type="button" class="btn btn-xs btn-terra" id="btn-gate-fix-diffs" onclick="goFixExportBlocker('diffs')">去裁决差异 →</button>
+          </div>
+          <div class="exp-gate-item-desc">已上传提资文件检出新旧指标冲突尚未人工裁决，当前导出版本可能未纳入最新正式批复口径。</div>
+        </div>`);
+    }
+
+    if (r.missing_slots > 0) {
+      items.push(`
+        <div class="exp-gate-item">
+          <div class="exp-gate-item-head">
+            <div class="exp-gate-item-title">
+              <strong>关键工程与投资参数缺失</strong>
+              <span class="pill warn">${r.missing_slots} 项缺失</span>
+            </div>
+            <button type="button" class="btn btn-xs btn-slate" id="btn-gate-fix-slots" onclick="goFixExportBlocker('slots')">去补齐参数 →</button>
+          </div>
+          <div class="exp-gate-item-desc">部分核心工程指标尚未填报，正文中对应位置及报批附表将显示「待补充」。</div>
+        </div>`);
+    }
+
+    const okSummary = [
+      undrafted.length === 0 ? '全部章节已成稿' : '',
+      r.open_lint_errors === 0 ? 'V1–V10 硬伤清零' : '',
+      r.pending_interfaces === 0 ? '接口已签认' : '',
+      r.pending_diffs === 0 ? '差异已裁决' : '',
+      r.missing_slots === 0 ? '核心参数齐备' : '',
+    ].filter(Boolean);
+
+    $('modal-title').textContent = `交付前质量体检门禁（检出 ${r.blocker_count} 项待完善）`;
+    $('modal-body').innerHTML = `
+      <div class="exp-gate-banner" id="export-readiness-gate-banner">
+        <div><strong>即将导出：${escHtml(deliverableLabel)}</strong></div>
+        <div style="margin-top:4px;">系统检出 <strong>${r.blocker_count}</strong> 项交付前未完成项。为防止半成品误送审，请先按下方清单逐项修复，或确认后仅导出当前阶段预览稿。</div>
+      </div>
+      ${okSummary.length ? `
+        <div class="exp-gate-ok-strip">
+          ${okSummary.map((txt) => `<span class="pill green">✓ ${escHtml(txt)}</span>`).join('')}
+        </div>` : ''}
+      <div class="exp-gate-list" id="export-readiness-gate-list">
+        ${items.join('')}
+      </div>
+      <label class="exp-gate-ack-box" for="exp-gate-ack-chk">
+        <input type="checkbox" id="exp-gate-ack-chk" onchange="toggleExportGateProceedBtn(this.checked)" />
+        <span>我已知晓尚有未完成项，仍需导出当前阶段预览稿（系统操作提示已自动过滤）</span>
+      </label>`;
+
+    $('modal-foot').innerHTML = `
+      <button type="button" class="btn btn-dark" onclick="closeModal()">返回继续完善</button>
+      ${!isZip ? `<button type="button" class="btn" id="btn-exp-gate-review" onclick="exportAsReviewFromGate()">改导内部校审版</button>` : ''}
+      <button type="button" class="btn btn-terra" id="btn-exp-gate-proceed" disabled onclick="proceedExportFromGate()">仍要导出预览稿</button>`;
+    openModal({ wide: true });
+  }
+
+  function toggleExportGateProceedBtn(checked) {
+    const btn = $('btn-exp-gate-proceed');
+    if (btn) btn.disabled = !checked;
+  }
+
+  function proceedExportFromGate() {
+    const chk = $('exp-gate-ack-chk');
+    if (!chk || !chk.checked) {
+      toast('请先勾选确认框后再导出当前阶段预览稿');
+      return;
+    }
+    const kind = (STATE.pendingExportGate && STATE.pendingExportGate.kind) || 'docx';
+    STATE.pendingExportGate = null;
+    closeModal();
+    exportDeliverable(kind, { bypassGate: true });
+  }
+
+  function exportAsReviewFromGate() {
+    STATE.pendingExportGate = null;
+    closeModal();
+    setExportMode('review');
+    exportDeliverable('docx', { bypassGate: true });
+  }
+
+  function goFixExportBlocker(target, extraId = '') {
+    STATE.pendingExportGate = null;
+    closeModal();
+    if (target === 'chapters') {
+      if (extraId) loadChapter(extraId);
+      else switchView('progress');
+    } else if (target === 'progress') {
+      switchView('progress');
+    } else if (target === 'lint') {
+      switchRightTab('audit');
+      setTimeout(() => scrollToAuditCard('audit-lint-card', 'lint'), 60);
+    } else if (target === 'interfaces') {
+      switchRightTab('audit');
+      setTimeout(() => scrollToAuditCard('audit-interfaces-card', 'interfaces'), 60);
+    } else if (target === 'diffs') {
+      openNextPendingDiff();
+    } else if (target === 'slots') {
+      openPreWriteChecklistModal({ clearContinuation: true });
+    }
+  }
+
+  async function exportDeliverable(kind, opts = {}) {
     closeExportMenu();
     if (!STATE.projectId) {
       toast('请先选择项目');
@@ -1065,8 +1307,25 @@
       toast('正在生成交付件，请稍候...');
       return;
     }
-    const pname = STATE.project ? STATE.project.name : '可研报告';
     const expMode = STATE.exportMode === 'review' ? 'review' : 'clean';
+    const requiresCleanGate = !opts.bypassGate && (kind === 'zip' || (kind === 'docx' && expMode === 'clean'));
+    if (requiresCleanGate) {
+      const topBtn = $('btn-export-word');
+      const prevTopHtml = topBtn ? topBtn.innerHTML : '';
+      if (topBtn) { topBtn.disabled = true; topBtn.innerHTML = '<span class="spinner"></span> 体检中...'; }
+      let readiness = null;
+      try {
+        readiness = await fetchExportReadiness();
+      } finally {
+        if (topBtn) { topBtn.disabled = false; if (prevTopHtml) topBtn.innerHTML = prevTopHtml; }
+      }
+      if (readiness && !readiness.ready) {
+        openExportReadinessGateModal(kind, readiness);
+        return;
+      }
+    }
+
+    const pname = STATE.project ? STATE.project.name : '可研报告';
     const modeSuffix = expMode === 'review' ? '内部校审版' : '送审清洁版';
     const specs = {
       docx: {
@@ -1101,6 +1360,8 @@
     STATE.isExporting = true;
     const topBtn = $('btn-export-word');
     const xlsxBtn = $('btn-export-xlsx-inline');
+    const prevTopHtml = topBtn ? topBtn.innerHTML : '';
+    const prevXlsxText = xlsxBtn ? xlsxBtn.textContent : '';
     if (topBtn) { topBtn.disabled = true; topBtn.innerHTML = '<span class="spinner"></span> 导出中...'; }
     if (kind === 'xlsx' && xlsxBtn) { xlsxBtn.disabled = true; xlsxBtn.innerHTML = '<span class="spinner"></span> 生成中...'; }
 
@@ -1108,8 +1369,8 @@
       await downloadBinary(spec.path, spec.filename, spec.loading);
     } finally {
       STATE.isExporting = false;
-      if (topBtn) { topBtn.disabled = false; topBtn.textContent = '导出交付 ▾'; }
-      if (xlsxBtn) { xlsxBtn.disabled = false; xlsxBtn.textContent = '📊 导出公式版 Excel'; }
+      if (topBtn) { topBtn.disabled = false; if (prevTopHtml) topBtn.innerHTML = prevTopHtml; }
+      if (xlsxBtn) { xlsxBtn.disabled = false; if (prevXlsxText) xlsxBtn.textContent = prevXlsxText; }
     }
   }
 
@@ -10383,6 +10644,7 @@
   }
   function closeModal() {
     STATE.preWriteChecklistOpen = false;
+    STATE.pendingExportGate = null;
     $('modal-dialog')?.classList.remove('modal-wide');
     $('modal-bg')?.classList.remove('open');
   }
@@ -11001,6 +11263,12 @@
     scrollToAuditCard,
     setExportMode,
     exportDeliverable,
+    fetchExportReadiness,
+    openExportReadinessGateModal,
+    toggleExportGateProceedBtn,
+    proceedExportFromGate,
+    exportAsReviewFromGate,
+    goFixExportBlocker,
     openNewProjectModal,
     handleNewProjPackChange,
     submitNewProject,

@@ -1571,8 +1571,54 @@ def _fmt_val(slot: Dict[str, Any]) -> str:
     return s
 
 
+_SKELETON_PROMPT_MARKERS: Tuple[str, ...] = (
+    "尚未导入项目基础提资文件",
+    "点击「AI 写本章」启动生成",
+    "请先在左侧上传立项",
+    "完成差异裁决，或点击",
+    "（骨架留白）",
+)
+
+_EXPORT_BARE_CH_RE = re.compile(r"(?<![A-Za-z0-9_/\-])ch0?([1-9]|10)(?![A-Za-z0-9_/\-])", re.IGNORECASE)
+_EXPORT_HTML_SPLIT_RE = re.compile(r"(<[^>]+>)")
+
+
+def _purify_export_prose_html(html_str: str) -> str:
+    """Purify legacy developer jargon and bare internal chapter IDs in HTML text nodes only (tags untouched)."""
+    if not html_str:
+        return ""
+    parts = _EXPORT_HTML_SPLIT_RE.split(html_str)
+    out: List[str] = []
+    for idx, seg in enumerate(parts):
+        if idx % 2 == 1 or not seg:
+            out.append(seg)
+            continue
+        t = seg
+        t = re.sub(r"(?:由|经|依据)?\s*确定性计算引擎\s*calc\.py\s*(?:自动生成|确定性核算|核算|计算)?", "依据项目核定参数汇总", t)
+        t = re.sub(r"calc\.py\s*(?:确定性计算|确定性汇总|自动计算|0\s*误差自动核算|0误差自动核算|核算)?", "系统自动核算", t)
+        t = re.sub(r"[，,、；;\s]*0\s*LLM\s*(?:算术|计算)?误差", "", t, flags=re.IGNORECASE)
+        t = re.sub(r"[；;，,\s]*无量纲指标不附带多余单位后缀", "", t)
+        t = t.replace("唯一真相源", "项目基准参数").replace("单一真相源", "项目基准参数")
+        t = t.replace("SlotChip", "参数标签").replace("槽位", "参数")
+        t = re.sub(r"\bWriting Harness\b", "编制平台", t, flags=re.IGNORECASE)
+        t = _EXPORT_BARE_CH_RE.sub(lambda m: f"第{int(m.group(1))}章", t)
+        out.append(t)
+    return "".join(out)
+
+
+def _is_skeleton_prompt_block(blk: Dict[str, Any]) -> bool:
+    """Return True if a block is an undrafted initial skeleton containing UI workflow instructions."""
+    html_s = str(blk.get("html_content") or "")
+    title_s = str(blk.get("title") or "")
+    if any(mk in html_s for mk in ("尚未导入项目基础提资文件", "点击「AI 写本章」启动生成", "请先在左侧上传立项")):
+        return True
+    if blk.get("stage") != "ready" and ("（待提资与生成）" in title_s or "（骨架留白）" in html_s):
+        return True
+    return False
+
+
 def _strip_internal_clean_html(html_str: str) -> str:
-    """For export_mode='clean', strip internal draft callout boxes/banners and draft tag labels."""
+    """For export_mode='clean', strip internal draft callout boxes, system UI instructions, and dev jargon."""
     if not html_str:
         return ""
     s = html_str
@@ -1583,17 +1629,25 @@ def _strip_internal_clean_html(html_str: str) -> str:
         s,
         flags=re.IGNORECASE | re.DOTALL,
     )
+    # Remove any <p>...</p> paragraphs containing software UI instructions (e.g. undrafted chapter skeletons)
+    s = re.sub(
+        r"<p\b[^>]*>(?:(?!</p>).)*(?:尚未导入项目基础提资文件|点击「AI\s*写本章」启动生成|请先在左侧上传立项|上传立项/规划/方案提资文件完成差异裁决)(?:(?!</p>).)*</p>",
+        "",
+        s,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
     # Remove noisy draft parenthetical markers inside paragraphs
     for tok in (
         "（资料不足 · 待补留白）",
         "（资料不足·待补留白）",
         "（骨架留白）",
+        "（待提资与生成）",
         "（待补地勘留白）",
         "（待补留白）",
         "[人工定稿锁定]",
     ):
         s = s.replace(tok, "")
-    return s
+    return _purify_export_prose_html(s)
 
 
 def _add_internal_review_callout(doc: Any, blk: Dict[str, Any]) -> None:
@@ -2169,7 +2223,11 @@ def build_report_docx(
                 p_empty = doc.add_paragraph("（本章尚无正文块，待提资后补充。）")
                 p_empty.paragraph_format.first_line_indent = Cm(0.74)
         else:
+            rendered_any_clean_block = False
             for blk in blocks:
+                if mode == "clean" and _is_skeleton_prompt_block(blk):
+                    continue
+                rendered_any_clean_block = True
                 title_clean = _RAW_PLACEHOLDER_RE.sub("【资料待补】", blk["title"])
                 if mode == "review":
                     if blk.get("locked"):
@@ -2177,7 +2235,7 @@ def build_report_docx(
                 else:
                     # Clean submission mode strips internal draft markers from headings
                     title_clean = re.sub(
-                        r"(?:（(?:待补[^）]*留白|人工润色锁定|待提资与生成)）|\[人工定稿锁定\])",
+                        r"(?:（(?:待补[^）]*留白|人工润色锁定|待提资与生成|骨架留白)）|\[人工定稿锁定\])",
                         "",
                         title_clean,
                     ).strip() or blk["title"]
@@ -2188,7 +2246,7 @@ def build_report_docx(
 
                 para_start_idx = len(doc.paragraphs)
                 raw_html = blk.get("html_content", "")
-                eff_html = _strip_internal_clean_html(raw_html) if mode == "clean" else raw_html
+                eff_html = _strip_internal_clean_html(raw_html) if mode == "clean" else _purify_export_prose_html(raw_html)
                 _render_html_block_to_docx(
                     doc,
                     eff_html,
@@ -2209,6 +2267,9 @@ def build_report_docx(
                             _anchor_ooxml_comment_to_paragraph(target_p, cid, anchor_text=rec["anchor_text"])
                             word_comments_records.append(rec)
                             attached_disc_ids.add(str(disc.get("id") or ""))
+            if mode == "clean" and not rendered_any_clean_block:
+                p_clean_gap = doc.add_paragraph("（本章尚待进一步编制完善。）")
+                p_clean_gap.paragraph_format.first_line_indent = Cm(0.74)
 
         # Render deterministic schedules and embedded high-DPI PNG charts (C1 after T2, C2 after T3, C3 after T5)
         for sched in ch_schedules:

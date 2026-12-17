@@ -24,7 +24,32 @@ def _strip_chips_and_cites(html: str) -> str:
 
 # Whitelisted patterns for V2 (years, chapter/section numbers, standard codes)
 _V2_METRIC_RE = re.compile(
-    r"(?:总投资|估算总投资|工程费用|总建筑面积|地上建筑面积|地下建筑面积|总用地面积)\s*(?:约|为|达|共计|约合)?\s*([\d,]+(?:\.\d+)?)\s*(?:万元|亿元|m²|㎡|平方米)"
+    r"(?:总投资|估算总投资|工程费用|建安工程费(?:用)?|工程建设其他费(?:用)?|基本预备费|新能源(?:建设|专项)?投资|新能源(?:市级)?补助|"
+    r"总建筑面积|地上建筑面积|地下建筑面积|总用地面积|配建人防(?:工程)?面积|人防(?:工程)?面积|"
+    r"办学规模|在校生(?:总)?人数|教职工(?:编制)?|规划总床位(?:数)?|暖通冷热负荷|冷热负荷|人防(?:地下)?车位|拟申请地方政府专项债|亩均投资强度)"
+    r"\s*(?:约|为|达|共计|约合|拟设|拟配|合计)?\s*([\d,]+(?:\.\d+)?)\s*(?:万元/亩|万元|亿元|m²|㎡|平方米|人/班|班|人|床|个|kW|kVA|亩)"
+)
+_V2_CORE_NUMERIC_SLOTS: Tuple[str, ...] = (
+    "class_count",
+    "students_per_class",
+    "total_students",
+    "site_area",
+    "total_area",
+    "above_ground_area",
+    "underground_area",
+    "civil_defense_area",
+    "eng_cost",
+    "other_cost",
+    "contingency_cost",
+    "total_investment",
+    "renewable_energy_cost",
+    "renewable_subsidy",
+    "hvac_load_kw",
+    "air_defense_parking",
+    "parking_spaces",
+    "bed_count",
+    "site_area_mu",
+    "special_bond_amount",
 )
 _V9_PLACEHOLDER_RE = re.compile(
     r"(XXXX|XXX|(?<![A-Za-z0-9])XX(?![A-Za-z0-9])|待填|待补充具体数值|TBD|Error!\s*Reference source not found|错误！未找到引用源)"
@@ -68,6 +93,320 @@ def _ref_match_keys(raw: str) -> Set[str]:
         if norm.endswith("号") and len(norm) >= 4:
             keys.add(norm[:-1])
     return keys
+
+
+_CN_DIGIT_MAP: Dict[str, int] = {
+    "零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
+    "五": 5, "六": 6, "七": 7, "八": 8, "九": 9,
+}
+
+
+def _cn_num_to_int(s: str) -> Optional[int]:
+    """Convert simple Chinese numerals (一..九十九) to int for clause normalization."""
+    s = (s or "").strip()
+    if not s:
+        return None
+    if s.isdigit():
+        return int(s)
+    if s == "十":
+        return 10
+    if "十" in s:
+        parts = s.split("十", 1)
+        tens = 1 if not parts[0] else _CN_DIGIT_MAP.get(parts[0])
+        ones = 0 if not parts[1] else _CN_DIGIT_MAP.get(parts[1])
+        if tens is not None and ones is not None:
+            return tens * 10 + ones
+        return None
+    if len(s) == 1 and s in _CN_DIGIT_MAP:
+        return _CN_DIGIT_MAP[s]
+    return None
+
+
+def _normalize_clause_tokens(raw_clause: str) -> Set[str]:
+    """Normalize clause identifiers across '#1', '第1条', '第一条', '§4.3.2', '总纲', '第三章'."""
+    if not raw_clause:
+        return set()
+    s = str(raw_clause).strip()
+    s = re.sub(r"^[§#\s]+", "", s).strip()
+    if not s:
+        return set()
+    tokens: Set[str] = {s.lower()}
+    if s in {"总纲", "总则"}:
+        tokens.update({"总纲", "总则"})
+        return tokens
+    # Handle 第X条 / 第X章 / 第X节
+    m_art = re.match(r"^第\s*([0-9]+(?:\.[0-9]+)*|[一二两三四五六七八九十零〇]+)\s*([条章节款项]?)$", s)
+    if m_art:
+        num_part, unit_part = m_art.group(1), m_art.group(2)
+        if unit_part == "章":
+            n_val = _cn_num_to_int(num_part)
+            tokens.add(f"第{num_part}章")
+            if n_val is not None:
+                tokens.add(f"第{n_val}章")
+                tokens.add(str(n_val))
+        else:
+            tokens.add(num_part.lower())
+            n_val = _cn_num_to_int(num_part)
+            if n_val is not None:
+                tokens.add(str(n_val))
+                tokens.add(f"第{n_val}条")
+    stripped = re.sub(r"^[§#第\s]+", "", s)
+    stripped = re.sub(r"[条款项\s]+$", "", stripped).strip()
+    if stripped:
+        tokens.add(stripped.lower())
+        n_val = _cn_num_to_int(stripped)
+        if n_val is not None:
+            tokens.add(str(n_val))
+    return tokens
+
+
+_PSEUDO_CLAUSE_RE = re.compile(
+    r"(?:%|％|(?:19|20)\d{2}\s*年(?:修正|修订|施行|实施|版|印发)|红线|相关规定|有关规定|一般规定|基本要求|投资估算|收益融资平衡|控制指标|资本金比例|投向与审核|绩效管理|通用要求|指导意见|总体要求)"
+)
+_REAL_CLAUSE_SHAPE_RE = re.compile(
+    r"^(?:总纲|总则|(?:第)?(?:[0-9]+(?:\.[0-9]+){0,3}|[一二两三四五六七八九十零〇]+)(?:[条章节款项])?(?:[-–—][0-9]+)?|(?:附录|表)\s*[A-Za-z0-9.\-]+|[A-Za-z]\.[0-9]+(?:\.[0-9]+)*)$"
+)
+
+
+def _is_pseudo_clause(clause_raw: str) -> bool:
+    """Return True when a '§...' suffix is a fabricated/descriptive non-clause (e.g. '§7%红线', '§2021年修正')."""
+    s = re.sub(r"^[§#\s]+", "", str(clause_raw or "")).strip()
+    if not s:
+        return False
+    if _PSEUDO_CLAUSE_RE.search(s):
+        return True
+    if not _REAL_CLAUSE_SHAPE_RE.match(s):
+        return True
+    return False
+
+
+_LABEL_CLAUSE_SPLIT_RE = re.compile(
+    r"^(.*?)(?:\s*(§\s*[^\s）)》]+|#\s*[^\s）)》]+|第\s*(?:[0-9]+(?:\.[0-9]+)*|[一二两三四五六七八九十零〇]+)\s*[条章节]))\s*$"
+)
+
+
+def _split_label_and_clause(ref_id: str, label: str) -> Tuple[str, str]:
+    """Split a cite-pill's (ref_id, label) into (clean_base_label, clause_raw)."""
+    lbl = re.sub(r"\s+", " ", (label or "").strip())
+    rid = (ref_id or "").strip()
+    clause_raw = ""
+    clean_base = lbl
+    m = _LABEL_CLAUSE_SPLIT_RE.match(lbl)
+    if m and m.group(1).strip():
+        clean_base = m.group(1).strip()
+        clause_raw = re.sub(r"\s+", "", m.group(2).strip())
+    elif "§" in lbl:
+        p0, p1 = lbl.split("§", 1)
+        clean_base = p0.strip()
+        clause_raw = "§" + p1.strip()
+    elif "#" in rid:
+        clause_raw = "#" + rid.split("#", 1)[1].strip()
+    elif "§" in rid:
+        clause_raw = "§" + rid.split("§", 1)[1].strip()
+    return clean_base, clause_raw
+
+
+def validate_citation_pill(
+    ref_id: str,
+    label: str,
+    ref_sources: List[Dict[str, Any]],
+    graph_engine: Any = None,
+    *,
+    pack_id: str = "edu-school",
+    extra_graph_dirs: Any = None,
+    pack_kb_aliases: Optional[Dict[str, List[str]]] = None,
+) -> Dict[str, Any]:
+    """Validate a cite-pill's ref_id and optional '§...' clause against ref_sources + StandardsGraphEngine.
+
+    Contract 1 (shared with backend/ai_engine.py):
+        Returns {
+            "ref_valid": bool,
+            "clause_raw": str,
+            "clause_valid": bool,
+            "canonical_ref_id": str,
+            "clean_label": str,
+            "reason": str,
+        }
+    """
+    rid = str(ref_id or "").strip()
+    lbl = _strip_html(str(label or "")).strip()
+    clean_base, clause_raw = _split_label_and_clause(rid, lbl)
+
+    refs = list(ref_sources or [])
+    ref_by_id: Dict[str, Dict[str, Any]] = {}
+    ref_norm_codes: Dict[str, Dict[str, Any]] = {}
+    ref_alias_index: Dict[str, Dict[str, Any]] = {}
+    kb_aliases = pack_kb_aliases or {}
+
+    for r in refs:
+        if not isinstance(r, dict):
+            continue
+        r_id = str(r.get("id") or "").strip()
+        r_code = str(r.get("code") or "").strip()
+        if r_id:
+            ref_by_id[r_id] = r
+        if r_code:
+            ref_norm_codes[_norm_code(r_code)] = r
+        cands = [r_id, r_code]
+        cands.extend(r.get("aliases") or [])
+        if r_id in kb_aliases:
+            cands.extend(kb_aliases[r_id])
+        if _norm_code(r_code) in kb_aliases:
+            cands.extend(kb_aliases[_norm_code(r_code)])
+        for c in cands:
+            for k in _ref_match_keys(str(c)):
+                ref_alias_index[k] = r
+
+    rid_base = rid.split("#")[0].split("§")[0].strip()
+    rid_keys = _ref_match_keys(rid)
+    matched_ref: Optional[Dict[str, Any]] = None
+
+    if rid in ref_by_id:
+        matched_ref = ref_by_id[rid]
+    elif rid_base in ref_by_id:
+        matched_ref = ref_by_id[rid_base]
+    elif _norm_code(rid_base) in ref_norm_codes:
+        matched_ref = ref_norm_codes[_norm_code(rid_base)]
+    else:
+        for rk in rid_keys:
+            if rk in ref_alias_index:
+                matched_ref = ref_alias_index[rk]
+                break
+        if matched_ref is None:
+            for rk in rid_keys:
+                if len(rk) >= 5 and re.search(r"[a-z]", rk) and re.search(r"\d", rk):
+                    for ak, robj in ref_alias_index.items():
+                        if ak.startswith(rk) or (rk.startswith(ak) and len(ak) >= 5):
+                            matched_ref = robj
+                            break
+                if matched_ref is not None:
+                    break
+        if matched_ref is None and clean_base:
+            for pk in _ref_match_keys(clean_base):
+                if pk in ref_alias_index and len(pk) >= 5:
+                    matched_ref = ref_alias_index[pk]
+                    break
+
+    # Also resolve against loaded StandardsGraphEngine standards if ref_sources missed an imported JSONL pack
+    graph_clauses: Set[str] = set()
+    graph_matched_code = ""
+    if graph_engine is not None:
+        caches_to_check: List[Any] = []
+        try:
+            if hasattr(graph_engine, "_load_pack_cache"):
+                caches_to_check.append(graph_engine._load_pack_cache(pack_id, extra_dirs=extra_graph_dirs))
+        except Exception:
+            pass
+        try:
+            for c_obj in list(getattr(graph_engine, "_cache", {}).values()):
+                if c_obj not in caches_to_check:
+                    caches_to_check.append(c_obj)
+        except Exception:
+            pass
+
+        probe_codes: Set[str] = set()
+        if matched_ref is not None:
+            probe_codes.update(_ref_match_keys(str(matched_ref.get("code") or "")))
+            probe_codes.update(_ref_match_keys(str(matched_ref.get("id") or "")))
+        else:
+            probe_codes.update(rid_keys)
+            if clean_base:
+                probe_codes.update(_ref_match_keys(clean_base))
+
+        for cache in caches_to_check:
+            clauses_by_std = getattr(cache, "clauses_by_std", None) or {}
+            standards_map = getattr(cache, "standards", None) or {}
+            for std_key, clist in clauses_by_std.items():
+                std_meta = standards_map.get(std_key) or {}
+                std_keys = _ref_match_keys(std_key) | _ref_match_keys(str(std_meta.get("code") or ""))
+                if probe_codes & std_keys:
+                    if not graph_matched_code:
+                        graph_matched_code = str(std_meta.get("code") or std_key)
+                    for cl in clist:
+                        if isinstance(cl, dict):
+                            for fld in ("clause_no", "section_no"):
+                                raw_cno = str(cl.get(fld) or "").strip()
+                                if raw_cno and not _is_pseudo_clause(raw_cno):
+                                    graph_clauses.update(_normalize_clause_tokens(raw_cno))
+
+    if matched_ref is None and not graph_matched_code:
+        return {
+            "ref_valid": False,
+            "clause_raw": clause_raw,
+            "clause_valid": False,
+            "canonical_ref_id": "",
+            "clean_label": "",
+            "reason": f"引文编号「{rid or lbl}」未在项目依据库或标准图谱中登记",
+        }
+
+    canonical_id = str(matched_ref["id"]) if matched_ref is not None else rid_base
+    canonical_code = str(matched_ref.get("code") or clean_base or canonical_id) if matched_ref is not None else (clean_base or graph_matched_code)
+    fallback_clean_label = clean_base or canonical_code
+
+    # Whole-standard citation (no clause suffix) is always valid once ref_id is registered
+    if not clause_raw:
+        return {
+            "ref_valid": True,
+            "clause_raw": "",
+            "clause_valid": True,
+            "canonical_ref_id": canonical_id,
+            "clean_label": lbl or fallback_clean_label,
+            "reason": "",
+        }
+
+    # Descriptive / non-clause pseudo tags like §7%红线 / §2021年修正 are NEVER valid clause numbers
+    if _is_pseudo_clause(clause_raw):
+        return {
+            "ref_valid": True,
+            "clause_raw": clause_raw,
+            "clause_valid": False,
+            "canonical_ref_id": canonical_id,
+            "clean_label": fallback_clean_label,
+            "reason": f"条款号「{clause_raw}」为描述性非规范条款标签，应降级为仅引用标准编号",
+        }
+
+    # Collect verified clauses from matched_ref.clauses + StandardsGraphEngine
+    verified_tokens: Set[str] = set(graph_clauses)
+    if matched_ref is not None:
+        for cl in matched_ref.get("clauses") or []:
+            if isinstance(cl, dict):
+                cno = str(cl.get("clause_no") or "").strip()
+                if cno and not _is_pseudo_clause(cno):
+                    verified_tokens.update(_normalize_clause_tokens(cno))
+            elif isinstance(cl, str) and cl.strip() and not _is_pseudo_clause(cl):
+                verified_tokens.update(_normalize_clause_tokens(cl))
+
+    cand_tokens = _normalize_clause_tokens(clause_raw)
+    clause_hit = bool(cand_tokens & verified_tokens)
+    if not clause_hit and verified_tokens:
+        # Allow sub-clause / parent-section numeric match (e.g. '4.3.2-1' matching '4.3.2')
+        for ct in cand_tokens:
+            if re.match(r"^\d+(?:\.\d+)+$", ct):
+                for vt in verified_tokens:
+                    if ct.startswith(vt + ".") or ct.startswith(vt + "-") or vt.startswith(ct + "."):
+                        clause_hit = True
+                        break
+            if clause_hit:
+                break
+
+    if clause_hit:
+        return {
+            "ref_valid": True,
+            "clause_raw": clause_raw,
+            "clause_valid": True,
+            "canonical_ref_id": canonical_id,
+            "clean_label": lbl or f"{fallback_clean_label} {clause_raw}",
+            "reason": "",
+        }
+
+    return {
+        "ref_valid": True,
+        "clause_raw": clause_raw,
+        "clause_valid": False,
+        "canonical_ref_id": canonical_id,
+        "clean_label": fallback_clean_label,
+        "reason": f"条款号「{clause_raw}」未在「{canonical_code}」依据库或知识图谱中查实",
+    }
 
 
 def _summarize_findings(findings: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -147,9 +486,103 @@ def _lint_blocks(
     chapters_meta = {c["id"]: c for c in pack_data.get("chapters") or []}
     ref_only_files = [f["filename"] for f in db.list_files(project_id) if f.get("status") == "reference"]
 
+    # Lazily load StandardsGraphEngine once per lint pass for V1 clause verification
+    sg_engine: Any = None
+    extra_graph_dirs: List[Any] = []
+    try:
+        from .standards_graph import StandardsGraphEngine
+
+        sg_engine = StandardsGraphEngine(db.config.packs_dir)
+        shared_dir = db.shared_jsonl_dir(pack_id) if hasattr(db, "shared_jsonl_dir") else None
+        if shared_dir is not None and shared_dir.exists():
+            extra_graph_dirs.append(("global", shared_dir))
+        proj_jdir = db.project_jsonl_dir(project_id) if hasattr(db, "project_jsonl_dir") else None
+        if proj_jdir is not None and proj_jdir.exists():
+            extra_graph_dirs.append(("project", proj_jdir))
+    except Exception:
+        sg_engine = None
+
+    # Pre-compute semantic consistency context (v0.9.14 #7)
+    confirmed_class_count = calc_mod.parse_numeric(slots_map.get("class_count", {}).get("value")) if (
+        slots_map.get("class_count") and slots_map["class_count"].get("status") not in {"missing", "waived"}
+    ) else None
+    school_type_val = str((slots_map.get("school_type") or {}).get("value") or "").strip()
+    unit_nature_val = str((slots_map.get("project_unit_nature") or {}).get("value") or "").strip()
+    proj_title_val = str((proj or {}).get("name") or "").strip()
+    school_stage_ctx = f"{school_type_val} {proj_title_val} {unit_nature_val}"
+    is_nine_year_or_compulsory = (
+        pack_id == "edu-school"
+        and bool(re.search(r"(?:九年一贯制|义务教育学校|小学[（(]?\d+班|初级中学)", school_stage_ctx))
+        and not bool(re.search(r"(?:完全中学|普通高中|十二年一贯制|高中部)", school_type_val + " " + proj_title_val))
+    )
+    _stage_breakdown_re = re.compile(
+        r"(?:小学部?|初中部?|高中部?|幼儿园)\s*\d+\s*班(?:[\s+＋、和与及，,]+(?:小学部?|初中部?|高中部?|幼儿园)\s*\d+\s*班)+"
+    )
+    _single_stage_re = re.compile(r"(小学部?|初中部?|高中部?|幼儿园)\s*(\d+)\s*班")
+    _wrong_stage_re = re.compile(r"(完全中学|普通高中)")
+    _wrong_stage_neg_prefix_re = re.compile(r"(?:非|并非|不是|不含|无|区别于|而非|不属于|不适用(?:于)?)\s*$")
+    seen_semantic_errors: Set[str] = set()
+
+    # Pre-compile confirmed core numeric slot patterns for expanded V2 naked-number check
+    confirmed_core_patterns: List[Tuple[str, str, re.Pattern]] = []
+    for sk in _V2_CORE_NUMERIC_SLOTS:
+        sl = slots_map.get(sk)
+        if not sl or sl.get("value") is None or sl.get("status") in {"missing", "waived"}:
+            continue
+        num_v = calc_mod.parse_numeric(sl.get("value"))
+        unit_s = calc_mod.clean_unit(sl.get("unit"))
+        if num_v is None or not unit_s or num_v <= 0:
+            continue
+        # Avoid tiny generic integers without distinctive units
+        if num_v < 10 and unit_s in {"个", "层"}:
+            continue
+        variants: List[str] = []
+        if abs(num_v - round(num_v)) < 1e-6:
+            iv = int(round(num_v))
+            variants.extend([str(iv), f"{iv:,}"])
+        else:
+            variants.extend([f"{num_v:.2f}", f"{num_v:,.2f}", f"{num_v:g}"])
+        variants = list(dict.fromkeys(v for v in variants if v))
+        num_alt = "|".join(re.escape(v) for v in variants)
+        unit_alt = re.escape(unit_s)
+        if unit_s == "m²":
+            unit_alt = r"(?:m²|㎡|平方米)"
+        pat = re.compile(rf"(?<![\d.,])(?:{num_alt})\s*{unit_alt}(?![A-Za-z0-9/])")
+        confirmed_core_patterns.append((sk, str(sl.get("label") or sk), pat))
+
     findings: List[Dict[str, Any]] = []
     chapter_ref_coverage: Dict[str, Set[str]] = {}
     chapter_has_ready: Dict[str, bool] = {}
+
+    # Project-level semantic check on school_type slot itself (e.g., 小学30班+初中18班 = 48 ≠ class_count 54)
+    if confirmed_class_count is not None and school_type_val:
+        for bm_st in _stage_breakdown_re.finditer(school_type_val):
+            parts = [(m_p.group(1), int(m_p.group(2))) for m_p in _single_stage_re.finditer(bm_st.group(0))]
+            if len(parts) >= 2:
+                sub_sum = sum(v for _, v in parts)
+                expected_cls = int(round(confirmed_class_count))
+                if sub_sum != expected_cls:
+                    expr = "+".join(f"{n}{v}班" for n, v in parts)
+                    first_ch = chapter_filter or "ch01"
+                    first_bid = next((b["id"] for b in blocks if b["chapter_id"] == first_ch), (blocks[0]["id"] if blocks else "slot_school_type"))
+                    sem_key = f"slot_cls:{sub_sum}:{expected_cls}"
+                    if sem_key not in seen_semantic_errors:
+                        seen_semantic_errors.add(sem_key)
+                        findings.append(
+                            {
+                                "id": make_id("lint"),
+                                "rule_id": "V5",
+                                "severity": "error",
+                                "chapter_id": first_ch,
+                                "block_id": first_bid,
+                                "title": f"语义算术矛盾：办学类型分学段班数之和（{expr}={sub_sum}班）≠ 总办学规模（{expected_cls}班）",
+                                "detail": f"文本参数「办学类型」（{school_type_val}）内各学段班数合计 {sub_sum} 班，与确认的总办学规模 {expected_cls} 班自相矛盾，须核定统一。",
+                                "matched_text": bm_st.group(0),
+                                "fix_action": f"同步修正「办学类型」分学段班数使其合计等于 {expected_cls} 班",
+                                "auto_fixable": False,
+                                "status": "open",
+                            }
+                        )
 
     for blk in blocks:
         cid = blk["chapter_id"]
@@ -165,46 +598,49 @@ def _lint_blocks(
             cov.add(_norm_code(str(rid)))
             cov.update(_ref_match_keys(str(rid)))
 
-        # V1: Citation grounding check (zero-false-positive normalized alias matching)
+        # V1: Citation grounding + clause-number authenticity check (v0.9.14 #8)
         for m in _CITE_PILL_RE.finditer(html):
             rid = m.group(1).strip()
             pill_label = _strip_html(m.group(2))
             cov.add(rid)
             cov.add(_norm_code(rid))
-            rid_keys = _ref_match_keys(rid)
-            cov.update(rid_keys)
+            cov.update(_ref_match_keys(rid))
 
-            matched_ref = None
-            if rid in ref_ids_set:
-                matched_ref = next((r for r in refs if r["id"] == rid), None)
-            elif _norm_code(rid) in ref_norm_codes:
-                matched_ref = ref_norm_codes[_norm_code(rid)]
-            else:
-                for rk in rid_keys:
-                    if rk in ref_alias_index:
-                        matched_ref = ref_alias_index[rk]
-                        break
-                # Prefix match for codes like GB55019 -> gb550192021 (only for >=5-char alphanumeric std codes)
-                if matched_ref is None:
-                    for rk in rid_keys:
-                        if len(rk) >= 5 and re.search(r"[a-z]", rk) and re.search(r"\d", rk):
-                            for ak, robj in ref_alias_index.items():
-                                if ak.startswith(rk) or rk.startswith(ak) and len(ak) >= 5:
-                                    matched_ref = robj
-                                    break
-                        if matched_ref is not None:
-                            break
-                # Also allow exact normalized match on pill display code if it's a registered standard code
-                if matched_ref is None and pill_label:
-                    for pk in _ref_match_keys(pill_label):
-                        if pk in ref_alias_index and len(pk) >= 5:
-                            matched_ref = ref_alias_index[pk]
-                            break
-
-            if matched_ref is not None:
-                cov.add(matched_ref["id"])
-                cov.add(_norm_code(matched_ref["code"]))
-                cov.update(_ref_match_keys(matched_ref["code"]))
+            vres = validate_citation_pill(
+                rid,
+                pill_label,
+                refs,
+                graph_engine=sg_engine,
+                pack_id=pack_id,
+                extra_graph_dirs=extra_graph_dirs,
+                pack_kb_aliases=pack_kb_aliases,
+            )
+            if vres["ref_valid"]:
+                canon_rid = vres["canonical_ref_id"]
+                matched_ref = next((r for r in refs if r["id"] == canon_rid), None)
+                if matched_ref is not None:
+                    cov.add(matched_ref["id"])
+                    cov.add(_norm_code(matched_ref["code"]))
+                    cov.update(_ref_match_keys(matched_ref["code"]))
+                if vres["clause_raw"] and not vres["clause_valid"]:
+                    is_pseudo = _is_pseudo_clause(vres["clause_raw"])
+                    has_registered_clauses = bool(matched_ref and (matched_ref.get("clauses") or []))
+                    sev = "error" if (is_pseudo or has_registered_clauses) else "warning"
+                    findings.append(
+                        {
+                            "id": make_id("lint"),
+                            "rule_id": "V1",
+                            "severity": sev,
+                            "chapter_id": cid,
+                            "block_id": bid,
+                            "title": f"引文条款号未核实：{pill_label}",
+                            "detail": f"段落《{blk['title']}》中「{pill_label}」：{vres['reason']}。",
+                            "matched_text": m.group(0),
+                            "fix_action": f"降级为仅引用标准编号「{vres['clean_label']}」或核实真实条款号",
+                            "auto_fixable": False,
+                            "status": "open",
+                        }
+                    )
             else:
                 findings.append(
                     {
@@ -222,9 +658,11 @@ def _lint_blocks(
                     }
                 )
 
-        # V2: Unsourced hardcoded key metrics outside SlotChip
+        # V2: Unsourced hardcoded key metrics outside SlotChip (expanded in v0.9.14 #7)
         plain_no_chips = _strip_chips_and_cites(html)
+        v2_spans: List[Tuple[int, int]] = []
         for m in _V2_METRIC_RE.finditer(plain_no_chips):
+            v2_spans.append((m.start(), m.end()))
             findings.append(
                 {
                     "id": make_id("lint"),
@@ -240,6 +678,82 @@ def _lint_blocks(
                     "status": "open",
                 }
             )
+        # Also detect naked occurrences of confirmed core numeric slot values outside slot-chips
+        for sk, slabel, pat in confirmed_core_patterns:
+            for m_core in pat.finditer(plain_no_chips):
+                if any(not (m_core.end() <= s0 or m_core.start() >= s1) for s0, s1 in v2_spans):
+                    continue
+                v2_spans.append((m_core.start(), m_core.end()))
+                findings.append(
+                    {
+                        "id": make_id("lint"),
+                        "rule_id": "V2",
+                        "severity": "warning",
+                        "chapter_id": cid,
+                        "block_id": bid,
+                        "title": f"脱芯裸数值指标：{m_core.group(0)}（对应「{slabel}」）",
+                        "detail": f"段落《{blk['title']}》中「{m_core.group(0)}」与已确认参数「{slabel}」数值相同但未绑定参数标签，后续改数时将无法联动。",
+                        "matched_text": m_core.group(0),
+                        "fix_action": f"建议将其回包为项目基准参数「{slabel}」标签",
+                        "auto_fixable": False,
+                        "status": "open",
+                    }
+                )
+                break
+
+        # Semantic Consistency Check S1 (v0.9.14 #7): Sub-stage class breakdown sum vs class_count
+        if confirmed_class_count is not None and plain:
+            expected_cls = int(round(confirmed_class_count))
+            for bm_p in _stage_breakdown_re.finditer(plain):
+                parts = [(m_p.group(1), int(m_p.group(2))) for m_p in _single_stage_re.finditer(bm_p.group(0))]
+                if len(parts) >= 2:
+                    sub_sum = sum(v for _, v in parts)
+                    if sub_sum != expected_cls:
+                        expr = "+".join(f"{n}{v}班" for n, v in parts)
+                        sem_key = f"blk_cls:{bid}:{sub_sum}:{expected_cls}"
+                        if sem_key not in seen_semantic_errors:
+                            seen_semantic_errors.add(sem_key)
+                            findings.append(
+                                {
+                                    "id": make_id("lint"),
+                                    "rule_id": "V5",
+                                    "severity": "error",
+                                    "chapter_id": cid,
+                                    "block_id": bid,
+                                    "title": f"语义算术矛盾：正文分学段班数之和（{expr}={sub_sum}班）≠ 总规模（{expected_cls}班）",
+                                    "detail": f"段落《{blk['title']}》出现「{bm_p.group(0)}」（合计 {sub_sum} 班），与项目确认的总办学规模 {expected_cls} 班自相矛盾。",
+                                    "matched_text": bm_p.group(0),
+                                    "fix_action": f"核对并修正分学段班数使总和等于 {expected_cls} 班",
+                                    "auto_fixable": False,
+                                    "status": "open",
+                                }
+                            )
+
+        # Semantic Consistency Check S2 (v0.9.14 #7): School-stage policy mismatch (e.g. 九年一贯制 citing 完全中学/普通高中)
+        if is_nine_year_or_compulsory and plain and blk.get("stage") == "ready":
+            for m_ws in _wrong_stage_re.finditer(plain):
+                prefix = plain[max(0, m_ws.start() - 10) : m_ws.start()]
+                if _wrong_stage_neg_prefix_re.search(prefix):
+                    continue
+                term_ws = m_ws.group(1)
+                sem_key = f"stage_mis:{bid}:{term_ws}"
+                if sem_key not in seen_semantic_errors:
+                    seen_semantic_errors.add(sem_key)
+                    findings.append(
+                        {
+                            "id": make_id("lint"),
+                            "rule_id": "V8",
+                            "severity": "error",
+                            "chapter_id": cid,
+                            "block_id": bid,
+                            "title": f"学段口径错引：义务教育/九年一贯制项目正文误引「{term_ws}」",
+                            "detail": f"段落《{blk['title']}》出现「{term_ws}」，与本项目学段口径（{school_type_val or '九年一贯制/义务教育学校'}）不符，严禁混引高中阶段政策或建设标准。",
+                            "matched_text": term_ws,
+                            "fix_action": "删除或更正为符合九年一贯制/义务教育阶段的规范与指标表述",
+                            "auto_fixable": False,
+                            "status": "open",
+                        }
+                    )
 
         # V3: Bidirectional honesty for missing/filled slots
         referenced_keys = set(blk.get("slot_keys") or [])

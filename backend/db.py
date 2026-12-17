@@ -13,6 +13,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
@@ -40,6 +41,341 @@ def _from_json(raw: Optional[str], default: Any) -> Any:
         return json.loads(raw)
     except Exception:
         return default
+
+
+# ==================== SERVER-SIDE BLOCK HTML SANITIZER (v0.9.14 [D-06] DEFENSE-IN-DEPTH) ====================
+
+_SANITIZE_DROP_CONTENT_TAGS = {
+    "script",
+    "style",
+    "iframe",
+    "object",
+    "embed",
+    "applet",
+    "svg",
+    "math",
+    "form",
+    "textarea",
+    "button",
+    "select",
+    "option",
+    "meta",
+    "link",
+    "base",
+}
+
+_SANITIZE_ALLOWED_TAGS = {
+    "p",
+    "div",
+    "section",
+    "article",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "blockquote",
+    "pre",
+    "ul",
+    "ol",
+    "li",
+    "details",
+    "summary",
+    "hr",
+    "br",
+    "table",
+    "thead",
+    "tbody",
+    "tfoot",
+    "tr",
+    "th",
+    "td",
+    "caption",
+    "colgroup",
+    "col",
+    "span",
+    "strong",
+    "b",
+    "em",
+    "i",
+    "u",
+    "s",
+    "del",
+    "ins",
+    "strike",
+    "sup",
+    "sub",
+    "code",
+    "mark",
+    "font",
+    "a",
+    "img",
+    "input",
+}
+
+_SANITIZE_VOID_TAGS = {"br", "hr", "img", "input", "col"}
+
+_SANITIZE_SAFE_ATTRS = {
+    "class",
+    "id",
+    "title",
+    "colspan",
+    "rowspan",
+    "scope",
+    "align",
+    "valign",
+    "open",
+    "start",
+    "target",
+    "rel",
+    "alt",
+    "width",
+    "height",
+    "dir",
+    "lang",
+}
+
+_SANITIZE_SAFE_STYLE_PROPS = {
+    "color",
+    "background-color",
+    "background",
+    "font-family",
+    "font-size",
+    "font-weight",
+    "font-style",
+    "text-align",
+    "text-decoration",
+    "line-height",
+    "margin-left",
+    "padding-left",
+    "text-indent",
+    "width",
+    "min-width",
+    "max-width",
+    "vertical-align",
+}
+
+_SAFE_HREF_RE = re.compile(r"^(?:https?://|mailto:|tel:|#|/)", re.IGNORECASE)
+_SAFE_IMG_SRC_RE = re.compile(
+    r"^(?:https?://|/|data:image/(?:png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=\s]+$)",
+    re.IGNORECASE,
+)
+_SAFE_CSS_COLOR_RE = re.compile(
+    r"^(?:#[0-9a-fA-F]{3,8}|rgba?\(\s*[\d.,%\s/]+\)|hsla?\(\s*[\d.,%\s/a-zA-Z]+\)|transparent|inherit|currentColor|[a-zA-Z]{3,24})$"
+)
+_DANGEROUS_CSS_RE = re.compile(
+    r"(?:url\s*\(|expression\s*\(|javascript\s*:|vbscript\s*:|@import|-moz-binding|behavior\s*:|[<>\\])",
+    re.IGNORECASE,
+)
+_UNCLOSED_DANGEROUS_TAG_RE = re.compile(
+    r"<(?:script|style|iframe|object|embed|svg|img)\b[^>]*?(?:\bon[a-z]+\s*=[^>]*$|$)",
+    re.IGNORECASE,
+)
+_DATA_ATTR_NAME_RE = re.compile(r"^data-[a-z0-9_-]+$")
+
+
+def _sanitize_url(url: str, *, for_image: bool = False) -> Optional[str]:
+    if not url:
+        return None
+    cleaned = re.sub(r"[\x00-\x20\x7f]+", "", url).strip()
+    if not cleaned:
+        return None
+    rx = _SAFE_IMG_SRC_RE if for_image else _SAFE_HREF_RE
+    if rx.match(cleaned):
+        return url.strip()
+    return None
+
+
+def _sanitize_inline_style(style_val: str) -> str:
+    if not style_val:
+        return ""
+    safe_parts: List[str] = []
+    for decl in style_val.split(";"):
+        if ":" not in decl:
+            continue
+        prop, val = decl.split(":", 1)
+        p = prop.strip().lower()
+        v = val.strip()
+        if not p or not v or p not in _SANITIZE_SAFE_STYLE_PROPS:
+            continue
+        if _DANGEROUS_CSS_RE.search(v):
+            continue
+        if p in {"color", "background-color", "background"}:
+            if not _SAFE_CSS_COLOR_RE.match(v):
+                continue
+        safe_parts.append(f"{p}:{v}")
+    return "; ".join(safe_parts)
+
+
+class _BlockHTMLSanitizer(HTMLParser):
+    """Allowlist HTML sanitizer stripping all XSS vectors while preserving Plate + 可研 domain HTML losslessly."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=False)
+        self._out: List[str] = []
+        self._drop_stack: List[str] = []
+
+    def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
+        t = tag.lower()
+        if self._drop_stack:
+            if t not in _SANITIZE_VOID_TAGS:
+                self._drop_stack.append(t)
+            return
+        if t in _SANITIZE_DROP_CONTENT_TAGS:
+            if t not in _SANITIZE_VOID_TAGS:
+                self._drop_stack.append(t)
+            return
+        if t not in _SANITIZE_ALLOWED_TAGS:
+            return
+
+        attr_map = {k.lower(): v for k, v in attrs if k}
+        if t == "input":
+            if str(attr_map.get("type") or "").strip().lower() != "checkbox":
+                return
+            clean_attrs: List[Tuple[str, Optional[str]]] = [("type", "checkbox")]
+            if "checked" in attr_map and str(attr_map.get("checked") or "").lower() != "false":
+                clean_attrs.append(("checked", "checked"))
+            if "disabled" in attr_map:
+                clean_attrs.append(("disabled", "disabled"))
+            if attr_map.get("class"):
+                clean_attrs.append(("class", str(attr_map["class"])))
+            for k, v in attrs:
+                kl = (k or "").lower()
+                if _DATA_ATTR_NAME_RE.match(kl):
+                    clean_attrs.append((kl, "" if v is None else str(v)))
+            self._emit_open(t, clean_attrs, void=True)
+            return
+
+        clean_attrs = []
+        has_valid_img_src = False
+        has_blank_target = False
+        has_rel = False
+
+        for raw_k, raw_v in attrs:
+            if not raw_k:
+                continue
+            k = raw_k.lower()
+            if k.startswith("on") or k in {"srcdoc", "formaction", "xlink:href", "xmlns"}:
+                continue
+            v = "" if raw_v is None else str(raw_v)
+
+            if k == "href":
+                if t == "a":
+                    safe_u = _sanitize_url(v, for_image=False)
+                    if safe_u:
+                        clean_attrs.append(("href", safe_u))
+                continue
+            if k == "src":
+                if t == "img":
+                    safe_u = _sanitize_url(v, for_image=True)
+                    if safe_u:
+                        clean_attrs.append(("src", safe_u))
+                        has_valid_img_src = True
+                continue
+            if k == "style":
+                safe_s = _sanitize_inline_style(v)
+                if safe_s:
+                    clean_attrs.append(("style", safe_s))
+                continue
+            if k == "target":
+                tv = v.strip().lower()
+                if tv in {"_blank", "_self"}:
+                    clean_attrs.append(("target", tv))
+                    if tv == "_blank":
+                        has_blank_target = True
+                continue
+            if k == "rel":
+                has_rel = True
+                clean_attrs.append(("rel", v))
+                continue
+            if k in {"colspan", "rowspan"}:
+                m_num = re.match(r"^\s*(\d{1,2})\s*$", v)
+                if m_num:
+                    clean_attrs.append((k, m_num.group(1)))
+                continue
+            if k in _SANITIZE_SAFE_ATTRS or _DATA_ATTR_NAME_RE.match(k):
+                clean_attrs.append((k, v))
+
+        if t == "img" and not has_valid_img_src:
+            return
+        if t == "a" and has_blank_target and not has_rel:
+            clean_attrs.append(("rel", "noopener noreferrer"))
+
+        self._emit_open(t, clean_attrs, void=(t in _SANITIZE_VOID_TAGS))
+
+    def _emit_open(self, tag: str, clean_attrs: List[Tuple[str, Optional[str]]], *, void: bool) -> None:
+        if clean_attrs:
+            parts = []
+            for k, v in clean_attrs:
+                if v is None:
+                    parts.append(k)
+                else:
+                    parts.append(f'{k}="{html_lib.escape(v, quote=True)}"')
+            attr_s = " " + " ".join(parts)
+        else:
+            attr_s = ""
+        self._out.append(f"<{tag}{attr_s}>")
+
+    def handle_startendtag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
+        self.handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if self._drop_stack:
+            if t == self._drop_stack[-1]:
+                self._drop_stack.pop()
+            elif t in self._drop_stack:
+                while self._drop_stack and self._drop_stack[-1] != t:
+                    self._drop_stack.pop()
+                if self._drop_stack:
+                    self._drop_stack.pop()
+            return
+        if t in _SANITIZE_ALLOWED_TAGS and t not in _SANITIZE_VOID_TAGS:
+            self._out.append(f"</{t}>")
+
+    def handle_data(self, data: str) -> None:
+        if self._drop_stack or not data:
+            return
+        self._out.append(html_lib.escape(data, quote=False))
+
+    def handle_entityref(self, name: str) -> None:
+        if self._drop_stack:
+            return
+        self._out.append(f"&{name};")
+
+    def handle_charref(self, name: str) -> None:
+        if self._drop_stack:
+            return
+        self._out.append(f"&#{name};")
+
+    def get_html(self) -> str:
+        return "".join(self._out)
+
+
+def sanitize_block_html(raw_html: Any) -> str:
+    """Sanitize block HTML on server writes against all XSS vectors while preserving Plate + domain tags."""
+    if raw_html is None:
+        return ""
+    s = str(raw_html)
+    if not s:
+        return ""
+    s = _UNCLOSED_DANGEROUS_TAG_RE.sub("", s)
+    parser = _BlockHTMLSanitizer()
+    parser.feed(s)
+    parser.close()
+    return parser.get_html()
+
+
+def _sanitize_suggestion_obj(suggestion: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Sanitize any HTML fields embedded inside a block suggestion dict before DB persistence."""
+    if not isinstance(suggestion, dict):
+        return suggestion
+    cleaned = dict(suggestion)
+    for html_key in ("proposed_html", "new_html", "full_replacement_html"):
+        if html_key in cleaned and isinstance(cleaned[html_key], str):
+            cleaned[html_key] = sanitize_block_html(cleaned[html_key])
+    return cleaned
 
 
 def parse_numeric(val: Any) -> Optional[float]:
@@ -2480,8 +2816,8 @@ class WorkbenchDB:
                 locked_at = ""
                 locked_by = ""
                 lock_reason = ""
-            html_content = str(block.get("html_content", existing["html_content"] if existing else ""))
-            raw_summary_html = str(block.get("raw_summary_html", existing["raw_summary_html"] if existing else ""))
+            html_content = sanitize_block_html(block.get("html_content", existing["html_content"] if existing else ""))
+            raw_summary_html = sanitize_block_html(block.get("raw_summary_html", existing["raw_summary_html"] if existing else ""))
             is_collapsed = int(bool(block.get("is_collapsed", existing["is_collapsed"] if existing else False)))
 
             # Expert Edit Rate baseline tracking:
@@ -2489,14 +2825,14 @@ class WorkbenchDB:
             # - Human edits preserve existing ai_baseline_html (snapshotting pre-edit AI html if migrating an older DB)
             existing_baseline = str((existing or {}).get("ai_baseline_html") or "")
             if "ai_baseline_html" in block and block["ai_baseline_html"] is not None:
-                ai_baseline_html = str(block["ai_baseline_html"])
+                ai_baseline_html = sanitize_block_html(block["ai_baseline_html"])
             elif block.get("set_ai_baseline") or (owner == "ai" and ("html_content" in block or not existing)):
                 ai_baseline_html = html_content
             else:
                 if existing_baseline:
                     ai_baseline_html = existing_baseline
                 elif existing and existing.get("owner") == "ai" and existing.get("html_content"):
-                    ai_baseline_html = str(existing["html_content"])
+                    ai_baseline_html = sanitize_block_html(existing["html_content"])
                 else:
                     ai_baseline_html = ""
 
@@ -2511,7 +2847,9 @@ class WorkbenchDB:
 
             blank_meta = block["blank_meta"] if "blank_meta" in block else (existing["blank_meta"] if existing else None)
             verdict = block["verdict"] if "verdict" in block else (existing["verdict"] if existing else None)
-            suggestion = block["suggestion"] if "suggestion" in block else (existing["suggestion"] if existing else None)
+            suggestion = _sanitize_suggestion_obj(
+                block["suggestion"] if "suggestion" in block else (existing["suggestion"] if existing else None)
+            )
 
             with self._connect(db_path) as conn:
                 conn.execute(
@@ -2563,11 +2901,12 @@ class WorkbenchDB:
         blk = self.get_block(project_id, block_id)
         if not blk:
             return None
+        safe_suggestion = _sanitize_suggestion_obj(suggestion)
         now = utc_now()
         with self._connect(self.project_db_path(project_id)) as conn:
             conn.execute(
                 "UPDATE document_blocks SET suggestion_json = ?, updated_at = ? WHERE id = ?",
-                (_to_json(suggestion) if suggestion is not None else None, now, block_id),
+                (_to_json(safe_suggestion) if safe_suggestion is not None else None, now, block_id),
             )
         return self.get_block(project_id, block_id)
 

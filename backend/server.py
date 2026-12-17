@@ -40,7 +40,7 @@ from . import ref_engine
 from . import schemes as schemes_mod
 from . import verify as verify_mod
 from .config import WorkbenchConfig, load_config
-from .db import WorkbenchDB, make_id, normalize_target_scope, utc_now
+from .db import WorkbenchDB, make_id, normalize_target_scope, sanitize_block_html, utc_now
 from .standards_graph import StandardsGraphEngine
 
 try:
@@ -293,330 +293,8 @@ def _build_content_disposition(filename: str, fallback_ascii: str) -> str:
     return f'attachment; filename="{safe_ascii}"; filename*=UTF-8\'\'{quoted}'
 
 
-# ==================== SERVER-SIDE BLOCK HTML SANITIZER (v0.9.0 P0 XSS HARDENING) ====================
-
-_SANITIZE_DROP_CONTENT_TAGS = {
-    "script",
-    "style",
-    "iframe",
-    "object",
-    "embed",
-    "applet",
-    "svg",
-    "math",
-    "form",
-    "textarea",
-    "button",
-    "select",
-    "option",
-    "meta",
-    "link",
-    "base",
-}
-
-_SANITIZE_ALLOWED_TAGS = {
-    "p",
-    "div",
-    "section",
-    "article",
-    "h1",
-    "h2",
-    "h3",
-    "h4",
-    "h5",
-    "h6",
-    "blockquote",
-    "pre",
-    "ul",
-    "ol",
-    "li",
-    "details",
-    "summary",
-    "hr",
-    "br",
-    "table",
-    "thead",
-    "tbody",
-    "tfoot",
-    "tr",
-    "th",
-    "td",
-    "caption",
-    "colgroup",
-    "col",
-    "span",
-    "strong",
-    "b",
-    "em",
-    "i",
-    "u",
-    "s",
-    "del",
-    "ins",
-    "strike",
-    "sup",
-    "sub",
-    "code",
-    "mark",
-    "font",
-    "a",
-    "img",
-    "input",
-}
-
-_SANITIZE_VOID_TAGS = {"br", "hr", "img", "input", "col"}
-
-_SANITIZE_SAFE_ATTRS = {
-    "class",
-    "id",
-    "title",
-    "colspan",
-    "rowspan",
-    "scope",
-    "align",
-    "valign",
-    "open",
-    "start",
-    "target",
-    "rel",
-    "alt",
-    "width",
-    "height",
-    "dir",
-    "lang",
-}
-
-_SANITIZE_SAFE_STYLE_PROPS = {
-    "color",
-    "background-color",
-    "background",
-    "font-family",
-    "font-size",
-    "font-weight",
-    "font-style",
-    "text-align",
-    "text-decoration",
-    "line-height",
-    "margin-left",
-    "padding-left",
-    "text-indent",
-    "width",
-    "min-width",
-    "max-width",
-    "vertical-align",
-}
-
-_SAFE_HREF_RE = re.compile(r"^(?:https?://|mailto:|tel:|#|/)", re.IGNORECASE)
-_SAFE_IMG_SRC_RE = re.compile(
-    r"^(?:https?://|/|data:image/(?:png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=\s]+$)",
-    re.IGNORECASE,
-)
-_SAFE_CSS_COLOR_RE = re.compile(
-    r"^(?:#[0-9a-fA-F]{3,8}|rgba?\(\s*[\d.,%\s/]+\)|hsla?\(\s*[\d.,%\s/a-zA-Z]+\)|transparent|inherit|currentColor|[a-zA-Z]{3,24})$"
-)
-_DANGEROUS_CSS_RE = re.compile(
-    r"(?:url\s*\(|expression\s*\(|javascript\s*:|vbscript\s*:|@import|-moz-binding|behavior\s*:|[<>\\])",
-    re.IGNORECASE,
-)
-_UNCLOSED_DANGEROUS_TAG_RE = re.compile(
-    r"<(?:script|style|iframe|object|embed|svg|img)\b[^>]*?(?:\bon[a-z]+\s*=[^>]*$|$)",
-    re.IGNORECASE,
-)
-_DATA_ATTR_NAME_RE = re.compile(r"^data-[a-z0-9_-]+$")
-
-
-def _sanitize_url(url: str, *, for_image: bool = False) -> Optional[str]:
-    if not url:
-        return None
-    cleaned = re.sub(r"[\x00-\x20\x7f]+", "", url).strip()
-    if not cleaned:
-        return None
-    rx = _SAFE_IMG_SRC_RE if for_image else _SAFE_HREF_RE
-    if rx.match(cleaned):
-        return url.strip()
-    return None
-
-
-def _sanitize_inline_style(style_val: str) -> str:
-    if not style_val:
-        return ""
-    safe_parts: List[str] = []
-    for decl in style_val.split(";"):
-        if ":" not in decl:
-            continue
-        prop, val = decl.split(":", 1)
-        p = prop.strip().lower()
-        v = val.strip()
-        if not p or not v or p not in _SANITIZE_SAFE_STYLE_PROPS:
-            continue
-        if _DANGEROUS_CSS_RE.search(v):
-            continue
-        if p in {"color", "background-color", "background"}:
-            if not _SAFE_CSS_COLOR_RE.match(v):
-                continue
-        safe_parts.append(f"{p}:{v}")
-    return "; ".join(safe_parts)
-
-
-class _BlockHTMLSanitizer(HTMLParser):
-    """Allowlist HTML sanitizer stripping all XSS vectors while preserving Plate + 可研 domain HTML losslessly."""
-
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=False)
-        self._out: List[str] = []
-        self._drop_stack: List[str] = []
-
-    def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
-        t = tag.lower()
-        if self._drop_stack:
-            if t not in _SANITIZE_VOID_TAGS:
-                self._drop_stack.append(t)
-            return
-        if t in _SANITIZE_DROP_CONTENT_TAGS:
-            if t not in _SANITIZE_VOID_TAGS:
-                self._drop_stack.append(t)
-            return
-        if t not in _SANITIZE_ALLOWED_TAGS:
-            return
-
-        attr_map = {k.lower(): v for k, v in attrs if k}
-        # Restrict <input> strictly to checklist checkboxes
-        if t == "input":
-            if str(attr_map.get("type") or "").strip().lower() != "checkbox":
-                return
-            clean_attrs: List[Tuple[str, Optional[str]]] = [("type", "checkbox")]
-            if "checked" in attr_map and str(attr_map.get("checked") or "").lower() != "false":
-                clean_attrs.append(("checked", "checked"))
-            if "disabled" in attr_map:
-                clean_attrs.append(("disabled", "disabled"))
-            if attr_map.get("class"):
-                clean_attrs.append(("class", str(attr_map["class"])))
-            for k, v in attrs:
-                kl = (k or "").lower()
-                if _DATA_ATTR_NAME_RE.match(kl):
-                    clean_attrs.append((kl, "" if v is None else str(v)))
-            self._emit_open(t, clean_attrs, void=True)
-            return
-
-        clean_attrs = []
-        has_valid_img_src = False
-        has_blank_target = False
-        has_rel = False
-
-        for raw_k, raw_v in attrs:
-            if not raw_k:
-                continue
-            k = raw_k.lower()
-            if k.startswith("on") or k in {"srcdoc", "formaction", "xlink:href", "xmlns"}:
-                continue
-            v = "" if raw_v is None else str(raw_v)
-
-            if k == "href":
-                if t == "a":
-                    safe_u = _sanitize_url(v, for_image=False)
-                    if safe_u:
-                        clean_attrs.append(("href", safe_u))
-                continue
-            if k == "src":
-                if t == "img":
-                    safe_u = _sanitize_url(v, for_image=True)
-                    if safe_u:
-                        clean_attrs.append(("src", safe_u))
-                        has_valid_img_src = True
-                continue
-            if k == "style":
-                safe_s = _sanitize_inline_style(v)
-                if safe_s:
-                    clean_attrs.append(("style", safe_s))
-                continue
-            if k == "target":
-                tv = v.strip().lower()
-                if tv in {"_blank", "_self"}:
-                    clean_attrs.append(("target", tv))
-                    if tv == "_blank":
-                        has_blank_target = True
-                continue
-            if k == "rel":
-                has_rel = True
-                clean_attrs.append(("rel", v))
-                continue
-            if k in {"colspan", "rowspan"}:
-                m_num = re.match(r"^\s*(\d{1,2})\s*$", v)
-                if m_num:
-                    clean_attrs.append((k, m_num.group(1)))
-                continue
-            if k in _SANITIZE_SAFE_ATTRS or _DATA_ATTR_NAME_RE.match(k):
-                clean_attrs.append((k, v))
-
-        if t == "img" and not has_valid_img_src:
-            return
-        if t == "a" and has_blank_target and not has_rel:
-            clean_attrs.append(("rel", "noopener noreferrer"))
-
-        self._emit_open(t, clean_attrs, void=(t in _SANITIZE_VOID_TAGS))
-
-    def _emit_open(self, tag: str, clean_attrs: List[Tuple[str, Optional[str]]], *, void: bool) -> None:
-        if clean_attrs:
-            parts = []
-            for k, v in clean_attrs:
-                if v is None:
-                    parts.append(k)
-                else:
-                    parts.append(f'{k}="{html_lib.escape(v, quote=True)}"')
-            attr_s = " " + " ".join(parts)
-        else:
-            attr_s = ""
-        self._out.append(f"<{tag}{attr_s}>")
-
-    def handle_startendtag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
-        self.handle_starttag(tag, attrs)
-
-    def handle_endtag(self, tag: str) -> None:
-        t = tag.lower()
-        if self._drop_stack:
-            if t == self._drop_stack[-1]:
-                self._drop_stack.pop()
-            elif t in self._drop_stack:
-                while self._drop_stack and self._drop_stack[-1] != t:
-                    self._drop_stack.pop()
-                if self._drop_stack:
-                    self._drop_stack.pop()
-            return
-        if t in _SANITIZE_ALLOWED_TAGS and t not in _SANITIZE_VOID_TAGS:
-            self._out.append(f"</{t}>")
-
-    def handle_data(self, data: str) -> None:
-        if self._drop_stack or not data:
-            return
-        self._out.append(html_lib.escape(data, quote=False))
-
-    def handle_entityref(self, name: str) -> None:
-        if self._drop_stack:
-            return
-        self._out.append(f"&{name};")
-
-    def handle_charref(self, name: str) -> None:
-        if self._drop_stack:
-            return
-        self._out.append(f"&#{name};")
-
-    def get_html(self) -> str:
-        return "".join(self._out)
-
-
-def sanitize_block_html(raw_html: Any) -> str:
-    """Sanitize block HTML on server writes against all XSS vectors while preserving Plate + domain tags."""
-    if raw_html is None:
-        return ""
-    s = str(raw_html)
-    if not s:
-        return ""
-    # Strip dangling unclosed dangerous tags at EOF (e.g. `<img src=x onerror="...`)
-    s = _UNCLOSED_DANGEROUS_TAG_RE.sub("", s)
-    parser = _BlockHTMLSanitizer()
-    parser.feed(s)
-    parser.close()
-    return parser.get_html()
+# `sanitize_block_html` is implemented in `backend/db.py` (v0.9.14 [D-06] defense-in-depth)
+# and re-exported here for backwards compatibility.
 
 
 class _FallbackAIEngine:
@@ -803,6 +481,17 @@ class WorkbenchApp:
     ) -> Dict[str, Any]:
         self._require_project(project_id)
         scope = normalize_target_scope(target_scope)
+        # Strict extension whitelist + magic-byte + OOXML zip-bomb/XXE guard before writing to disk (v0.9.14 [D-04])
+        try:
+            doc_parser.validate_uploaded_file(filename, file_bytes)
+        except ValueError as exc:
+            msg = str(exc)
+            err_code = (
+                "INVALID_FILE_TYPE"
+                if ("不支持的文件类型" in msg or "不匹配" in msg or "并非有效 PDF" in msg or "可执行载荷" in msg)
+                else "INVALID_DOCUMENT"
+            )
+            raise APIError(msg, status=400, code=err_code)
         ocr_cb = getattr(self.ai, "ocr_pdf_pages", None) if self.ai is not None else None
         try:
             pages, parse_meta = doc_parser.parse_document_bytes_with_meta(filename, file_bytes, ocr_callback=ocr_cb)
@@ -1219,10 +908,12 @@ class WorkbenchApp:
                         sug_by_bid[bid] = (s_obj, True, fb_reason)
                     else:
                         reason_txt = fb_reason or ai_global_err or "AI 批注改写暂不可用，已整理为人工复核清单建议卡"
+                        safe_author0 = html_lib.escape(str(item0.get("author") or "评审专家"))
+                        safe_cmt0 = html_lib.escape(str(item0.get("comment_text") or ""))
                         note_html = (
                             f"{orig_html}"
-                            f"<p><strong>【待人工核定 · Word 批注（{item0['author']}）】</strong>"
-                            f"批注意见：{item0['comment_text']}（注：AI 自动改写未就绪，请人工补充具体技术修订后采纳）</p>"
+                            f"<p><strong>【待人工核定 · Word 批注（{safe_author0}）】</strong>"
+                            f"批注意见：{safe_cmt0}（注：AI 自动改写未就绪，请人工补充具体技术修订后采纳）</p>"
                         )
                         s_obj = {
                             "id": make_id("sug_cmt"),
@@ -1271,9 +962,11 @@ class WorkbenchApp:
                         else:
                             r_fb = fb_i or ai_global_err or "AI 批注改写暂不可用，已整理为人工复核清单"
                             fb_reasons.append(r_fb)
+                            safe_author_i = html_lib.escape(str(it.get("author") or "评审专家"))
+                            safe_cmt_i = html_lib.escape(str(it.get("comment_text") or ""))
                             appended_fragments.append(
-                                f"<p><strong>【待人工核定 · Word 批注（{it['author']}）】</strong>"
-                                f"批注意见：{it['comment_text']}</p>"
+                                f"<p><strong>【待人工核定 · Word 批注（{safe_author_i}）】</strong>"
+                                f"批注意见：{safe_cmt_i}</p>"
                             )
                             reasons_list.append(f"{it['author']}：{it['comment_text'][:60]}")
                     merged_html = orig_html + ("\n" if orig_html and appended_fragments else "") + "\n".join(appended_fragments)
@@ -2936,6 +2629,7 @@ class WorkbenchApp:
                     raise APIError("未检测到上传的政策文件", status=400, code="NO_FILE")
                 _fk, (fname, fbytes) = next(iter(files_dict.items()))
                 try:
+                    doc_parser.validate_uploaded_file(fname, fbytes)
                     ref = ref_engine.upload_policy_file(
                         self.db,
                         pid,
@@ -2970,6 +2664,7 @@ class WorkbenchApp:
                 else:
                     raise APIError("缺少上传政策文件内容", status=400, code="MISSING_CONTENT")
                 try:
+                    doc_parser.validate_uploaded_file(fname, fbytes)
                     ref = ref_engine.upload_policy_file(
                         self.db,
                         pid,
@@ -3655,6 +3350,55 @@ class WorkbenchApp:
             return _ok({"job": job})
 
         # ---- EXPORTS ----
+        if sub == "/export-readiness" and method == "GET":
+            self._require_project(pid)
+            chapters = self.db.list_chapters(pid)
+            all_blocks = self.db.get_all_blocks(pid)
+            blks_by_ch: Dict[str, List[Dict[str, Any]]] = {}
+            for b in all_blocks:
+                blks_by_ch.setdefault(str(b.get("chapter_id") or ""), []).append(b)
+            _skeleton_markers = ("尚未导入项目基础提资文件", "点击「AI 写本章」启动生成", "（骨架留白）")
+            undrafted_chapters: List[Dict[str, str]] = []
+            for ch in chapters:
+                cid = str(ch.get("id") or "")
+                ch_blks = blks_by_ch.get(cid) or []
+                has_real_draft = False
+                for b in ch_blks:
+                    if b.get("stage") == "ready":
+                        b_html = str(b.get("html_content") or "")
+                        if not any(mk in b_html for mk in _skeleton_markers):
+                            has_real_draft = True
+                            break
+                if not has_real_draft:
+                    undrafted_chapters.append(
+                        {
+                            "chapter_id": cid,
+                            "title": f"第{ch.get('num', '')}章 {ch.get('title', cid)}".strip(),
+                        }
+                    )
+            lint_res = verify_mod.run_lint(self.db, pid)
+            open_lint_errors = int((lint_res.get("summary") or {}).get("errors") or 0)
+            pending_interfaces = sum(1 for c in self.db.list_interfaces(pid) if c.get("status") == "pending")
+            pending_diffs = sum(1 for d in self.db.list_file_diffs(pid) if d.get("decision") == "pending")
+            missing_slots = sum(
+                1
+                for s in self.db.list_slots(pid)
+                if not str(s.get("formula") or "").strip()
+                and (s.get("status") in {"missing", "waived"} or s.get("value") is None)
+            )
+            blocker_count = len(undrafted_chapters) + open_lint_errors + pending_interfaces + pending_diffs + missing_slots
+            return _ok(
+                {
+                    "ready": blocker_count == 0,
+                    "undrafted_chapters": undrafted_chapters,
+                    "open_lint_errors": open_lint_errors,
+                    "pending_interfaces": pending_interfaces,
+                    "pending_diffs": pending_diffs,
+                    "missing_slots": missing_slots,
+                    "blocker_count": blocker_count,
+                }
+            )
+
         if sub == "/export/docx" and method == "GET":
             self._require_project(pid)
             req_mode = (query.get("mode", [""])[0] or "").strip().lower() or None
@@ -4223,7 +3967,6 @@ class WorkbenchRequestHandler(BaseHTTPRequestHandler):
             "text/plain; charset=utf-8",
             b"",
             extra_headers={
-                "Access-Control-Allow-Origin": "*",
                 "Access-Control-Allow-Methods": "GET, POST, PATCH, PUT, DELETE, OPTIONS",
                 "Access-Control-Allow-Headers": "Content-Type, Authorization",
             },

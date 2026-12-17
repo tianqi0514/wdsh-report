@@ -11,6 +11,11 @@ import zipfile
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
+try:
+    from defusedxml import ElementTree as _DEFUSED_ET  # type: ignore
+except Exception:  # pragma: no cover - fallback when defusedxml is absent
+    _DEFUSED_ET = None
+
 from .db import (
     DEFAULT_HOSPITAL_SLOT_SCHEMA,
     DEFAULT_INDUSTRIAL_PARK_SLOT_SCHEMA,
@@ -19,6 +24,118 @@ from .db import (
     make_id,
     parse_numeric,
 )
+
+# ==================== UPLOAD & OFFICE ZIP SECURITY GUARDS (v0.9.14 [D-04]) ====================
+
+ALLOWED_UPLOAD_EXTENSIONS: Set[str] = {".pdf", ".docx", ".xlsx", ".xlsm", ".txt", ".md", ".csv"}
+MAX_OFFICE_ZIP_MEMBERS: int = 500
+MAX_OFFICE_UNCOMPRESSED_BYTES: int = 50 * 1024 * 1024  # 50 MB
+MAX_OFFICE_COMPRESSION_RATIO: float = 100.0
+_RATIO_ENFORCE_MIN_BYTES: int = 1 * 1024 * 1024  # 1 MB threshold so tiny legit XML files never false-positive
+_XXE_MARKER_RE = re.compile(rb"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
+_BINARY_EXEC_PREFIXES: Tuple[bytes, ...] = (
+    b"\x7fELF",
+    b"MZ",
+    b"\xfe\xed\xfa\xce",
+    b"\xfe\xed\xfa\xcf",
+    b"\xce\xfa\xed\xfe",
+    b"\xcf\xfa\xed\xfe",
+    b"\xca\xfe\xba\xbe",
+)
+
+
+def _safe_parse_xml_bytes(xml_bytes: bytes, label: str = "XML") -> ET.Element:
+    """Parse XML bytes with XXE / entity-expansion protection (prefers defusedxml when installed)."""
+    if _XXE_MARKER_RE.search(xml_bytes):
+        raise ValueError(f"检测到不安全的 XML 实体声明（疑似 XXE 攻击，位于 {label}），已拒绝解析。")
+    parser_mod = _DEFUSED_ET if _DEFUSED_ET is not None else ET
+    try:
+        return parser_mod.fromstring(xml_bytes)
+    except Exception as exc:
+        raise ValueError(f"无法解析不安全或损坏的 {label}：{exc}") from exc
+
+
+def _validate_office_zip_safe(file_bytes: bytes, label: str = "Office 文档") -> None:
+    """Stream-validate an OOXML (.docx/.xlsx/.xlsm) ZIP archive against Zip Bombs, path traversal & XXE."""
+    if not file_bytes:
+        raise ValueError(f"无法解析空 {label}（0 字节），请上传有效文档。")
+    if not file_bytes[:4] in {b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"}:
+        raise ValueError(f"上传的 {label} 文件头不是有效的 OOXML ZIP 格式，已拒绝解析。")
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(file_bytes))
+    except (zipfile.BadZipFile, OSError) as exc:
+        raise ValueError(f"无法解析损坏或非标准 OOXML 格式的 {label}：{exc}") from exc
+
+    compressed_len = max(1, len(file_bytes))
+    with zf:
+        infos = zf.infolist()
+        if len(infos) > MAX_OFFICE_ZIP_MEMBERS:
+            raise ValueError(
+                f"{label} 压缩包内文件成员过多（{len(infos)} > {MAX_OFFICE_ZIP_MEMBERS}），疑似异常压缩包，已拒绝解析。"
+            )
+        total_read = 0
+        for info in infos:
+            name = info.filename or ""
+            norm_name = name.replace("\\", "/")
+            if norm_name.startswith("/") or ".." in norm_name.split("/"):
+                raise ValueError(f"{label} 包含非法路径穿越成员（{name}），已拒绝解析。")
+            if info.file_size > MAX_OFFICE_UNCOMPRESSED_BYTES:
+                raise ValueError(
+                    f"{label} 声明的解压体积超过安全上限（>{MAX_OFFICE_UNCOMPRESSED_BYTES // (1024 * 1024)}MB），疑似压缩炸弹，已拒绝解析。"
+                )
+            is_xml_member = norm_name.lower().endswith((".xml", ".rels"))
+            tail = b""
+            try:
+                with zf.open(info, "r") as stream:
+                    while True:
+                        chunk = stream.read(65536)
+                        if not chunk:
+                            break
+                        total_read += len(chunk)
+                        if total_read > MAX_OFFICE_UNCOMPRESSED_BYTES:
+                            raise ValueError(
+                                f"{label} 解压体积超过安全上限（>{MAX_OFFICE_UNCOMPRESSED_BYTES // (1024 * 1024)}MB），疑似 Zip Bomb，已拒绝解析。"
+                            )
+                        if total_read >= _RATIO_ENFORCE_MIN_BYTES and (total_read / compressed_len) > MAX_OFFICE_COMPRESSION_RATIO:
+                            raise ValueError(
+                                f"{label} 压缩膨胀率超过安全上限（>{int(MAX_OFFICE_COMPRESSION_RATIO)}×），疑似 Zip Bomb，已拒绝解析。"
+                            )
+                        if is_xml_member:
+                            probe = tail + chunk
+                            if _XXE_MARKER_RE.search(probe):
+                                raise ValueError(
+                                    f"检测到不安全的 XML 实体声明（疑似 XXE 攻击，位于 {name}），已拒绝解析。"
+                                )
+                            tail = chunk[-32:] if len(chunk) >= 32 else probe[-32:]
+            except ValueError:
+                raise
+            except (zipfile.BadZipFile, RuntimeError, OSError) as exc:
+                raise ValueError(f"{label} 压缩成员（{name}）损坏或加密无法读取：{exc}") from exc
+
+
+def validate_uploaded_file(filename: str, file_bytes: bytes) -> str:
+    """Validate uploaded filename extension whitelist + magic bytes + OOXML zip/XXE safety; returns normalized ext."""
+    fname = str(filename or "").strip()
+    if not fname:
+        raise ValueError("缺少有效文件名。")
+    ext = Path(fname).suffix.lower()
+    if ext not in ALLOWED_UPLOAD_EXTENSIONS:
+        allowed_str = " / ".join(sorted(ALLOWED_UPLOAD_EXTENSIONS))
+        raise ValueError(f"不支持的文件类型「{ext or '无扩展名'}」，仅允许上传 {allowed_str} 文档。")
+    if not file_bytes:
+        raise ValueError(f"上传文件「{fname}」为空（0 字节），请检查后重试。")
+    if ext == ".pdf":
+        if b"%PDF-" not in file_bytes[:1024]:
+            raise ValueError(f"文件「{fname}」扩展名为 .pdf 但文件头并非有效 PDF（缺少 %PDF- 标识），已拒绝上传。")
+    elif ext in {".docx", ".xlsx", ".xlsm"}:
+        _validate_office_zip_safe(file_bytes, label=f"{ext.upper().lstrip('.')} 文档（{fname}）")
+    else:
+        head = file_bytes[:8192]
+        if b"\x00" in head or any(head.startswith(sig) for sig in _BINARY_EXEC_PREFIXES):
+            raise ValueError(f"文本文件「{fname}」疑似包含二进制或可执行载荷，已拒绝上传。")
+        if head.startswith(b"%PDF-") or head[:4] in {b"PK\x03\x04", b"PK\x05\x06"}:
+            raise ValueError(f"文件「{fname}」扩展名与实际文件头不匹配（疑似伪装文本文件），请使用正确扩展名上传。")
+    return ext
 
 
 def compute_sha256(data: bytes) -> str:
@@ -158,6 +275,7 @@ def parse_document_bytes_with_meta(
     if ext == ".docx":
         if not data:
             raise ValueError("无法解析空 DOCX 文件（0 字节），请上传有效的 Word 文档。")
+        _validate_office_zip_safe(data, label="DOCX 文档")
         import docx
 
         try:
@@ -170,6 +288,7 @@ def parse_document_bytes_with_meta(
     elif ext in {".xlsx", ".xlsm"}:
         if not data:
             raise ValueError("无法解析空 XLSX 文件（0 字节），请上传有效的 Excel 表格。")
+        _validate_office_zip_safe(data, label="XLSX 文档")
         import openpyxl
 
         try:
@@ -222,9 +341,11 @@ def _extract_docx_pages(document: Any) -> List[Dict[str, str]]:
 
 
 def _parse_docx(file_path: Path) -> List[Dict[str, str]]:
+    data = file_path.read_bytes()
+    _validate_office_zip_safe(data, label="DOCX 文档")
     import docx
 
-    document = docx.Document(str(file_path))
+    document = docx.Document(io.BytesIO(data))
     return _extract_docx_pages(document)
 
 
@@ -242,9 +363,11 @@ def _extract_xlsx_pages(wb: Any) -> List[Dict[str, str]]:
 
 
 def _parse_xlsx(file_path: Path) -> List[Dict[str, str]]:
+    data = file_path.read_bytes()
+    _validate_office_zip_safe(data, label="XLSX 文档")
     import openpyxl
 
-    wb = openpyxl.load_workbook(str(file_path), data_only=True)
+    wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True)
     return _extract_xlsx_pages(wb)
 
 
@@ -292,6 +415,7 @@ for _schema in (DEFAULT_INDUSTRIAL_PARK_SLOT_SCHEMA, DEFAULT_HOSPITAL_SLOT_SCHEM
             "unit": _s["unit"],
             "group_name": _s["group_name"],
         }
+SLOT_META_MAP.setdefault("school_type", {"label": "办学类型", "unit": "", "group_name": "办学规模"})
 
 # Patterns: (slot_key, regex, target_unit)
 _EXTRACTION_RULES: List[Tuple[str, re.Pattern, str]] = [
@@ -498,6 +622,13 @@ _TEXT_EXTRACTION_RULES: List[Tuple[str, re.Pattern, int]] = [
         ),
         220,
     ),
+    (
+        "school_type",
+        re.compile(
+            r"(?:办学类型|学校类型|办学性质与类型|办学层次)\s*(?:[：:|｜]|\t)\s*([^\n|｜。；;]{2,80})"
+        ),
+        80,
+    ),
 ]
 
 
@@ -593,7 +724,9 @@ def extract_slots_deterministic(
             if slot_key in found:
                 continue
             if allowed_keys is not None and slot_key not in allowed_keys:
-                continue
+                # Allow edu-school school_type extraction whenever class_count is in scope
+                if not (slot_key == "school_type" and "class_count" in allowed_keys):
+                    continue
             m = pattern.search(text)
             if not m:
                 continue
@@ -750,13 +883,14 @@ def _para_style_val(p_elem: ET.Element) -> str:
 
 
 def extract_docx_comments(file_bytes: bytes) -> List[Dict[str, Any]]:
-    """Parse real OOXML word/comments.xml + word/document.xml via stdlib zipfile & ElementTree.
+    """Parse real OOXML word/comments.xml + word/document.xml via stdlib zipfile & hardened XML parser.
 
     Returns:
         List of dicts: [{comment_id, author, date, comment_text, anchor_text, chapter_hint, section_hint}]
     """
     if not file_bytes:
         raise ValueError("无法解析空 DOCX 批注文件（0 字节），请上传有效的 .docx 文档。")
+    _validate_office_zip_safe(file_bytes, label="DOCX 批注文档")
     try:
         zf = zipfile.ZipFile(io.BytesIO(file_bytes))
     except (zipfile.BadZipFile, OSError) as exc:
@@ -769,7 +903,9 @@ def extract_docx_comments(file_bytes: bytes) -> List[Dict[str, Any]]:
         if "word/comments.xml" not in names:
             return []
         try:
-            comments_root = ET.fromstring(zf.read("word/comments.xml"))
+            comments_root = _safe_parse_xml_bytes(zf.read("word/comments.xml"), label="word/comments.xml")
+        except ValueError:
+            raise
         except (ET.ParseError, KeyError, zipfile.BadZipFile) as exc:
             raise ValueError(f"无法解析损坏的 DOCX 批注 XML（word/comments.xml）：{exc}") from exc
 
@@ -808,7 +944,7 @@ def extract_docx_comments(file_bytes: bytes) -> List[Dict[str, Any]]:
 
         if "word/document.xml" in names:
             try:
-                doc_root = ET.fromstring(zf.read("word/document.xml"))
+                doc_root = _safe_parse_xml_bytes(zf.read("word/document.xml"), label="word/document.xml")
                 body = doc_root.find(f"{_W}body")
                 if body is not None:
                     active_ids: Set[str] = set()

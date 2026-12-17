@@ -4800,6 +4800,278 @@ chapter_pruning_map:
             server.shutdown()
             server.server_close()
 
+    def test_v0914_security_export_gate_citations_and_semantics(self) -> None:
+        """Verify v0.9.14 #3/#5/#7/#8: zip-bomb/XXE/magic-byte guards, no wildcard CORS, DB XSS defense-in-depth,
+        clean-mode Word zero-UI-prompt export, GET /export-readiness, validate_citation_pill + V1 clause grounding,
+        expanded V2 naked metrics, and semantic class-sum & school-stage consistency checks.
+        """
+        proj = self.db.create_project("v0914 安全与质量闭环测试学校", pack_id="edu-school")
+        pid = proj["id"]
+
+        # ---- 1. [D-04] Zip Bomb (20KB -> 20MB, ~1000x), XXE, and forged extensions/magic bytes ----
+        bomb_buf = io.BytesIO()
+        with zipfile.ZipFile(bomb_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("word/document.xml", b"0" * (20 * 1024 * 1024))
+        bomb_bytes = bomb_buf.getvalue()
+        self.assertLess(len(bomb_bytes), 40 * 1024)
+        with self.assertRaises(ValueError):
+            doc_parser.parse_document_bytes_with_meta("bomb.docx", bomb_bytes)
+        with self.assertRaises(ValueError):
+            doc_parser.extract_docx_comments(bomb_bytes)
+
+        xxe_buf = io.BytesIO()
+        with zipfile.ZipFile(xxe_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr(
+                "word/document.xml",
+                b'<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><w:document/>',
+            )
+        xxe_bytes = xxe_buf.getvalue()
+        with self.assertRaises(ValueError):
+            doc_parser.parse_document_bytes_with_meta("xxe.docx", xxe_bytes)
+        with self.assertRaises(ValueError):
+            doc_parser.extract_docx_comments(xxe_bytes)
+
+        with self.assertRaises(ValueError):
+            doc_parser.validate_uploaded_file("evil.exe", b"MZ\x90\x00hello")
+        with self.assertRaises(ValueError):
+            doc_parser.validate_uploaded_file("fake.pdf", b"NOT_A_PDF_HEADER")
+        with self.assertRaises(ValueError):
+            doc_parser.validate_uploaded_file("shell.sh", b"#!/bin/sh\nrm -rf /")
+        with self.assertRaises(ValueError):
+            doc_parser.validate_uploaded_file("bin.txt", b"\x7fELF\x02\x01\x01\x00")
+
+        # ---- 2. [D-06] Server-side defense-in-depth HTML sanitization in db.upsert_block & set_block_suggestion ----
+        xss_blk = self.db.upsert_block(
+            pid,
+            {
+                "id": "blk_ch01_xss",
+                "chapter_id": "ch01",
+                "seq": 1,
+                "title": "1.1 项目概况",
+                "stage": "ready",
+                "html_content": (
+                    '<p>新建 <span class="slot-chip" data-slot-key="class_count">54 班</span> 示范学校'
+                    '<script>alert("xss1")</script><img src=x onerror="alert(2)">'
+                    '，本章衔接 ch05 建筑方案并由 calc.py 核算槽位。</p>'
+                ),
+            },
+        )
+        self.assertNotIn("<script", xss_blk["html_content"].lower())
+        self.assertNotIn("onerror", xss_blk["html_content"].lower())
+        self.assertIn('data-slot-key="class_count"', xss_blk["html_content"])
+
+        sug_blk = self.db.set_block_suggestion(
+            pid,
+            "blk_ch01_xss",
+            {
+                "id": "sug_xss_test",
+                "reason": "test",
+                "proposed_html": '<p>安全修订<svg onload="alert(3)"></svg><iframe src="javascript:alert(4)"></iframe></p>',
+            },
+        )
+        assert sug_blk is not None and sug_blk.get("suggestion") is not None
+        self.assertNotIn("<svg", sug_blk["suggestion"]["proposed_html"].lower())
+        self.assertNotIn("<iframe", sug_blk["suggestion"]["proposed_html"].lower())
+        self.assertIn("安全修订", sug_blk["suggestion"]["proposed_html"])
+
+        # ---- 3. #8 [B-03] Contract 1 validate_citation_pill() + V1 clause verification ----
+        refs = self.db.list_refs(pid)
+        sg = StandardsGraphEngine(self.cfg.packs_dir)
+        v_ok = verify_mod.validate_citation_pill("GB50099", "GB 50099-2011 §4.3.2", refs, graph_engine=sg)
+        self.assertTrue(v_ok["ref_valid"])
+        self.assertTrue(v_ok["clause_valid"])
+        self.assertEqual(v_ok["canonical_ref_id"], "GB50099")
+
+        v_art = verify_mod.validate_citation_pill("GWY-744", "国务院令第744号 §16", refs, graph_engine=sg)
+        self.assertTrue(v_art["ref_valid"])
+        self.assertTrue(v_art["clause_valid"])
+
+        v_fake_ref = verify_mod.validate_citation_pill("GB50797", "GB 50797-2012", refs, graph_engine=sg)
+        self.assertFalse(v_fake_ref["ref_valid"])
+        self.assertFalse(v_fake_ref["clause_valid"])
+
+        v_pseudo = verify_mod.validate_citation_pill("GB50099", "GB 50099-2011 §7%红线", refs, graph_engine=sg)
+        self.assertTrue(v_pseudo["ref_valid"])
+        self.assertFalse(v_pseudo["clause_valid"])
+        self.assertEqual(v_pseudo["clean_label"], "GB 50099-2011")
+
+        v_pseudo2 = verify_mod.validate_citation_pill("GWY-744", "国务院令第744号 §2021年修正", refs, graph_engine=sg)
+        self.assertTrue(v_pseudo2["ref_valid"])
+        self.assertFalse(v_pseudo2["clause_valid"])
+        self.assertEqual(v_pseudo2["clean_label"], "国务院令第744号")
+
+        v_bad_cl = verify_mod.validate_citation_pill("GB50099", "GB 50099-2011 §99.9.9", refs, graph_engine=sg)
+        self.assertTrue(v_bad_cl["ref_valid"])
+        self.assertFalse(v_bad_cl["clause_valid"])
+        self.assertEqual(v_bad_cl["clean_label"], "GB 50099-2011")
+
+        # ---- 4. #7 [B-04] / [E-05] Semantic class sum (30+18!=54), school-stage mismatch, expanded V2 & V1 in lint ----
+        self.db.upsert_slot(pid, "class_count", value=54, status="confirmed", unit="班")
+        self.db.upsert_slot(pid, "hvac_load_kw", value=520, status="confirmed", unit="kW")
+        self.db.upsert_slot(pid, "air_defense_parking", value=120, status="confirmed", unit="个")
+        self.db.upsert_slot(pid, "school_type", value="九年一贯制学校（小学30班+初中18班）", status="confirmed", unit="")
+
+        self.db.upsert_block(
+            pid,
+            {
+                "id": "blk_ch02_sem",
+                "chapter_id": "ch02",
+                "seq": 1,
+                "title": "2.1 办学规模与规范引用",
+                "stage": "ready",
+                "html_content": (
+                    '<p>本项目按完全中学及普通高中标准建设（非普通高中对比除外），总冷热负荷 520 kW，人防车位 120 个，'
+                    '依据 <span class="cite-pill" data-ref-id="GB50797">GB 50797-2012</span> 及 '
+                    '<span class="cite-pill" data-ref-id="GB50099">GB 50099-2011 §7%红线</span>。</p>'
+                ),
+            },
+        )
+        lint_res = verify_mod.run_lint(self.db, pid)
+        findings = lint_res["findings"]
+        v5_sem = [f for f in findings if f["rule_id"] == "V5" and f["severity"] == "error" and "语义算术矛盾" in f["title"]]
+        v8_stage = [f for f in findings if f["rule_id"] == "V8" and f["severity"] == "error" and "学段口径错引" in f["title"]]
+        v1_errs = [f for f in findings if f["rule_id"] == "V1" and f["severity"] == "error"]
+        v2_naked = [f for f in findings if f["rule_id"] == "V2" and ("520 kW" in f["title"] or "120 个" in f["title"])]
+        self.assertGreaterEqual(len(v5_sem), 1, f"Expected 30+18!=54 V5 error, got {findings}")
+        self.assertGreaterEqual(len(v8_stage), 1, f"Expected school-stage V8 error, got {findings}")
+        self.assertGreaterEqual(len(v1_errs), 2, f"Expected fake ref_id + pseudo § V1 errors, got {v1_errs}")
+        self.assertGreaterEqual(len(v2_naked), 2, f"Expected expanded V2 naked metrics, got {v2_naked}")
+
+        # Verify school_type deterministic extraction resolves the 36+18=54 consistency cleanly
+        cands_v2 = doc_parser.extract_slots_deterministic(
+            [{"page": "P1", "text": "办学规模调整为 54 班。\n办学类型：九年一贯制学校（小学36班+初中18班）。"}],
+            self.db.list_slots(pid),
+        )
+        cands_map = {c["slot_key"]: c["value"] for c in cands_v2}
+        self.assertEqual(cands_map.get("class_count"), 54)
+        self.assertEqual(cands_map.get("school_type"), "九年一贯制学校（小学36班+初中18班）")
+        self.db.upsert_slot(pid, "school_type", value=cands_map["school_type"], status="confirmed", unit="")
+        lint_after_fix = verify_mod.run_lint(self.db, pid)
+        v5_sem_after = [f for f in lint_after_fix["findings"] if f["rule_id"] == "V5" and "语义算术矛盾" in f["title"]]
+        self.assertEqual(len(v5_sem_after), 0)
+
+        # ---- 5. #3 [E-01] Clean Word export filters out skeleton UI prompts & legacy jargon ----
+        _fn, clean_docx = exporter.build_report_docx(self.db, pid, export_mode="clean")
+        with zipfile.ZipFile(io.BytesIO(clean_docx), "r") as zf:
+            doc_xml = zf.read("word/document.xml").decode("utf-8", errors="ignore")
+        for forbidden_clean in (
+            "尚未导入项目基础提资文件",
+            "点击「AI 写本章」启动生成",
+            "（骨架留白）",
+            "calc.py",
+            "槽位",
+            "ch05",
+        ):
+            self.assertNotIn(forbidden_clean, doc_xml, f"Clean DOCX leaked: {forbidden_clean}")
+
+        # ---- 6. HTTP Integration: GET /export-readiness, upload guards, OPTIONS no '*', comment XSS escape ----
+        server = create_server(self.cfg, ai_engine=self.ai, auto_seed_demo=False)
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            import http.client
+
+            def _http(method: str, path: str, body_obj: Optional[Dict[str, Any]] = None) -> Tuple[int, Dict[str, str], Any]:
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+                raw_b = json.dumps(body_obj, ensure_ascii=False).encode("utf-8") if body_obj is not None else b""
+                hdrs = {"Content-Type": "application/json"} if body_obj is not None else {}
+                conn.request(method, path, body=raw_b, headers=hdrs)
+                resp = conn.getresponse()
+                data_raw = resp.read()
+                resp_hdrs = {k.lower(): v for k, v in resp.getheaders()}
+                conn.close()
+                try:
+                    parsed = json.loads(data_raw.decode("utf-8")) if data_raw else {}
+                except Exception:
+                    parsed = data_raw
+                return resp.status, resp_hdrs, parsed
+
+            # OPTIONS must NOT return Access-Control-Allow-Origin: *
+            st_opt, hdrs_opt, _ = _http("OPTIONS", f"/api/projects/{pid}/export-readiness")
+            self.assertEqual(st_opt, 204)
+            self.assertNotIn("access-control-allow-origin", hdrs_opt)
+
+            # GET /export-readiness contract check
+            st_rd, _, rd = _http("GET", f"/api/projects/{pid}/export-readiness")
+            self.assertEqual(st_rd, 200)
+            self.assertFalse(rd["ready"])
+            self.assertEqual(len(rd["undrafted_chapters"]), 8)  # ch01 & ch02 drafted; ch03..ch10 undrafted
+            self.assertGreaterEqual(rd["open_lint_errors"], 2)
+            self.assertGreater(rd["missing_slots"], 0)
+            self.assertEqual(
+                rd["blocker_count"],
+                len(rd["undrafted_chapters"])
+                + rd["open_lint_errors"]
+                + rd["pending_interfaces"]
+                + rd["pending_diffs"]
+                + rd["missing_slots"],
+            )
+
+            # POST /files/upload rejects zip bomb, XXE, and forged .exe / .pdf with 400 and writes 0 files
+            uploads_before = list(self.db.project_uploads_dir(pid).iterdir())
+            st_b, _, res_b = _http(
+                "POST",
+                f"/api/projects/{pid}/files/upload",
+                {"filename": "bomb.docx", "content_base64": base64.b64encode(bomb_bytes).decode("ascii")},
+            )
+            self.assertEqual(st_b, 400)
+            self.assertEqual(res_b.get("code"), "INVALID_DOCUMENT")
+
+            st_x, _, res_x = _http(
+                "POST",
+                f"/api/projects/{pid}/files/upload",
+                {"filename": "xxe.docx", "content_base64": base64.b64encode(xxe_bytes).decode("ascii")},
+            )
+            self.assertEqual(st_x, 400)
+
+            st_e, _, res_e = _http(
+                "POST",
+                f"/api/projects/{pid}/files/upload",
+                {"filename": "malware.exe", "content_base64": base64.b64encode(b"MZ123456").decode("ascii")},
+            )
+            self.assertEqual(st_e, 400)
+            self.assertEqual(res_e.get("code"), "INVALID_FILE_TYPE")
+
+            st_fp, _, res_fp = _http(
+                "POST",
+                f"/api/projects/{pid}/files/upload",
+                {"filename": "forged.pdf", "content_base64": base64.b64encode(b"<html>fake</html>").decode("ascii")},
+            )
+            self.assertEqual(st_fp, 400)
+            self.assertEqual(res_fp.get("code"), "INVALID_FILE_TYPE")
+            self.assertEqual(list(self.db.project_uploads_dir(pid).iterdir()), uploads_before)
+
+            # Comment import fallback HTML escapes author/comment_text XSS cleanly (force offline fallback via app.ai=None)
+            xss_docx = self._make_commented_docx(
+                "第1章 概述",
+                "1.1 项目概况",
+                "新建 54 班示范学校。",
+                comment_text='请核查<script>alert("cmt")</script><img src=x onerror=alert(9)>条款',
+                author='专家<img src=x onerror=alert(8)>',
+            )
+            orig_app_ai = server.app.ai
+            server.app.ai = None
+            try:
+                st_cm, _, res_cm = _http(
+                    "POST",
+                    f"/api/projects/{pid}/import-docx-comments",
+                    {"filename": "xss_review.docx", "content_base64": base64.b64encode(xss_docx).decode("ascii")},
+                )
+            finally:
+                server.app.ai = orig_app_ai
+            self.assertEqual(st_cm, 200)
+            blk_after_cm = self.db.get_block(pid, "blk_ch01_xss")
+            assert blk_after_cm is not None and blk_after_cm.get("suggestion") is not None
+            prop_html = blk_after_cm["suggestion"]["proposed_html"]
+            self.assertNotIn("<script", prop_html.lower())
+            self.assertNotIn("<img", prop_html.lower())
+            self.assertIn("&lt;script&gt;", prop_html)
+            self.assertIn("&lt;img ", prop_html)
+        finally:
+            server.shutdown()
+            server.server_close()
+
     @staticmethod
     def _make_commented_docx(
         chapter_heading: str,
