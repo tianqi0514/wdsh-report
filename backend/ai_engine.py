@@ -2092,19 +2092,33 @@ class AIEngine:
         )
         audit_prompt = self._extract_expert_prompt(drafts_dir / "1212zz-audit.json")
 
-        # Load core writing skill style & router guidance
+        # Load core writing skill style & router guidance separately so TEAM-ROUTER.md never truncates think-tank-style.md!
         writing_core_dir = skills_dir / "1212zz-writing-core"
-        style_notes = ""
+        router_notes = ""
+        think_tank_notes = ""
         if writing_core_dir.is_dir():
-            for rel in ("TEAM-ROUTER.md", "references/think-tank-style.md"):
-                fp = writing_core_dir / rel
-                if fp.is_file():
-                    try:
-                        style_notes += f"\n\n### {fp.name}\n" + fp.read_text(
-                            encoding="utf-8", errors="ignore"
-                        )[:2200]
-                    except Exception:
-                        pass
+            router_fp = writing_core_dir / "TEAM-ROUTER.md"
+            if router_fp.is_file():
+                try:
+                    router_notes = router_fp.read_text(encoding="utf-8", errors="ignore")[:1300]
+                except Exception:
+                    pass
+            tt_fp = writing_core_dir / "references/think-tank-style.md"
+            if tt_fp.is_file():
+                try:
+                    think_tank_notes = tt_fp.read_text(encoding="utf-8", errors="ignore")[:850]
+                except Exception:
+                    pass
+        if not think_tank_notes.strip():
+            think_tank_notes = (
+                "智库公文提法准则（Tier 3 底盘）：每节遵循「先立判断（定调）→ 量化与强条支撑（定形）→ 可落地举措（定策）」三步节奏；"
+                "语域克制精确，严禁使用「综上所述」「值得注意的是」「显而易见」「重要抓手」「全方位赋能」等 AI 过渡套话，"
+                "亦严禁无批复/实测依据时使用「完美解决」「颠覆性」「国际领先」「万无一失」等绝对化词。"
+            )
+        combined_style_notes = (
+            (f"\n\n### TEAM-ROUTER.md\n{router_notes}" if router_notes else "")
+            + f"\n\n### think-tank-style\n{think_tank_notes}"
+        )
 
         audit_json_override = (
             "\n\n【JSON 输出最高优先级指令】忽略任何 Markdown 长篇审核报告或表格模板格式要求；"
@@ -2114,16 +2128,17 @@ class AIEngine:
             "extract_loaded": bool(extract_prompt),
             "writing_team_loaded": bool(writer_prompt),
             "audit_loaded": bool(audit_prompt),
-            "writing_core_loaded": bool(style_notes.strip()),
+            "writing_core_loaded": bool(router_notes.strip() or think_tank_notes.strip()),
+            "think_tank_style": think_tank_notes.strip(),
             "extract_prompt": (
                 (extract_prompt + "\n\n" + FALLBACK_PROMPTS["extract"])
                 if extract_prompt
                 else FALLBACK_PROMPTS["extract"]
             ),
             "writer_prompt": (
-                (writer_prompt + style_notes[:2000] + "\n\n" + FALLBACK_PROMPTS["writer"])
+                (writer_prompt + combined_style_notes[:2200] + "\n\n" + FALLBACK_PROMPTS["writer"])
                 if writer_prompt
-                else (FALLBACK_PROMPTS["writer"] + style_notes[:2000])
+                else (FALLBACK_PROMPTS["writer"] + combined_style_notes[:2200])
             ),
             "audit_prompt": (
                 (audit_prompt[:1800] + "\n\n" + FALLBACK_PROMPTS["audit"] + audit_json_override)
@@ -2854,7 +2869,7 @@ class AIEngine:
                 "2. 严禁出现 `XXXX`、`XX`、`待填`、`待补充` 等裸占位符。若某段落依赖的槽位处于 missing/缺失状态，或关联硬性断言当前未通过，绝不允许写「符合规范」「满足要求」「达标」，必须诚实留白或如实披露超标/偏差情况。\n"
                 "3. 引用规范与政策必须使用 `<span class=\"cite-pill\" data-ref-id=\"依据ID\">标准号 §条款</span>` 封装，仅引用已提供的现行有效规范，严禁引用已废止标准。\n"
                 f"4. {domain_focus}\n"
-                "5. 语言风格：政府投资可研智库公文体，数据精确、论证严谨、条款清晰、结构紧凑。"
+                "5. 语言风格：政府投资可研智库公文体，数据精确、论证严谨、条款清晰、结构紧凑（先立判断、再列数据与强条、后给举措；严禁「综上所述」「值得注意的是」「重要抓手」「全方位赋能」「完美解决」「国际领先」等 AI 套话与无证绝对化词）。"
                 + never_do_block
                 + OFFICIAL_PROSE_HYGIENE_RULE
             )
@@ -6849,13 +6864,725 @@ class AIEngine:
                     lines.append(clean_note if clean_note.startswith("注：") else f"注：{clean_note}")
         return _trim_on_sentence("\n".join(lines), 3600)
 
+    # ------------------------------------------------------------------
+    # Plan C M3 Axis 1: Pre-Write Argument Spine (argument_spine.json)
+    # ------------------------------------------------------------------
+
+    def _safe_get_argument_spine(self, project_id: str) -> Optional[Dict[str, Any]]:
+        if hasattr(self.db, "get_argument_spine"):
+            try:
+                return self.db.get_argument_spine(project_id)
+            except Exception:
+                pass
+        if hasattr(self.db, "_connect") and hasattr(self.db, "project_db_path"):
+            try:
+                with self.db._connect(self.db.project_db_path(project_id), readonly=True) as conn:
+                    row = conn.execute(
+                        "SELECT * FROM argument_spines ORDER BY version DESC, updated_at DESC LIMIT 1"
+                    ).fetchone()
+                if row:
+                    d = dict(row)
+                    d["spine"] = json.loads(d.get("spine_json") or "{}") if isinstance(d.get("spine_json"), str) else (d.get("spine_json") or {})
+                    d["takeaways"] = json.loads(d.get("takeaways_json") or "{}") if isinstance(d.get("takeaways_json"), str) else (d.get("takeaways_json") or {})
+                    return d
+            except Exception:
+                return None
+        return None
+
+    def _safe_upsert_argument_spine(
+        self, project_id: str, data: Dict[str, Any], *, force: bool = False
+    ) -> Dict[str, Any]:
+        if hasattr(self.db, "upsert_argument_spine"):
+            try:
+                return self.db.upsert_argument_spine(project_id, data, force=force)
+            except TypeError:
+                try:
+                    return self.db.upsert_argument_spine(project_id, data)
+                except Exception:
+                    pass
+            except Exception:
+                pass
+        # Lightweight SQLite fallback when db lacks helper
+        now = _now_iso()
+        spine_obj = data.get("spine") if isinstance(data.get("spine"), dict) else {}
+        takeaways_obj = data.get("takeaways") if isinstance(data.get("takeaways"), dict) else {}
+        rec = {
+            "id": str(data.get("id") or f"spine-{uuid.uuid4().hex[:8]}"),
+            "project_id": project_id,
+            "pack_id": str(data.get("pack_id") or ""),
+            "version": int(data.get("version") or 1),
+            "model": str(data.get("model") or "deterministic"),
+            "spine": spine_obj,
+            "spine_json": spine_obj,
+            "takeaways": takeaways_obj,
+            "takeaways_json": takeaways_obj,
+            "input_hash": str(data.get("input_hash") or data.get("source_slots_hash") or ""),
+            "source_slots_hash": str(data.get("source_slots_hash") or data.get("input_hash") or ""),
+            "edited_by": str(data.get("edited_by") or "ai"),
+            "status": str(data.get("status") or "draft"),
+            "created_at": now,
+            "updated_at": now,
+        }
+        return rec
+
+    def _compute_spine_source_hash(
+        self,
+        project_id: str,
+        pack_id: str,
+        confirmed_slots: Sequence[Dict[str, Any]],
+        assertion_states: Sequence[Dict[str, Any]],
+    ) -> str:
+        payload = {
+            "pack_id": pack_id,
+            "slots": sorted(
+                (str(s.get("slot_key")), str(s.get("value")))
+                for s in (confirmed_slots or [])
+                if isinstance(s, dict) and s.get("slot_key")
+            ),
+            "assertions": sorted(
+                (str(a.get("assertion_id")), a.get("passed"))
+                for a in (assertion_states or [])
+                if isinstance(a, dict) and a.get("assertion_id")
+            ),
+        }
+        # Include open requirements if table exists
+        if hasattr(self.db, "list_requirements"):
+            try:
+                reqs = self.db.list_requirements(project_id) or []
+                payload["requirements"] = sorted(
+                    (str(r.get("id")), str(r.get("status")), str(r.get("chapter_id") or ""))
+                    for r in reqs
+                    if isinstance(r, dict) and str(r.get("status") or "open") != "wontfix"
+                )[:30]
+            except Exception:
+                pass
+        raw = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+    def _build_deterministic_argument_spine(
+        self,
+        proj: Dict[str, Any],
+        pack_id: str,
+        pack: Dict[str, Any],
+        confirmed_slots: Sequence[Dict[str, Any]],
+        missing_slots: Sequence[Dict[str, Any]],
+        current_refs: Sequence[Dict[str, Any]],
+        assertion_states: Sequence[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Build a grounded, pack-aware v1.0 argument_spine deterministically (0 LLM cost, offline/air_gapped safe)."""
+        smap = {str(s["slot_key"]): s for s in confirmed_slots if isinstance(s, dict) and s.get("slot_key")}
+        slot_aliases = _get_slot_aliases()
+        display_name = self._get_pack_display_name(pack_id, pack)
+
+        def _val(key: str, default: str = "") -> str:
+            sl = smap.get(key) or smap.get(slot_aliases.get(key, key))
+            return _format_slot_display(sl, key) if sl else default
+
+        ref_codes = [str(r.get("code") or "").strip() for r in current_refs if r.get("code")][:12]
+        top_ref = ref_codes[0] if ref_codes else "发改投资规〔2023〕304号"
+        failed_asserts = [a for a in (assertion_states or []) if a.get("passed") in (0, False)]
+
+        if _is_hospital_pack(pack_id):
+            t1_stmt = f"围绕区域医疗服务补短板，核定编制床位{_val('bed_count', '规划床位')}、总建筑面积{_val('total_area', '核定面积')}，落实七项医疗用房均衡配比与洁污分流。"
+            t2_stmt = f"严守重点设防类减隔震、洁净手术部、医用气体冗余与一级负荷双电源生命线红线，确保医疗工艺与土建机电闭合。"
+            t3_stmt = f"总投资{_val('total_investment', '核定投资')}单列医疗设备购置费{_val('medical_equip_cost', '专项设备费')}，确保建安、设备与全周期运维财务平衡。"
+            theses = [
+                {"id": "T1", "title": "医疗服务扩容与七项用房闭环", "statement": t1_stmt, "anchor_slots": [k for k in ("bed_count", "outpatient_daily", "total_area", "area_per_bed") if k in smap] or ["bed_count", "total_area"], "anchor_refs": [c for c in ref_codes if "110" in c or "51039" in c][:2] or [top_ref], "primary_chapters": ["ch02", "ch03", "ch01"]},
+                {"id": "T2", "title": "院感流线与生命线工程韧性", "statement": t2_stmt, "anchor_slots": [k for k in ("site_area", "far", "seismic_intensity", "civil_defense_area") if k in smap] or ["site_area", "far"], "anchor_refs": [c for c in ref_codes if "50333" in c or "55024" in c or "744" in c][:2] or [top_ref], "primary_chapters": ["ch04", "ch05", "ch08"]},
+                {"id": "T3", "title": "设备单列造价与财务可持续", "statement": t3_stmt, "anchor_slots": [k for k in ("eng_cost", "medical_equip_cost", "total_investment", "annual_medical_revenue") if k in smap] or ["total_investment"], "anchor_refs": [top_ref], "primary_chapters": ["ch06", "ch07", "ch09", "ch10"]},
+            ]
+            term_locks = {"domain": "综合医院", "forbid_terms": ["普通教室", "教学班", "生均建筑面积", "环形跑道"]}
+        elif _is_industrial_park_pack(pack_id):
+            t1_stmt = f"紧扣区域制造强链需求，规划用地{_val('site_area', '核定用地')}、总建面{_val('total_area', '核定建面')}，严守工业用地容积率下限与配套占比红线。"
+            t2_stmt = f"标准厂房采用大跨度高荷载结构与丙类厂房防火疏散强条，单列园区综合管网与屋顶分布式光伏绿色配套。"
+            t3_stmt = f"估算总投资{_val('total_investment', '核定投资')}，专项债本息覆盖倍数{_val('dscr', '达标口径')}在压力测试下实现收益与融资自求平衡。"
+            theses = [
+                {"id": "T1", "title": "产业集群定位与工业用地集约", "statement": t1_stmt, "anchor_slots": [k for k in ("site_area", "total_area", "far", "leasable_area") if k in smap] or ["site_area", "total_area"], "anchor_refs": [c for c in ref_codes if "72号" in c or "自然资发" in c][:2] or [top_ref], "primary_chapters": ["ch02", "ch03", "ch04", "ch01"]},
+                {"id": "T2", "title": "丙类厂房防火荷载与绿碳配套", "statement": t2_stmt, "anchor_slots": [k for k in ("above_ground_area", "parking_spaces", "pv_capacity_kw") if k in smap] or ["above_ground_area"], "anchor_refs": [c for c in ref_codes if "55037" in c][:2] or [top_ref], "primary_chapters": ["ch05", "ch08"]},
+                {"id": "T3", "title": "专项债收益平衡与招商去化风控", "statement": t3_stmt, "anchor_slots": [k for k in ("total_investment", "special_bond_amount", "dscr", "annual_rent_revenue") if k in smap] or ["total_investment"], "anchor_refs": [c for c in ref_codes if "94号" in c or "财预" in c][:2] or [top_ref], "primary_chapters": ["ch06", "ch07", "ch09", "ch10"]},
+            ]
+            term_locks = {"domain": "产业园区及标准厂房", "forbid_terms": ["普通教室", "教学班", "病房", "住院部", "洁净手术部"]}
+        elif _is_k12_school_pack(pack_id):
+            stage_label = _val("school_type") or ("九年一贯制学校" if "九年" in str(proj.get("name") or "") else "义务教育学校")
+            t1_stmt = f"聚焦区域学位刚性缺口，按{stage_label}核定{_val('class_count', '规划班数')}、总建面{_val('total_area', '核定建面')}，实现生均用地与面积指标闭环。"
+            t2_stmt = f"在用地{_val('site_area', '规划用地')}内落实动静分区、容积率{_val('far', '控制值')}、抗震设防{_val('seismic_intensity', '烈度')}减隔震及人防配建强制条款。"
+            t3_stmt = f"采用可再生能源暖通{_val('hvac_load_kw', '冷热源')}耦合方案，总投资{_val('total_investment', '核定投资')}单列新能源投资并匹配政府财政保障。"
+            theses = [
+                {"id": "T1", "title": "学位缺口与办学规模精准匹配", "statement": t1_stmt, "anchor_slots": [k for k in ("class_count", "total_students", "total_area", "above_ground_area") if k in smap] or ["class_count", "total_area"], "anchor_refs": [c for c in ref_codes if "50099" in c or "11号" in c][:2] or [top_ref], "primary_chapters": ["ch02", "ch03", "ch01"]},
+                {"id": "T2", "title": "集约总图与校园韧性安全强条", "statement": t2_stmt, "anchor_slots": [k for k in ("site_area", "far", "building_height", "seismic_intensity", "civil_defense_area") if k in smap] or ["site_area", "far"], "anchor_refs": [c for c in ref_codes if "50099" in c or "106号" in c or "744" in c or "55037" in c][:2] or [top_ref], "primary_chapters": ["ch04", "ch05", "ch09"]},
+                {"id": "T3", "title": "绿色低碳协同与投资资金闭合", "statement": t3_stmt, "anchor_slots": [k for k in ("eng_cost", "total_investment", "renewable_energy_cost", "hvac_load_kw") if k in smap] or ["total_investment"], "anchor_refs": [c for c in ref_codes if "55015" in c or "304号" in c][:2] or [top_ref], "primary_chapters": ["ch06", "ch07", "ch08", "ch10"]},
+            ]
+            forbid_stage = ["完全中学", "普通高中", "病房", "住院部"] if "九年" in stage_label else ["病房", "住院部", "洁净手术部"]
+            term_locks = {"stage": stage_label, "forbid_terms": forbid_stage}
+        else:
+            # Hot-plugged thin vertical plugin (e.g. feasibility-edu-research)
+            norm_codes = [str(n.get("code") or "").strip() for n in (pack.get("norms") or []) if isinstance(n, dict) and n.get("code")]
+            v_ref = norm_codes[0] if norm_codes else top_ref
+            v_ref2 = norm_codes[1] if len(norm_codes) > 1 else v_ref
+            scale_k = "researcher_count" if "researcher_count" in smap else (next(iter(smap.keys()), "total_area"))
+            inv_k = "total_inv" if "total_inv" in smap else ("total_investment" if "total_investment" in smap else "eng_cost")
+            t1_stmt = f"立足{display_name}学科/业务发展刚性需求，核定服务规模{_val(scale_k, '核定规模')}与总建筑面积{_val('total_area', '核定建面')}，对照{v_ref2}逐项校核人均面积口径。"
+            t2_stmt = f"在规划用地{_val('site_area', '核定用地')}内统筹容积率{_val('far', '控制值')}与专项实验室/核心功能工艺设计，严格遵守现行强制安全环保标准。"
+            t3_stmt = f"估算总投资{_val(inv_k, '核定投资')}（含工程费{_val('eng_cost', '核定工程费')}与预备费），确保投资构成、建设周期与全周期运维风控闭环。"
+            theses = [
+                {"id": "T1", "title": "核心功能定位与规模指标闭合", "statement": t1_stmt, "anchor_slots": [k for k in (scale_k, "total_area", "area_per_researcher", "above_ground_area") if k in smap] or [scale_k], "anchor_refs": [v_ref2], "primary_chapters": ["ch02", "ch03", "ch01"]},
+                {"id": "T2", "title": "集约选址与专项工艺安全强条", "statement": t2_stmt, "anchor_slots": [k for k in ("site_area", "far", "above_ground_area", "underground_area") if k in smap] or ["site_area"], "anchor_refs": [v_ref], "primary_chapters": ["ch04", "ch05", "ch08"]},
+                {"id": "T3", "title": "投资估算严谨与全周期风控闭环", "statement": t3_stmt, "anchor_slots": [k for k in ("eng_cost", "other_cost", "reserve_cost", inv_k) if k in smap] or [inv_k], "anchor_refs": [v_ref], "primary_chapters": ["ch06", "ch07", "ch09", "ch10"]},
+            ]
+            term_locks = {"domain": display_name, "forbid_terms": ["普通教室", "教学班", "义务教育", "病房", "住院部", "床位数"]}
+
+        if failed_asserts:
+            fa_msg = str(failed_asserts[0].get("message") or "关键指标超控制红线")[:60]
+            theses.append({
+                "id": "T4",
+                "title": "超限红线诚实披露与合规整改路径",
+                "statement": f"针对当前未通过控制红线（{fa_msg}），严禁虚报合规，须如实披露偏差并给出方案优化或专项报批路径。",
+                "anchor_slots": [str(k) for k in ("far", "area_per_researcher", "total_area") if k in smap][:3],
+                "anchor_refs": [str(failed_asserts[0].get("std_ref") or top_ref)],
+                "primary_chapters": ["ch04", "ch05", "ch09", "ch10"],
+            })
+
+        # Build chapter_contracts for all 10 chapters from pack.chapters
+        pack_chapters = pack.get("chapters") or (pack.get("pack") or {}).get("chapters") or []
+        ch_clauses_map: Dict[str, List[str]] = {}
+        for ch in pack_chapters:
+            if isinstance(ch, dict) and (ch.get("id") or ch.get("chapter_id")):
+                cid_k = str(ch.get("id") or ch.get("chapter_id"))
+                ch_clauses_map[cid_k] = [str(x) for x in (ch.get("required_clauses") or ch.get("mandatory_clauses") or [])[:5]]
+
+        default_contracts: Dict[str, Dict[str, Any]] = {
+            "ch01": {"thesis_ids": ["T1", "T2", "T3"], "must_elaborate": ["综合汇总全篇核心指标表与可行性核心结论", "简明列示前置要件缺口与下阶段动作"], "forbid_repeat": ["不展开第4章地勘细部与第5章机电计算推导", "不逐条重复第2章宏观政策长篇背景"]},
+            "ch02": {"thesis_ids": ["T1"], "must_elaborate": ["上位规划衔接与区域刚性需求痛点", "新建方案相较改造/租用的不可替代性"], "forbid_repeat": ["不提前展开第5章具体建筑机电参数", "不展开第7章详细投资分项测算"]},
+            "ch03": {"thesis_ids": ["T1"], "must_elaborate": ["定量规模测算过程与现行建设标准逐项对标", "地上地下各类功能用房面积分配闭合"], "forbid_repeat": ["不重复第2章宏观必要性论述", "不展开第5章结构选型与管网设计"]},
+            "ch04": {"thesis_ids": ["T2"], "must_elaborate": ["用地权属与规划控制指标红线逐项核验", "地质水文、抗震烈度及外部市政接驳条件"], "forbid_repeat": ["不重复第2章区域人口需求预测", "不展开第5章单体室内机电系统选型"]},
+            "ch05": {"thesis_ids": ["T2"], "must_elaborate": ["总图功能流线、主体结构抗震及防火强条落地", "核心机电系统容量与跨专业接口口径闭合"], "forbid_repeat": ["不重复第4章地块由来与周边宏观区位", "不重复第2章项目背景必要性"]},
+            "ch06": {"thesis_ids": ["T3"], "must_elaborate": ["建设工期关键线路节点与四制管控安排", "建成后运维治理架构、人员编制与年度运维费"], "forbid_repeat": ["不重复第5章建筑结构设计细节", "不展开第7章建安工程费逐项造价推导"]},
+            "ch07": {"thesis_ids": ["T3"], "must_elaborate": ["工程费、其他费、预备费与第5章工程量一一对应", "资金筹措方案、分年投资计划及财务/补助平衡"], "forbid_repeat": ["不重复第2章宏观背景与第3章面积标准推导", "不重复第5章工艺技术长篇说明"]},
+            "ch08": {"thesis_ids": ["T2"], "must_elaborate": ["绿建星级、可再生能源降碳及能耗强度定量分析", "施工与运营期污染治理、社会效益及稳评缓释措施"], "forbid_repeat": ["不重复第5章机电设备清单长篇描述", "不重复第7章财务投资测算明细"]},
+            "ch09": {"thesis_ids": ["T2", "T3"], "must_elaborate": ["审批、地质、造价、工期及运营五大风险矩阵与量化缓释", "如实列示尚未闭环的缺失资料与提资清单"], "forbid_repeat": ["不泛泛重抄第1章项目概况", "不重复第8章环保常规措施描述"]},
+            "ch10": {"thesis_ids": ["T1", "T2", "T3"], "must_elaborate": ["忠实综合第2至9章技术、经济、环境与风控结论", "给出3–5条可执行的前置报批与限额设计建议"], "forbid_repeat": ["不重复粘贴第1章大段项目背景描述", "严禁对上游未闭环留白做越权合规断言"]},
+        }
+        if failed_asserts:
+            for c_k in ("ch04", "ch05", "ch09", "ch10"):
+                default_contracts[c_k]["thesis_ids"] = list(dict.fromkeys(default_contracts[c_k]["thesis_ids"] + ["T4"]))
+                default_contracts[c_k]["must_elaborate"].append("如实披露超限红线指标偏差及整改/专项论证路径")
+
+        chapter_contracts: Dict[str, Dict[str, Any]] = {}
+        for cid_k, cspec in default_contracts.items():
+            chapter_contracts[cid_k] = {
+                "thesis_ids": list(cspec["thesis_ids"]),
+                "must_elaborate": list(cspec["must_elaborate"]),
+                "forbid_repeat": list(cspec["forbid_repeat"]),
+                "required_obligations": ch_clauses_map.get(cid_k, []),
+            }
+
+        gap_strategy = [
+            {
+                "slot_key": str(ms.get("slot_key")),
+                "label": str(ms.get("label") or ms.get("slot_key")),
+                "handling": "honest_gap",
+            }
+            for ms in list(missing_slots or [])[:15]
+            if isinstance(ms, dict) and ms.get("slot_key")
+        ]
+
+        return {
+            "schema_version": "1.0",
+            "pack_id": pack_id,
+            "core_theses": theses,
+            "chapter_contracts": chapter_contracts,
+            "terminology_locks": term_locks,
+            "gap_strategy": gap_strategy,
+        }
+
+    def generate_argument_spine(
+        self,
+        project_id: str,
+        force: bool = False,
+    ) -> Dict[str, Any]:
+        """Generate (or safely reuse) the pre-write full-report `argument_spine.json` using 1× strong model call.
+
+        Invariants:
+        - NEVER overwrites human-edited spine (`edited_by == 'human'`) unless `force=True`!
+        - Routes outbound call through M1 `query_sanitizer` (`air_gapped` / offline -> deterministic template spine).
+        - Budget: `max_tokens=4096, reasoning_effort="low", timeout=60s` (~15-22s, <¥0.06 per report).
+        """
+        proj = self.db.get_project(project_id) if hasattr(self.db, "get_project") else {}
+        pack_id = self._get_pack_id(project_id, proj=proj)
+        pack = self._safe_load_pack(project_id, pack_id=pack_id)
+        display_name = self._get_pack_display_name(pack_id, pack)
+        slots = self.db.list_slots(project_id) if hasattr(self.db, "list_slots") else []
+        confirmed = [s for s in slots if s.get("status") in {"confirmed", "derived"} and s.get("value") is not None]
+        missing = [s for s in slots if s.get("status") in {"missing", "waived"} or s.get("value") is None]
+        refs = [
+            r for r in (self.db.list_refs(project_id) if hasattr(self.db, "list_refs") else [])
+            if r.get("status") != "superseded"
+        ]
+        assertion_states = self._load_project_assertion_states(project_id)
+        source_hash = self._compute_spine_source_hash(project_id, pack_id, confirmed, assertion_states)
+
+        existing = self._safe_get_argument_spine(project_id)
+        if existing and not force:
+            existing_spine = existing.get("spine") if isinstance(existing.get("spine"), dict) else {}
+            if existing.get("edited_by") == "human":
+                # Strict human-edit protection: NEVER overwrite human-locked spine!
+                if existing.get("source_slots_hash") and existing.get("source_slots_hash") != source_hash and existing.get("status") != "stale":
+                    try:
+                        if hasattr(self.db, "_connect") and hasattr(self.db, "project_db_path"):
+                            with self.db._connect(self.db.project_db_path(project_id)) as conn:
+                                conn.execute(
+                                    "UPDATE argument_spines SET status = 'stale', updated_at = ? WHERE id = ?",
+                                    (_now_iso(), existing["id"]),
+                                )
+                            existing = self._safe_get_argument_spine(project_id) or existing
+                    except Exception:
+                        pass
+                return {**existing, "preserved_human_edit": True, "reused": True}
+            if existing_spine.get("core_theses") and existing.get("source_slots_hash") == source_hash:
+                return {**existing, "reused": True}
+
+        det_spine = self._build_deterministic_argument_spine(
+            proj or {}, pack_id, pack, confirmed, missing, refs, assertion_states
+        )
+        final_spine = det_spine
+        used_model = "deterministic"
+        spine_llm_error: Optional[str] = None
+
+        if self._has_deepseek_key():
+            slot_aliases = _get_slot_aliases()
+            slots_text = "\n".join(
+                f"- {s['slot_key']} ({s.get('label')}): {_format_slot_display(s, slot_aliases.get(str(s['slot_key']), str(s['slot_key'])))}"
+                for s in confirmed[:30]
+            ) or "- 暂无已确认标量参数"
+            miss_text = ", ".join(f"{s['slot_key']}({s.get('label')})" for s in missing[:20]) or "无"
+            refs_text = "\n".join(
+                f"- {r.get('code')} 《{r.get('title')}》" for r in refs[:18]
+            ) or "- 发改投资规〔2023〕304号"
+            assert_lines = self._build_assertion_context_lines(project_id, pack=pack)
+            assert_sec = "\n".join(assert_lines[:8]) if assert_lines else "- 无异常断言"
+
+            sys_prompt = (
+                f"你是政府投资【{display_name}】总架构师。你需要在各章正式写稿前，一次性规划全篇《论证脊梁》（argument_spine.json），"
+                "以统一全篇 3–4 条核心论证主线（T1..T4），并为 ch01–ch10 划清职责边界（每章必须深化的重点 + 严禁重复抄写其他章的红线）。\n"
+                "严格输出合法 JSON，不写 Markdown 解释，保持简洁精确。"
+            )
+            user_prompt = (
+                f"【项目】{(proj or {}).get('name', project_id)} | 行业包：{display_name} ({pack_id}) | 地点：{(proj or {}).get('location', '北京')}\n\n"
+                f"【已核定参数】\n{slots_text}\n\n"
+                f"【缺失参数（严禁编造，归入 gap_strategy）】\n{miss_text}\n\n"
+                f"【现行核心依据】\n{refs_text}\n\n"
+                f"【断言红线状态】\n{assert_sec}\n\n"
+                "请输出严格合法 JSON：\n"
+                '{"schema_version":"1.0","core_theses":[{"id":"T1","title":"6-14字主线标题","statement":"40-80字量化核心论断","anchor_slots":["slot_key"],"anchor_refs":["标准号"],"primary_chapters":["ch04","ch05"]}],'
+                '"chapter_contracts":{"ch01":{"thesis_ids":["T1","T2","T3"],"must_elaborate":["必写点1","必写点2"],"forbid_repeat":["禁复读红线1","禁复读红线2"],"required_obligations":["标准号"]}},'
+                '"terminology_locks":{"domain":"行业/学段锁定","forbid_terms":["违禁串词"]},'
+                '"gap_strategy":[{"slot_key":"缺失槽位","handling":"honest_gap"}]}\n'
+                "要求：core_theses 输出 3–4 条（T1..T4）；chapter_contracts 必须覆盖 ch01 至 ch10 全部 10 章；所有数值严禁脱离已核定参数。"
+            )
+            try:
+                content, cand_model = self._call_deepseek(
+                    [
+                        {"role": "system", "content": sys_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    model=self.strong_model,
+                    temperature=0.15,
+                    expect_json=("reasoner" not in self.strong_model.lower()),
+                    max_tokens=4096,
+                    timeout=60.0,
+                    reasoning_effort="low",
+                    project_id=project_id,
+                )
+                parsed = _extract_json_blob(content)
+                if isinstance(parsed, dict) and isinstance(parsed.get("core_theses"), list) and parsed["core_theses"]:
+                    # Normalize & fill any omitted chapters cleanly from deterministic template
+                    norm_theses: List[Dict[str, Any]] = []
+                    for ti, t in enumerate(parsed["core_theses"][:5], start=1):
+                        if not isinstance(t, dict):
+                            continue
+                        tid = str(t.get("id") or f"T{ti}").strip().upper()
+                        if not re.fullmatch(r"T\d{1,2}", tid):
+                            tid = f"T{ti}"
+                        norm_theses.append({
+                            "id": tid,
+                            "title": _sanitize_official_prose(str(t.get("title") or f"主线{ti}").strip())[:30],
+                            "statement": _sanitize_official_prose(str(t.get("statement") or "").strip())[:140],
+                            "anchor_slots": [str(x).strip() for x in (t.get("anchor_slots") or []) if str(x).strip()][:8],
+                            "anchor_refs": [str(x).strip() for x in (t.get("anchor_refs") or []) if str(x).strip()][:6],
+                            "primary_chapters": [str(x).strip().lower() for x in (t.get("primary_chapters") or []) if str(x).strip()][:6],
+                        })
+                    if norm_theses:
+                        raw_cc = parsed.get("chapter_contracts") if isinstance(parsed.get("chapter_contracts"), dict) else {}
+                        merged_cc: Dict[str, Dict[str, Any]] = {}
+                        for cid_k, det_c in det_spine["chapter_contracts"].items():
+                            llm_c = raw_cc.get(cid_k) if isinstance(raw_cc.get(cid_k), dict) else {}
+                            tids_c = [str(x).strip().upper() for x in (llm_c.get("thesis_ids") or det_c["thesis_ids"]) if str(x).strip()]
+                            valid_tids = {t["id"] for t in norm_theses}
+                            tids_c = [x for x in tids_c if x in valid_tids] or [norm_theses[0]["id"]]
+                            merged_cc[cid_k] = {
+                                "thesis_ids": tids_c[:4],
+                                "must_elaborate": [
+                                    _sanitize_official_prose(str(x).strip())[:90]
+                                    for x in (llm_c.get("must_elaborate") or det_c["must_elaborate"])[:5]
+                                    if str(x).strip()
+                                ],
+                                "forbid_repeat": [
+                                    _sanitize_official_prose(str(x).strip())[:90]
+                                    for x in (llm_c.get("forbid_repeat") or det_c["forbid_repeat"])[:4]
+                                    if str(x).strip()
+                                ],
+                                "required_obligations": list(
+                                    dict.fromkeys(
+                                        [str(x).strip() for x in (det_c.get("required_obligations") or []) if str(x).strip()]
+                                        + [str(x).strip() for x in (llm_c.get("required_obligations") or []) if str(x).strip()]
+                                    )
+                                )[:8],
+                            }
+                        final_spine = {
+                            "schema_version": "1.0",
+                            "pack_id": pack_id,
+                            "core_theses": norm_theses,
+                            "chapter_contracts": merged_cc,
+                            "terminology_locks": parsed.get("terminology_locks") if isinstance(parsed.get("terminology_locks"), dict) else det_spine["terminology_locks"],
+                            "gap_strategy": parsed.get("gap_strategy") if isinstance(parsed.get("gap_strategy"), list) else det_spine["gap_strategy"],
+                        }
+                        used_model = cand_model
+                else:
+                    spine_llm_error = "模型未返回有效 core_theses，已降级为确定性论证脊梁"
+            except Exception as exc:
+                spine_llm_error = self._last_llm_error or self._redact(str(exc))[:200]
+                final_spine = det_spine
+                used_model = "deterministic"
+
+        saved = self._safe_upsert_argument_spine(
+            project_id,
+            {
+                "pack_id": pack_id,
+                "model": used_model,
+                "spine": final_spine,
+                "input_hash": source_hash,
+                "source_slots_hash": source_hash,
+                "edited_by": "ai",
+                "status": "confirmed" if used_model != "deterministic" else "draft",
+            },
+            force=force,
+        )
+        self._safe_log_decision(
+            project_id,
+            "generate_argument_spine",
+            "project",
+            project_id,
+            {"model": used_model, "theses_count": len(final_spine.get("core_theses") or []), "force": force},
+            actor="ai",
+        )
+        if spine_llm_error and used_model == "deterministic":
+            saved = dict(saved)
+            saved["llm_error"] = spine_llm_error
+        return saved
+
+    def _format_argument_spine_for_chapter(
+        self, spine_record: Optional[Dict[str, Any]], chapter_id: str, max_chars: int = 650
+    ) -> str:
+        """Render concise chapter-scoped argument spine prompt section (<=650 chars)."""
+        if not isinstance(spine_record, dict):
+            return ""
+        spine = spine_record.get("spine") if isinstance(spine_record.get("spine"), dict) else spine_record
+        theses = spine.get("core_theses") if isinstance(spine.get("core_theses"), list) else []
+        if not theses:
+            return ""
+        cc_map = spine.get("chapter_contracts") if isinstance(spine.get("chapter_contracts"), dict) else {}
+        contract = cc_map.get(chapter_id) or cc_map.get(chapter_id.lower()) or {}
+        if not isinstance(contract, dict):
+            contract = {}
+
+        lines: List[str] = ["全篇核心主线："]
+        for t in theses[:4]:
+            if isinstance(t, dict) and t.get("id"):
+                lines.append(f"- {t['id']}【{t.get('title', '')}】：{_trim_on_sentence(str(t.get('statement') or ''), 75)}")
+        if contract.get("thesis_ids"):
+            lines.append("本章承接主线：" + "、".join(str(x) for x in contract["thesis_ids"][:4]))
+        if contract.get("must_elaborate"):
+            lines.append("本章必须深化：" + "；".join(str(x) for x in contract["must_elaborate"][:4]))
+        if contract.get("forbid_repeat"):
+            lines.append("严禁重复抄写：" + "；".join(str(x) for x in contract["forbid_repeat"][:3]))
+        t_locks = spine.get("terminology_locks") if isinstance(spine.get("terminology_locks"), dict) else {}
+        if t_locks.get("forbid_terms"):
+            lines.append("全篇术语禁词：" + "、".join(str(x) for x in t_locks["forbid_terms"][:6]))
+        return _trim_on_sentence("\n".join(lines), max_chars)
+
+    # ------------------------------------------------------------------
+    # Plan C M3 Axis 2: 3-Tier Style Exemplar Router (gold_snippets)
+    # ------------------------------------------------------------------
+
+    def _resolve_chapter_style_exemplar(
+        self,
+        project_id: str,
+        chapter_id: str,
+        pack_id: str,
+        pack: Optional[Dict[str, Any]] = None,
+        proj: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """3-Tier Style Router:
+        Tier 1: Customer uploaded reference report (files.status == 'reference', forced desensitization!).
+        Tier 2: Pack / hot-plugged thin-vertical-plugin built-in `gold_snippets/chXX.md`.
+        Tier 3: Global `think-tank-style` single-sentence principle overlay.
+        """
+        cid = str(chapter_id or "ch01").strip().lower()
+        tier3_rule = (
+            "智库文风准则：遵循「定调（先立判断）→定形（量化与强条支撑）→定策（可执行举措）」三步节奏，"
+            "禁空泛AI过渡套话与无实证最高级。"
+        )
+
+        # Load desensitizer helpers lazily
+        desensitize_fn = None
+        extract_para_fn = None
+        validate_fn = None
+        try:
+            from .tools import build_gold_snippets as _bgs  # type: ignore
+            desensitize_fn = _bgs.desensitize_text
+            extract_para_fn = _bgs.extract_best_paragraph
+            validate_fn = _bgs.validate_snippet
+        except Exception:
+            try:
+                import importlib
+                _bgs = importlib.import_module("backend.tools.build_gold_snippets")
+                desensitize_fn = _bgs.desensitize_text
+                extract_para_fn = _bgs.extract_best_paragraph
+                validate_fn = _bgs.validate_snippet
+            except Exception:
+                pass
+
+        def _safe_desensitize(raw_txt: str, extra_masks: Optional[List[str]] = None) -> str:
+            if desensitize_fn is not None:
+                return desensitize_fn(raw_txt, extra_masks)
+            out = re.sub(r"\s+", " ", str(raw_txt or "").strip())
+            for term in (extra_masks or []):
+                if term and len(term) >= 2:
+                    out = out.replace(term, "[PROJECT_SLOT]")
+            out = re.sub(r"(?:19|20)\d{2}年(?:\d{1,2}月)?", "[DATE_SLOT]", out)
+            out = re.sub(r"(?<!\[)\b\d{3,}(?:\.\d+)?\b", "[NUM_SLOT]", out)
+            return out
+
+        # --- Tier 1: Customer Reference Report (forced desensitization BEFORE entering prompt!) ---
+        if hasattr(self.db, "list_files"):
+            try:
+                files = self.db.list_files(project_id) or []
+                ref_files = [
+                    f for f in files
+                    if isinstance(f, dict)
+                    and (
+                        str(f.get("status") or "").strip().lower() == "reference"
+                        or str(f.get("role") or "").strip().lower() == "reference"
+                        or str(f.get("category") or "").strip().lower() == "reference"
+                    )
+                ]
+                if ref_files:
+                    rf = ref_files[0]
+                    raw_ref_text = ""
+                    # Check stored parsed text or file on disk
+                    if rf.get("parsed_text") or rf.get("text_content"):
+                        raw_ref_text = str(rf.get("parsed_text") or rf.get("text_content") or "")
+                    elif rf.get("file_path") or rf.get("stored_path") or rf.get("path"):
+                        fp = Path(str(rf.get("file_path") or rf.get("stored_path") or rf.get("path")))
+                        if fp.is_file():
+                            if fp.suffix.lower() in {".txt", ".md"}:
+                                raw_ref_text = fp.read_text(encoding="utf-8", errors="ignore")
+                            else:
+                                dp = _safe_import_sibling("doc_parser")
+                                if dp is not None and hasattr(dp, "parse_document"):
+                                    try:
+                                        pages = dp.parse_document(fp) or []
+                                        raw_ref_text = "\n\n".join(
+                                            str(p.get("text") or "") for p in pages if isinstance(p, dict)
+                                        )
+                                    except Exception:
+                                        raw_ref_text = ""
+                    if raw_ref_text.strip():
+                        # Try to slice around matching chapter heading (e.g. 第5章 / 第五章)
+                        ch_num_m = re.search(r"(\d+)", cid)
+                        ch_slice = raw_ref_text
+                        if ch_num_m:
+                            n = int(ch_num_m.group(1))
+                            cn_nums = {1: "一", 2: "二", 3: "三", 4: "四", 5: "五", 6: "六", 7: "七", 8: "八", 9: "九", 10: "十"}
+                            pat_ch = re.compile(rf"第\s*(?:{n}|{cn_nums.get(n, str(n))})\s*章")
+                            m_ch = pat_ch.search(raw_ref_text)
+                            if m_ch:
+                                ch_slice = raw_ref_text[m_ch.start(): m_ch.start() + 3000]
+                        best_para = (
+                            extract_para_fn(ch_slice, target_min=160, target_max=350)
+                            if extract_para_fn is not None
+                            else _trim_on_sentence(ch_slice, 340)
+                        )
+                        extra_masks = [
+                            str((proj or {}).get("name") or ""),
+                            str(rf.get("filename") or "").rsplit(".", 1)[0],
+                        ]
+                        qs = self._get_query_sanitizer()
+                        if qs is not None and hasattr(qs, "build_project_sensitive_terms"):
+                            try:
+                                pctx = qs.build_project_sensitive_terms(self.db, project_id)
+                                extra_masks.extend(list(pctx.get("terms") or []))
+                            except Exception:
+                                pass
+                        clean_ref = _safe_desensitize(best_para, extra_masks)
+                        if clean_ref and len(clean_ref) >= 60 and not re.findall(r"\d{4}", clean_ref):
+                            return {
+                                "tier": 1,
+                                "source": f"reference:{rf.get('filename') or rf.get('id')}",
+                                "text": clean_ref[:400],
+                                "prompt_block": (
+                                    f"【本章参考报告脱敏文风示范（Tier 1 · 仅学句式密度与论证节奏，严禁照抄任何占位符或内容）】\n"
+                                    f"{clean_ref[:380]}\n{tier3_rule}"
+                                ),
+                            }
+                    else:
+                        self._safe_log_decision(
+                            project_id,
+                            "E_REFERENCE_ADDRESS",
+                            "file",
+                            str(rf.get("id") or "ref"),
+                            {"chapter_id": cid, "reason": "参考报告文件不可读，安全降级至行业标杆切片 Tier 2"},
+                            actor="system",
+                        )
+            except Exception:
+                pass
+
+        # --- Tier 2: Pack / Hot-Plugged Thin Vertical Plugin `gold_snippets/chXX.md` ---
+        cand_dirs: List[Path] = []
+        if isinstance(pack, dict):
+            if pack.get("gold_snippets_dir"):
+                cand_dirs.append(Path(str(pack["gold_snippets_dir"])))
+            if pack.get("pack_dir"):
+                plugin_obj = pack.get("plugin") if isinstance(pack.get("plugin"), dict) else {}
+                rel_gs = str(plugin_obj.get("gold_snippets_dir") or "gold_snippets").strip()
+                cand_dirs.append(Path(str(pack["pack_dir"])) / rel_gs)
+        resolved_pdir = self._resolve_pack_dir(pack_id)
+        if resolved_pdir is not None:
+            cand_dirs.append(resolved_pdir / "gold_snippets")
+        cand_dirs.append(Path(__file__).resolve().parent.parent / "packs" / pack_id / "gold_snippets")
+
+        for gdir in cand_dirs:
+            try:
+                fp = gdir / f"{cid}.md"
+                if not fp.is_file():
+                    continue
+                raw_gs = fp.read_text(encoding="utf-8", errors="ignore").strip()
+                if not raw_gs:
+                    continue
+                # Enforce hard safety: <=450 chars & 0 residual 4-digit numbers
+                if re.findall(r"\d{4}", raw_gs):
+                    raw_gs = _safe_desensitize(raw_gs)
+                snippet = _trim_on_sentence(raw_gs, 420)
+                return {
+                    "tier": 2,
+                    "source": f"pack:{pack_id}/gold_snippets/{cid}.md",
+                    "text": snippet,
+                    "prompt_block": (
+                        f"【本章过会标杆文风示范（仅学因果转折与论证密度，严禁照抄 [SLOT] 占位符与具体内容）】\n"
+                        f"{snippet}\n{tier3_rule}"
+                    ),
+                }
+            except Exception:
+                continue
+
+        # --- Tier 3: Global Think-Tank Style Overlay ---
+        return {
+            "tier": 3,
+            "source": "think-tank-style",
+            "text": tier3_rule,
+            "prompt_block": f"【智库公文文风规范】\n{tier3_rule}",
+        }
+
+    # ------------------------------------------------------------------
+    # Plan C M3 Axis 3: 3-Sentence Chapter Takeaway Baton (<=150 chars)
+    # ------------------------------------------------------------------
+
+    def _extract_and_persist_chapter_takeaways(
+        self,
+        project_id: str,
+        chapter_id: str,
+        parsed_payload: Any,
+        latest_blocks: Sequence[Dict[str, Any]],
+        proof_result: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Extract <=3 sentences / <=150 hanzi chapter takeaway baton (0 extra LLM calls) and store in argument_spines.takeaways_json."""
+        cid = str(chapter_id or "").strip().lower()
+        raw_list: List[str] = []
+        if isinstance(parsed_payload, dict) and isinstance(parsed_payload.get("chapter_takeaways"), list):
+            for s in parsed_payload["chapter_takeaways"]:
+                st = _sanitize_official_prose(str(s or "").strip())
+                if st and len(st) >= 8:
+                    raw_list.append(st)
+
+        # Deterministic fallback sentence extraction from ready blocks if LLM omitted chapter_takeaways
+        if not raw_list:
+            for b in (latest_blocks or []):
+                if not isinstance(b, dict) or b.get("stage") == "pending" or _is_initial_skeleton_block(b):
+                    continue
+                src_txt = _strip_html(str(b.get("raw_summary_html") or "")) or _strip_html(str(b.get("html_content") or ""))
+                src_txt = _sanitize_official_prose(re.sub(r"\s+", " ", src_txt).strip())
+                if not src_txt:
+                    continue
+                # Take first crisp sentence
+                m_s = re.search(r"^(.{12,65}?[。；;！])", src_txt)
+                sent = m_s.group(1).strip() if m_s else _trim_on_sentence(src_txt, 55)
+                if sent and sent not in raw_list:
+                    raw_list.append(sent)
+                if len(raw_list) >= 3:
+                    break
+
+        # Enforce hard budget: <=3 sentences AND <=150 chars total!
+        sentences: List[str] = []
+        total_len = 0
+        for s in raw_list[:3]:
+            s_clean = re.sub(r"\s+", " ", s).strip()
+            if not s_clean:
+                continue
+            if not s_clean.endswith(("。", "！", "；")):
+                s_clean += "。"
+            remaining = 150 - total_len
+            if remaining < 12:
+                break
+            if len(s_clean) > remaining:
+                s_clean = _trim_on_sentence(s_clean, remaining)
+            sentences.append(s_clean)
+            total_len += len(s_clean)
+
+        open_gaps: List[str] = []
+        for b in (latest_blocks or []):
+            if isinstance(b, dict) and b.get("stage") == "pending":
+                bm = b.get("blank_meta") if isinstance(b.get("blank_meta"), dict) else {}
+                for ms in (bm.get("missing_slots") or []):
+                    sk = str(ms.get("slot_key") if isinstance(ms, dict) else ms or "").strip()
+                    if sk and sk not in open_gaps:
+                        open_gaps.append(sk)
+
+        thesis_ids = list((proof_result or {}).get("covered_theses") or [])
+        takeaway_obj: Dict[str, Any] = {
+            "chapter_id": cid,
+            "sentences": sentences,
+            "summary": "".join(sentences)[:150],
+            "open_gaps": open_gaps[:10],
+            "thesis_ids": thesis_ids[:5],
+            "updated_at": _now_iso(),
+        }
+
+        if hasattr(self.db, "update_chapter_takeaways"):
+            try:
+                self.db.update_chapter_takeaways(project_id, cid, takeaway_obj)
+            except Exception:
+                pass
+        return takeaway_obj
+
     def _build_upstream_wave_summary(
         self,
         project_id: str,
         completed_waves: Sequence[int],
-        max_chars: int = 3200,
+        max_chars: int = 1200,
     ) -> str:
-        """Build a compact structured digest of completed upstream wave chapters — strictly sentence-boundary trimmed."""
+        """Build a compact structured digest of completed upstream wave chapters,
+        prioritizing 3-sentence `chapter_takeaways` batons (Wave 1->2 <=600 chars, Wave 1+2->3 <=1,200 chars).
+        """
         waves_set = {int(w) for w in (completed_waves or [])}
         if not waves_set:
             return ""
@@ -6874,49 +7601,60 @@ class AIEngine:
         if not upstream_cids:
             return ""
 
+        spine_rec = self._safe_get_argument_spine(project_id)
+        takeaways_map = (
+            (spine_rec.get("takeaways") if isinstance(spine_rec.get("takeaways"), dict) else {})
+            if isinstance(spine_rec, dict)
+            else {}
+        )
+
         lines: List[str] = []
-        per_ch_budget = max(280, min(650, max_chars // max(1, len(upstream_cids))))
+        per_ch_budget = max(130, min(260, max_chars // max(1, len(upstream_cids))))
 
         for cid in upstream_cids:
+            tk = takeaways_map.get(cid)
+            if isinstance(tk, dict) and (tk.get("sentences") or tk.get("summary")):
+                sents = tk.get("sentences") if isinstance(tk.get("sentences"), list) else [str(tk.get("summary") or "")]
+                body = "".join(str(x).strip() for x in sents[:3] if str(x).strip())[:150]
+                tids = tk.get("thesis_ids") or []
+                gaps = tk.get("open_gaps") or []
+                ch_line = f"· {cid} {ch_titles.get(cid, cid)}：" + body
+                if tids:
+                    ch_line += f"（支撑主线：{'/'.join(str(x) for x in tids[:3])}）"
+                if gaps:
+                    ch_line += f"｜未闭环留白(下游严禁越权断言)：{','.join(str(g) for g in gaps[:5])}"
+                lines.append(_trim_on_sentence(ch_line, per_ch_budget))
+                continue
+
+            # Fallback for chapters drafted before takeaways existed
             blocks = self.db.get_chapter_blocks(project_id, cid) if hasattr(self.db, "get_chapter_blocks") else []
             if not blocks:
                 continue
-            ch_lines: List[str] = [f"### {cid} {ch_titles.get(cid, cid)} (Wave {wave_map.get(cid)})"]
-            cited_codes: List[str] = []
+            ch_lines: List[str] = [f"· {cid} {ch_titles.get(cid, cid)}："]
             ready_parts: List[str] = []
             pending_parts: List[str] = []
             for b in blocks:
-                # Skip untouched initial chapter skeletons so undrafted chapters never poison ch01/ch10 with fake blockers
                 if _is_initial_skeleton_block(b):
                     continue
                 title = str(b.get("title") or "").strip()
                 html_str = str(b.get("html_content") or "")
-                for m in re.finditer(r'<span[^>]*class="cite-pill"[^>]*>(.*?)</span>', html_str):
-                    code_txt = _strip_html(m.group(1)).strip()
-                    if code_txt and code_txt not in cited_codes:
-                        cited_codes.append(code_txt)
                 if b.get("stage") == "pending":
                     bm = b.get("blank_meta") or {}
                     miss = bm.get("missing_slots") or ([bm.get("missing_slot") or bm.get("missing_slot_key")] if (bm.get("missing_slot") or bm.get("missing_slot_key")) else [])
-                    reason = _trim_on_sentence(bm.get("reason") or bm.get("prompt") or _strip_html(html_str), 65)
                     miss_str = f"({','.join(str(x) for x in miss if x)})" if miss else ""
-                    pending_parts.append(f"🟠留白[{title}]{miss_str}：{reason}")
+                    pending_parts.append(f"{title}{miss_str}")
                 else:
                     summary_txt = _strip_html(b.get("raw_summary_html") or "") or _strip_html(html_str)
-                    summary_txt = _trim_on_sentence(re.sub(r"\s+", " ", summary_txt).strip(), 110)
+                    summary_txt = _trim_on_sentence(re.sub(r"\s+", " ", summary_txt).strip(), 70)
                     if summary_txt:
-                        ready_parts.append(f"· {title}：{summary_txt}")
+                        ready_parts.append(summary_txt)
             if not ready_parts and not pending_parts:
                 continue
             if ready_parts:
-                ch_lines.extend(ready_parts[:4])
-            if cited_codes:
-                ch_lines.append("  引用依据：" + "、".join(cited_codes[:6]) + "。")
+                ch_lines[0] += "".join(ready_parts[:2])[:150]
             if pending_parts:
                 ch_lines.append("  未闭环留白(下游严禁越权断言)：" + "；".join(pending_parts[:3]))
-            # Trim chapter block strictly at line/sentence boundaries
-            ch_block = _trim_on_sentence("\n".join(ch_lines), per_ch_budget)
-            lines.append(ch_block)
+            lines.append(_trim_on_sentence("\n".join(ch_lines), per_ch_budget))
 
         digest = "\n".join(lines).strip()
         if len(digest) > max_chars:
@@ -7416,6 +8154,22 @@ class AIEngine:
         if chapter_skill:
             sections.append(f"【本章专属写作技能规范】\n{_trim_on_sentence(chapter_skill, 1500)}")
 
+        # Plan C M3 Axis 1: Inject Pre-Write Argument Spine & Chapter Contract (<=650 chars)
+        argument_spine_rec = self._safe_get_argument_spine(project_id)
+        spine_prompt_sec = self._format_argument_spine_for_chapter(argument_spine_rec, chapter_id, max_chars=650)
+        if spine_prompt_sec:
+            sections.append(
+                "【全篇论证脊梁与本章职责边界（须严格落实本章必写主线、严禁重复其他章节已述内容）】\n"
+                f"{spine_prompt_sec}"
+            )
+
+        # Plan C M3 Axis 2: Inject 3-Tier Style Exemplar (Customer Reference > Pack gold_snippets > Think-Tank Style)
+        style_exemplar = self._resolve_chapter_style_exemplar(
+            project_id, chapter_id, pack_id, pack=pack, proj=proj
+        )
+        if style_exemplar.get("prompt_block"):
+            sections.append(style_exemplar["prompt_block"])
+
         # Compute chapter-owned slot scope dynamically for ALL chapters ch01-ch10 (zero cross-chapter pending leakage!)
         chapter_owned_slot_keys = self._resolve_chapter_owned_slot_keys(
             pack_id=pack_id,
@@ -7581,22 +8335,22 @@ class AIEngine:
                 )
             sections.append("【本章现有未锁定内容块（可更新重写）】\n" + "\n".join(blk_lines))
 
-        # Cross-chapter upstream wave handoff (Wave 1 -> Wave 2; Wave 1+2 -> Wave 3)
+        # Cross-chapter upstream wave handoff (Wave 1 -> Wave 2 <=600 chars; Wave 1+2 -> Wave 3 <=1,200 chars)
         effective_upstream = upstream_digest
         if effective_upstream is None and chapter_wave >= 2:
             prior_waves = list(range(1, chapter_wave))
-            budget = 3500 if chapter_wave >= 3 else 2500
+            budget = 1200 if chapter_wave >= 3 else 600
             effective_upstream = self._build_upstream_wave_summary(
                 project_id, prior_waves, max_chars=budget
             )
         if effective_upstream:
             synthesis_note = (
-                "（本章属第 3 波次总纲/结论章，必须忠实综合汇总下方第 2–9 章已成稿的真实结论、规模指标与未闭环留白，严禁编造或矛盾）"
+                "（本章属第 3 波次总纲/结论章，必须忠实综合汇总下方第 2–9 章 3 句接力棒结论与未闭环留白，严禁编造或矛盾）"
                 if chapter_wave >= 3
-                else "（本章属第 2 波次测算/运营/评估章，必须与下方第 1 波次已确定的工程方案、规范口径与未闭环留白保持严格一致）"
+                else "（本章属第 2 波次测算/运营/评估章，必须与下方第 1 波次 3 句接力棒已确定的工程方案与未闭环留白保持严格一致）"
             )
             sections.append(
-                f"【上游已完成波次章节口径摘要】{synthesis_note}\n{effective_upstream}"
+                f"【上游已完成波次 3 句接力棒摘要】{synthesis_note}\n{effective_upstream}"
             )
 
         assembled = "\n\n".join(sections)
@@ -7620,11 +8374,14 @@ class AIEngine:
             "unlocked_blocks": unlocked_blocks,
             "current_refs": current_refs,
             "ref_lookup": ref_lookup,
+            "required_clauses": list(required_clauses or []),
             "subsection_groups": subsection_groups,
             "tables_digest": tables_digest,
             "forbidden_terms": forbidden_terms,
             "forbidden_replacements": forbidden_replacements,
             "superseded_map": superseded_map,
+            "argument_spine": argument_spine_rec,
+            "style_exemplar": style_exemplar,
         }
 
     def _sanitize_generated_html(
@@ -7693,7 +8450,83 @@ class AIEngine:
 
         # Scrub internal dev jargon & bare ch01-ch10 chapter IDs strictly from HTML text nodes while preserving tags & chip attributes
         out = _sanitize_official_prose(out)
+        # Plan C M3 Axis 3: <1ms text-node V11 De-AI cliché & absolutist-word auto-cleaning (consumes verify.V11_CLICHE_RULES)
+        out = self._clean_v11_cliches_html(out)
+        # Plan C M3 Axis 4: ensure 0 residual proof-ledger inline anchors (〔T1〕/〔P-...〕/〔O-...〕/〔GAP-...〕) while preserving 〔2023〕 doc years!
+        pl_mod = _safe_import_sibling("proof_ledger")
+        if pl_mod is not None and hasattr(pl_mod, "strip_proof_anchors_text"):
+            p_parts = re.split(r"(<[^>]+>)", out)
+            for p_idx in range(0, len(p_parts), 2):
+                if p_parts[p_idx] and "〔" in p_parts[p_idx]:
+                    p_parts[p_idx] = pl_mod.strip_proof_anchors_text(p_parts[p_idx])
+            out = "".join(p_parts)
         return out
+
+    def _clean_v11_cliches_html(self, html_in: str) -> str:
+        """Apply single-source V11_CLICHE_RULES on HTML text nodes (never touching tags/chips/pills)."""
+        if not html_in:
+            return html_in
+        verify_mod = _safe_import_sibling("verify")
+        if verify_mod is not None and hasattr(verify_mod, "clean_v11_cliches_in_html"):
+            try:
+                cleaned, _ = verify_mod.clean_v11_cliches_in_html(html_in)
+                return cleaned
+            except Exception:
+                pass
+        # Standalone fallback aligned 1:1 with verify.V11_CLICHE_RULES
+        rules = getattr(verify_mod, "V11_CLICHE_RULES", None) if verify_mod is not None else None
+        if not isinstance(rules, list) or not rules:
+            rules = [
+                {"term": "综上所述", "replacement": "综合上述分析", "category": "ai_cliche"},
+                {"term": "值得注意的是", "replacement": "需重点关注的是", "category": "ai_cliche"},
+                {"term": "需要指出的是", "replacement": "经核查", "category": "ai_cliche"},
+                {"term": "显而易见", "replacement": "由测算可知", "category": "ai_cliche"},
+                {"term": "总而言之", "replacement": "综上", "category": "ai_cliche"},
+                {"term": "不言而喻", "replacement": "由此可见", "category": "ai_cliche"},
+                {"term": "毫无疑问", "replacement": "据此", "category": "ai_cliche"},
+                {"term": "具有深远意义", "replacement": "具有重要支撑作用", "category": "ai_cliche"},
+                {"term": "具有里程碑意义", "replacement": "具有阶段性支撑作用", "category": "ai_cliche"},
+                {"term": "全方位赋能", "replacement": "系统支撑", "category": "ai_cliche"},
+                {"term": "深度赋能", "replacement": "有效支撑", "category": "ai_cliche"},
+                {"term": "重要抓手", "replacement": "关键路径", "category": "ai_cliche"},
+                {"term": "有力抓手", "replacement": "核心举措", "category": "ai_cliche"},
+                {"term": "关键抓手", "replacement": "重点举措", "category": "ai_cliche"},
+                {"term": "注入强劲动力", "replacement": "提供有力支撑", "category": "ai_cliche"},
+                {"term": "真正实现了", "replacement": "有效实现了", "category": "absolutist", "allow_context": ["已批复", "验收", "实测"]},
+                {"term": "真正实现", "replacement": "有效实现", "category": "absolutist", "allow_context": ["已批复", "验收", "实测"]},
+                {"term": "完美解决", "replacement": "有效解决", "category": "absolutist", "allow_context": ["已批复", "验收", "实测"]},
+                {"term": "完美契合", "replacement": "高度契合", "category": "absolutist", "allow_context": ["已批复", "验收", "实测"]},
+                {"term": "颠覆性", "replacement": "显著", "category": "absolutist", "allow_context": ["已批复", "验收", "实测"]},
+                {"term": "国际领先", "replacement": "行业先进", "category": "absolutist", "allow_context": ["已批复", "验收", "实测"]},
+                {"term": "世界一流", "replacement": "高标准", "category": "absolutist", "allow_context": ["已批复", "验收", "实测"]},
+                {"term": "全国一流", "replacement": "区域先进", "category": "absolutist", "allow_context": ["已批复", "验收", "实测"]},
+                {"term": "绝对安全", "replacement": "安全可靠", "category": "absolutist", "allow_context": ["已批复", "验收", "实测"]},
+                {"term": "万无一失", "replacement": "安全可控", "category": "absolutist", "allow_context": ["已批复", "验收", "实测"]},
+            ]
+        parts = re.split(r"(<[^>]+>)", html_in)
+        in_protected = 0
+        for idx, seg in enumerate(parts):
+            if idx % 2 == 1:
+                low = seg.lower()
+                if low.startswith("<span") and ("slot-chip" in low or "cite-pill" in low):
+                    in_protected += 1
+                elif low.startswith("</span") and in_protected > 0:
+                    in_protected -= 1
+                continue
+            if in_protected > 0 or not seg.strip():
+                continue
+            txt = seg
+            for rule in rules:
+                term = str(rule.get("term") or "")
+                repl = str(rule.get("replacement") or "")
+                if not term or term not in txt:
+                    continue
+                allow_ctx = rule.get("allow_context") or []
+                if allow_ctx and any(ac in txt for ac in allow_ctx):
+                    continue
+                txt = txt.replace(term, repl)
+            parts[idx] = txt
+        return "".join(parts)
 
     def _apply_chapter_blocks(
         self,
@@ -7783,7 +8616,8 @@ class AIEngine:
 
             return chip_re.sub(_chip_repl, out_h)
 
-        # ---- Pre-pass: <1ms deterministic repair (V8/V9/V10 -> auto-wrap chips -> V5 chip sync -> V1 cite validation), scope filter & dedup ----
+        # ---- Pre-pass: <1ms deterministic repair (proof_ledger anchor extract&strip -> V8/V9/V10/V11 -> auto-wrap chips -> V5 chip sync -> V1 cite validation), scope filter & dedup ----
+        pl_mod = _safe_import_sibling("proof_ledger")
         prepared_blocks: List[Dict[str, Any]] = []
         for idx, cand in enumerate(candidate_blocks):
             if not isinstance(cand, dict):
@@ -7794,7 +8628,14 @@ class AIEngine:
             if not raw_html:
                 continue
 
-            # Step 1: Deterministic V8/V9/V10 + dev-jargon + bare ch01-ch10 prose hygiene
+            # Step 0 (Plan C M3 Axis 4): Extract dual-track proof_json & STRIP all inline 〔T1〕/〔P-...〕/〔O-...〕/〔GAP-...〕 anchors before saving!
+            extracted_proof: Optional[Dict[str, Any]] = None
+            if pl_mod is not None and hasattr(pl_mod, "extract_and_strip_anchors"):
+                raw_html, extracted_proof = pl_mod.extract_and_strip_anchors(raw_html, block_meta=cand)
+                if hasattr(pl_mod, "strip_proof_anchors_text"):
+                    title = pl_mod.strip_proof_anchors_text(title)
+
+            # Step 1: Deterministic V8/V9/V10/V11 + dev-jargon + bare ch01-ch10 prose hygiene
             clean_html = self._sanitize_generated_html(
                 raw_html,
                 forbidden_terms,
@@ -7979,6 +8820,7 @@ class AIEngine:
                     "slot_keys": slot_keys,
                     "ref_ids": ref_ids,
                     "blank_meta": blank_meta,
+                    "proof_json": extracted_proof,
                 }
             )
 
@@ -8057,6 +8899,7 @@ class AIEngine:
 
         claimed_existing_ids: set = set()
         written_sec_nums: set = set()
+        persisted_proof_map: Dict[str, Dict[str, Any]] = {}
 
         for idx, pb in enumerate(deduped_blocks):
             cid_blk = pb["id"]
@@ -8115,6 +8958,8 @@ class AIEngine:
                     target_seq = seq_cursor
                 target_id = cid_blk or f"{chapter_id}-blk-{uuid.uuid4().hex[:6]}"
             claimed_existing_ids.add(target_id)
+            if isinstance(pb.get("proof_json"), dict):
+                persisted_proof_map[target_id] = pb["proof_json"]
 
             block_payload = {
                 "id": target_id,
@@ -8173,6 +9018,10 @@ class AIEngine:
                         pass
 
         latest_blocks = self.db.get_chapter_blocks(project_id, chapter_id) if hasattr(self.db, "get_chapter_blocks") else []
+        if persisted_proof_map:
+            for b in latest_blocks:
+                if isinstance(b, dict) and b.get("id") in persisted_proof_map:
+                    b["proof_json"] = persisted_proof_map[b["id"]]
         return latest_blocks, suggestions_created
 
     def _deterministic_fallback_blocks(
@@ -8299,7 +9148,20 @@ class AIEngine:
         verify_fn: Optional[Callable] = None,
         upstream_digest: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Draft/update chapter with <=28K context, upstream wave handoff, V7 lock protection, 2 Flash self-heals + Round-3 V4-Pro escalation."""
+        """Draft/update chapter with Plan C M3 4 axes:
+        - Axis 1: Pre-write `argument_spine.json` (lazy generate once if absent, reuse across all chapters)
+        - Axis 2: 3-tier style exemplar router (Customer Reference > Pack gold_snippets > Think-Tank Style)
+        - Axis 3: 3-sentence `chapter_takeaways` baton + <1ms V11 De-AI cliché cleaning
+        - Axis 4: Dual-track `proof_ledger` verification + 2-round stop-loss (no Round-3 Reasoner stall) + V7 hard lock.
+        """
+        # Axis 1: Ensure pre-write argument spine exists (lazy once per project, 0 cost if already present)
+        cur_spine = self._safe_get_argument_spine(project_id)
+        if not cur_spine or not (isinstance(cur_spine.get("spine"), dict) and cur_spine["spine"].get("core_theses")):
+            try:
+                cur_spine = self.generate_argument_spine(project_id, force=False)
+            except Exception:
+                cur_spine = None
+
         ctx = self._assemble_chapter_context(
             project_id, chapter_id, mode, upstream_digest=upstream_digest
         )
@@ -8321,7 +9183,9 @@ class AIEngine:
         )
         draft_instruction = (
             "请严格输出 JSON 对象，格式如下：\n"
-            '{"blocks": [{"id": "可选-沿用已有块id或新建id", "title": "小节标题", "stage": "ready或pending", '
+            '{"chapter_takeaways": ["本章核心结论1（<=45字，供下游波次衔接）", "本章核心结论2", "本章核心结论3"], '
+            '"blocks": [{"id": "可选-沿用已有块id或新建id", "title": "小节标题", "stage": "ready或pending", '
+            '"thesis_ids": ["本段支撑的论证脊梁主线ID，如 T1"], '
             '"html_content": "<p>正文HTML，参数必须用 <span class=\\"slot-chip\\" data-slot-key=\\"...\\">值+单位</span>，'
             '规范必须用 <span class=\\"cite-pill\\" data-ref-id=\\"...\\">标准号 §条款</span></p>", '
             '"raw_summary_html": "<p>一句话完整摘要（以句号结尾）</p>", '
@@ -8336,13 +9200,14 @@ class AIEngine:
             "- 引用规范必须严格使用上方「本章强制条款精确引用表」与「已登记现行规范与政策清单」中的精确 `ref_id`，且所有强制条款 100% 覆盖！严禁臆造描述性伪条款号（如 `§7%红线`、`§2021年修正`、`§建筑防火通用要求`、`§相关规定`），无法确认真实条款编号时仅引用标准编号；严禁在全章机械重复引用 `发改投资规〔2023〕304号 §总纲`（每章至多引用 1 次，优先引用本章专业强条标准）。\n"
             "- 正文与表格引用「项目已核定参数」时，必须原样沿用上方清单中的精确数值格式（含千分位与数字单位间空格，如 `38,745 万元`、`520 kW`、`8 度`）并全部封装在 `<span class=\"slot-chip\" data-slot-key=\"...\">` 内，严禁裸写已确认核心工程指标；每个小节编号在本章内必须唯一且按升序排列，严禁跨章输出其他专章的留白块。\n"
             "- 对于标记为 🔒LOCKED 的已有块，如内容有需调整之处请在 blocks 中保留原 id 输出建议正文，后端会自动转为红绿建议卡绝不覆盖人工原稿。\n"
-            "- 严禁在正文、小标题或表注中出现任何系统内部开发用语（如 calc.py、确定性计算引擎、LLM、0 算术误差、唯一/单一真相源、槽位、无量纲指标不附带多余单位后缀、P-id 或裸内部章号 ch01–ch10，跨章引用一律写「第1章」至「第10章」），表格表注请统一使用规范公文表述（如「注：各项主要技术经济指标依据规划条件及方案设计参数汇总核定。」）。"
+            "- 严禁在正文、小标题或表注中出现任何系统内部开发用语（如 calc.py、确定性计算引擎、LLM、0 算术误差、唯一/单一真相源、槽位、无量纲指标不附带多余单位后缀、P-id、`〔T1〕` 等内部符号或裸内部章号 ch01–ch10，跨章引用一律写「第1章」至「第10章」），表格表注请统一使用规范公文表述（如「注：各项主要技术经济指标依据规划条件及方案设计参数汇总核定。」）。"
         )
         if core_section_directive:
             draft_instruction += core_section_directive
         draft_instruction += self._chapter_extra_draft_guidance(chapter_id)
 
         candidate_blocks: List[Dict[str, Any]] = []
+        last_parsed_payload: Any = None
         llm_error: Optional[str] = None
         pack_id = ctx.get("pack_id", "edu-school")
         writer_sys_prompt = self._get_pack_system_prompt("writer", pack_id, ctx.get("pack"))
@@ -8447,6 +9312,7 @@ class AIEngine:
                         project_id=project_id,
                     )
                     parsed = _extract_json_blob(content)
+                    last_parsed_payload = parsed
                     if isinstance(parsed, dict) and isinstance(parsed.get("blocks"), list):
                         candidate_blocks = parsed["blocks"]
                     elif isinstance(parsed, list):
@@ -8505,41 +9371,84 @@ class AIEngine:
         )
         total_suggestions += sug_cnt
 
-        # V1-V10 deterministic verification + up to 2 Flash self-heal rounds + Round-3 V4-Pro escalation
+        # V1-V11 deterministic verification + Plan C M3 Axis 4 proof_ledger (<10ms) + strict 2-round Flash stop-loss!
+        pl_mod = _safe_import_sibling("proof_ledger")
+        verify_mod_local = _safe_import_sibling("verify")
+        validate_cite_fn = (
+            getattr(verify_mod_local, "validate_citation_pill", None)
+            if verify_mod_local is not None
+            else None
+        )
+        pack_assertions = (ctx.get("pack") or {}).get("assertions") if isinstance(ctx.get("pack"), dict) else None
+        slot_aliases_local = _get_slot_aliases()
+
+        def _eval_chapter_proofs(cur_blocks: List[Dict[str, Any]]) -> Dict[str, Any]:
+            if pl_mod is None or not hasattr(pl_mod, "verify_chapter_proofs"):
+                return {"passed": True, "errors": [], "checks": [], "failed_block_ids": [], "claim_bindings": [], "summary": {"pass": True}}
+            return pl_mod.verify_chapter_proofs(
+                chapter_id,
+                cur_blocks,
+                argument_spine=ctx.get("argument_spine"),
+                confirmed_slots=ctx.get("confirmed_slots"),
+                missing_slot_keys=list(missing_slot_keys),
+                current_refs=ctx.get("current_refs"),
+                required_clauses=ctx.get("required_clauses"),
+                assertions=pack_assertions,
+                validate_citation_fn=validate_cite_fn,
+                project_id=project_id,
+                pack_id=pack_id,
+                slot_aliases=slot_aliases_local,
+            )
+
         lint_res = self._run_verify_fn(verify_fn, project_id, chapter_id)
         open_findings = [
             f for f in (lint_res.get("findings") or []) if f.get("status") != "fixed"
         ]
         lint_pass = bool(lint_res.get("pass", len(open_findings) == 0))
+        proof_res = _eval_chapter_proofs(latest_blocks)
+        proof_pass = bool(proof_res.get("passed", True))
 
-        # NEVER feed a deterministic fallback stub into the heal loop (avoid masking fallback as passing Flash draft!)
+        # MAX 2 Flash self-heal rounds (NO Round-3 Reasoner escalation — stop-loss after Round 2!)
         while (
-            not lint_pass
-            and heal_rounds < 3
+            (not lint_pass or not proof_pass)
+            and heal_rounds < 2
             and not is_fallback
             and used_model != "deterministic"
             and self._deepseek_key
             and self._last_llm_status != "auth_error"
         ):
             heal_rounds += 1
-            # Round 1 & 2 -> DeepSeek Flash; Round 3 -> Strong model (deepseek-v4-pro / reasoner) escalation!
-            heal_model = self.strong_model if heal_rounds == 3 else self.fast_model
-            findings_text = "\n".join(
-                f"- [{f.get('rule_id')}] block={f.get('block_id')} | {f.get('title')}: {f.get('detail')} (命中文本: {f.get('matched_text') or ''})"
-                for f in open_findings[:15]
-            )
+            heal_model = self.fast_model
+            findings_parts: List[str] = []
+            if open_findings:
+                findings_parts.append(
+                    "【V1–V11 门禁违规项】\n"
+                    + "\n".join(
+                        f"- [{f.get('rule_id')}] block={f.get('block_id')} | {f.get('title')}: {f.get('detail')} (命中文本: {f.get('matched_text') or ''})"
+                        for f in open_findings[:12]
+                    )
+                )
+            if not proof_pass and pl_mod is not None and hasattr(pl_mod, "format_proof_errors_for_heal"):
+                p_err_txt = pl_mod.format_proof_errors_for_heal(proof_res)
+                if p_err_txt:
+                    findings_parts.append(f"【交稿即交证（Proof Ledger）未闭环项】\n{p_err_txt}")
+            findings_text = "\n\n".join(findings_parts)
+
             # Targeted block selection: NEVER select locked=1 blocks into heal rewrites (V7 hard protection!)
-            flagged_ids = {str(f.get("block_id") or "") for f in open_findings if f.get("block_id")}
+            flagged_ids = (
+                {str(f.get("block_id") or "") for f in open_findings if f.get("block_id")}
+                | {str(b) for b in (proof_res.get("failed_block_ids") or []) if b}
+            )
             unlocked_latest = [b for b in latest_blocks if not b.get("locked")]
             if not unlocked_latest:
-                # All blocks in this chapter are human-locked: never rewrite locked blocks during self-heal
                 break
             blocks_for_heal = [b for b in unlocked_latest if str(b.get("id") or "") in flagged_ids]
             if not blocks_for_heal:
-                # Chapter-level finding (e.g., V6 missing mandatory clause) or only locked blocks flagged
-                has_chapter_level = any(not f.get("block_id") for f in open_findings)
+                has_chapter_level = (
+                    any(not f.get("block_id") for f in open_findings)
+                    or any(not c.get("block_id") for c in (proof_res.get("errors") or []))
+                )
                 if not has_chapter_level and flagged_ids:
-                    # Only locked blocks had findings — honor V7 hard lock and stop self-heal
                     break
                 unlocked_ready = [b for b in unlocked_latest if b.get("stage") == "ready"]
                 blocks_for_heal = (unlocked_ready[:2] or unlocked_latest[:2])
@@ -8563,11 +9472,11 @@ class AIEngine:
             )[:18000]
 
             heal_prompt = (
-                f"【第 {heal_rounds} 轮 V1-V10 门禁自愈{'（升级强模型深度修复）' if heal_rounds == 3 else ''}】\n"
-                f"以下章节块未通过确定性门禁检测，请逐条精准修复所有违规项：\n{findings_text}\n\n"
+                f"【第 {heal_rounds}/2 轮 V1–V11 与举证闭环定向自愈】\n"
+                f"以下章节块未通过确定性门禁或交证校核，请逐条精准修复（若因真实缺失参数无法闭环，请诚实改为 stage='pending' 留白，严禁编造）：\n{findings_text}\n\n"
                 f"【待修复目标块（请保留原 id 与已有详尽内容和 HTML 表格，仅做精准合规补强/修复）】\n{current_blocks_json}\n\n"
                 f"【参考项目核定参数与精确 ref_id 清单】\n{_trim_on_sentence(ctx['prompt_context'], 10000)}\n\n"
-                "请返回修复后的 JSON `{\"blocks\": [...]}`（保持所有合法 slot-chip、精确注册的 cite-pill ref_id 和 HTML 表格，绝不修改 locked=1 的块内容，严禁在正文或表注中输出任何系统内部开发术语如 calc.py/LLM/槽位/真相源）。"
+                "请返回修复后的 JSON `{\"blocks\": [...]}`（保持所有合法 slot-chip、精确注册的 cite-pill ref_id 和 HTML 表格，绝不修改 locked=1 的块内容，严禁输出任何系统开发术语或 `〔T1〕` 等内部锚点）。"
             )
             try:
                 resp_text, candidate_model = self._call_deepseek(
@@ -8578,9 +9487,9 @@ class AIEngine:
                     model=heal_model,
                     temperature=0.1,
                     expect_json=("reasoner" not in heal_model.lower()),
-                    max_tokens=24576 if heal_rounds == 3 else 20480,
-                    timeout=180.0 if heal_rounds == 3 else 120.0,
-                    reasoning_effort="medium" if heal_rounds == 3 else "low",
+                    max_tokens=20480,
+                    timeout=120.0,
+                    reasoning_effort="low",
                     project_id=project_id,
                 )
                 healed = _extract_json_blob(resp_text)
@@ -8620,6 +9529,69 @@ class AIEngine:
                 f for f in (lint_res.get("findings") or []) if f.get("status") != "fixed"
             ]
             lint_pass = bool(lint_res.get("pass", len(open_findings) == 0))
+            proof_res = _eval_chapter_proofs(latest_blocks)
+            proof_pass = bool(proof_res.get("passed", True))
+
+        # 2-Round Stop-Loss: if still failing after 2 rounds (and NOT fallback), downgrade affected UNLOCKED blocks to pending with proof_stop_loss!
+        proof_stop_loss = False
+        if (not proof_pass or not lint_pass) and heal_rounds >= 2 and not is_fallback:
+            failed_msgs = [
+                _sanitize_official_prose(str(c.get("message") or "").strip())
+                for c in (proof_res.get("errors") or [])[:4]
+                if c.get("message")
+            ]
+            for f_item in open_findings[:4]:
+                if str(f_item.get("severity") or "error").lower() == "error":
+                    fm = _sanitize_official_prose(f"{f_item.get('title') or ''}：{f_item.get('detail') or ''}".strip("："))
+                    if fm and fm not in failed_msgs:
+                        failed_msgs.append(fm)
+
+            stop_ids = (
+                {str(b) for b in (proof_res.get("failed_block_ids") or []) if b}
+                | {str(f.get("block_id") or "") for f in open_findings if f.get("block_id") and str(f.get("severity") or "error").lower() == "error"}
+            )
+            unlocked_candidates = [b for b in latest_blocks if not b.get("locked")]
+            target_stop_blocks = [b for b in unlocked_candidates if str(b.get("id") or "") in stop_ids]
+            if not target_stop_blocks and unlocked_candidates and failed_msgs:
+                ready_u = [b for b in unlocked_candidates if b.get("stage") == "ready"]
+                target_stop_blocks = (ready_u[-1:] or unlocked_candidates[-1:])
+
+            for sb in target_stop_blocks:
+                # Strict V7 guard: NEVER downgrade or modify a locked block!
+                if sb.get("locked"):
+                    continue
+                old_bm = dict(sb.get("blank_meta") or {}) if isinstance(sb.get("blank_meta"), dict) else {}
+                stop_bm = {
+                    **old_bm,
+                    "proof_stop_loss": True,
+                    "stop_loss_rounds": heal_rounds,
+                    "failed_checks": failed_msgs[:5],
+                    "reason": "经 2 轮自动举证校核仍有未闭环项，已止损转人工复核（未强制编造）",
+                    "action_hint": "请核对并补充对应原始依据或批复参数，人工修订后确认定稿",
+                }
+                self.db.upsert_block(
+                    project_id,
+                    {
+                        "id": sb["id"],
+                        "chapter_id": chapter_id,
+                        "stage": "pending",
+                        "blank_meta": stop_bm,
+                    },
+                )
+                proof_stop_loss = True
+            if proof_stop_loss and hasattr(self.db, "get_chapter_blocks"):
+                latest_blocks = self.db.get_chapter_blocks(project_id, chapter_id)
+
+        # Persist proof_ledger-derived claim_bindings to SQLite v2 for DAG coupling!
+        if pl_mod is not None and hasattr(pl_mod, "persist_chapter_claim_bindings") and proof_res.get("claim_bindings"):
+            pl_mod.persist_chapter_claim_bindings(
+                self.db, project_id, chapter_id, proof_res["claim_bindings"]
+            )
+
+        # Axis 3: Extract & persist <=3 sentences / <=150 chars chapter takeaway baton (0 extra LLM calls!)
+        takeaway_obj = self._extract_and_persist_chapter_takeaways(
+            project_id, chapter_id, last_parsed_payload, latest_blocks, proof_result=proof_res
+        )
 
         lint_summary = lint_res.get("summary") or {
             "total": len(lint_res.get("findings") or []),
@@ -8637,6 +9609,8 @@ class AIEngine:
                 "model": used_model,
                 "heal_rounds": heal_rounds,
                 "lint_pass": lint_pass,
+                "proof_pass": proof_pass,
+                "proof_stop_loss": proof_stop_loss,
                 "locked_preserved_count": len(preserved_locked_blocks),
             },
             actor="ai",
@@ -8648,6 +9622,10 @@ class AIEngine:
             "model": used_model,
             "heal_rounds": heal_rounds,
             "lint_summary": lint_summary,
+            "proof_summary": proof_res.get("summary") or {"pass": proof_pass},
+            "proof_stop_loss": proof_stop_loss,
+            "chapter_takeaways": takeaway_obj,
+            "argument_spine_id": (ctx.get("argument_spine") or {}).get("id") if isinstance(ctx.get("argument_spine"), dict) else None,
             "blocks": latest_blocks,
             "suggestions_created": total_suggestions,
             "preserved_locked_blocks": preserved_locked_blocks,
@@ -8765,6 +9743,24 @@ class AIEngine:
                     job_state["logs"].append(f"[{_now_iso()}] 已自动创建波次前安全快照 ({pre_snap_id})")
                     _persist_locked()
 
+            # Plan C M3 Axis 1: Pre-write full-report argument_spine.json (1x strong model call before Wave 1; preserves human edits!)
+            try:
+                sp_t0 = time.monotonic()
+                sp_res = self.generate_argument_spine(project_id, force=False)
+                sp_sec = round(time.monotonic() - sp_t0, 1)
+                sp_note = (
+                    "沿用人工锁定脊梁"
+                    if sp_res.get("preserved_human_edit")
+                    else ("复用缓存脊梁" if sp_res.get("reused") else f"新规划完成（{sp_res.get('model')}, {sp_sec}s）")
+                )
+                with state_lock:
+                    job_state["logs"].append(f"[{_now_iso()}] 全篇论证脊梁就绪：{sp_note}")
+                    _persist_locked()
+            except Exception as sp_exc:
+                with state_lock:
+                    job_state["logs"].append(f"[{_now_iso()}] 论证脊梁规划跳过（降级继续写章）：{self._redact(str(sp_exc))[:80]}")
+                    _persist_locked()
+
             errors = 0
             total_t0 = time.monotonic()
             completed_waves: List[int] = []
@@ -8775,8 +9771,8 @@ class AIEngine:
                     wave_items = [c for c in job_state["chapters"] if int(c["wave"]) == wave_num]
                     max_workers = min(2 if wave_num >= 3 else 4, max(1, len(wave_items)))
 
-                    # Assemble deterministic upstream context digest from completed waves before wave launch
-                    upstream_budget = 3500 if wave_num >= 3 else 2500
+                    # Assemble compact 3-sentence takeaway baton digest from completed waves (Wave 1->2 <=600 chars, Wave 1+2->3 <=1,200 chars)
+                    upstream_budget = 1200 if wave_num >= 3 else 600
                     upstream_digest = (
                         self._build_upstream_wave_summary(
                             project_id, completed_waves, max_chars=upstream_budget
@@ -8986,61 +9982,108 @@ class AIEngine:
             r"(?:京人防发|京教建|京发改|发改投资规|自然资发|财预|国卫规划发|卫规财发)〔\d{4}〕\d+号|国务院令第?\d+号)"
         )
 
-        # STRICT BLIND INPUT: ZERO drafting conversation history, ZERO writer reasoning!
-        slot_table = "\n".join(
-            f"- {s['slot_key']} ({s.get('label')}): {s['value']}{_clean_unit(s.get('unit'))} [{s.get('status')}]"
-            for s in confirmed[:45]
-        )
-        missing_table = ", ".join(f"{s['slot_key']}({s.get('label')})" for s in missing[:30]) or "无"
-        ref_lines = [
-            f"- [{r.get('id')}] {r.get('code')} 《{r.get('title')}》 ({r.get('status')}{'/已采纳' if r.get('adopted') else ''})"
-            for r in registered_refs[:120]
-        ]
-        if superseded_refs:
-            ref_lines.append(
-                "已废止标准（严禁引用）："
-                + "；".join(f"{r.get('code')}→{r.get('superseded_by') or '新强规'}" for r in superseded_refs[:15])
-            )
-        ref_table = "\n".join(ref_lines)
+        # STRICT BLIND INPUT (Plan C M3 Ultra-Light Adversarial Audit — ~75% input token reduction, ~20–30s):
+        # Digits, V5 format, V1 fake refs, V6 coverage & V11 clichés are already enforced deterministically at Runtime.
+        # Feed ONLY: argument_spine + chapter_takeaways + proof_ledger/DAG assertion digest + compact high-risk excerpts!
+        spine_rec = self._safe_get_argument_spine(project_id)
+        spine_obj = (spine_rec.get("spine") if isinstance(spine_rec, dict) and isinstance(spine_rec.get("spine"), dict) else {})
+        takeaways_map = (spine_rec.get("takeaways") if isinstance(spine_rec, dict) and isinstance(spine_rec.get("takeaways"), dict) else {})
 
+        spine_lines: List[str] = []
+        for t in (spine_obj.get("core_theses") or [])[:4]:
+            if isinstance(t, dict) and t.get("id"):
+                spine_lines.append(f"- {t['id']}【{t.get('title', '')}】：{_trim_on_sentence(str(t.get('statement') or ''), 85)}")
+        spine_digest = "\n".join(spine_lines) or "（尚未规划论证脊梁）"
+
+        takeaway_lines: List[str] = []
+        for tcid in sorted(takeaways_map.keys()):
+            if eff_chapter_id and tcid != eff_chapter_id:
+                continue
+            tk = takeaways_map.get(tcid)
+            if isinstance(tk, dict):
+                summ = str(tk.get("summary") or "".join(tk.get("sentences") or [])).strip()[:130]
+                gaps = tk.get("open_gaps") or []
+                if summ:
+                    takeaway_lines.append(
+                        f"- {tcid}: {summ}" + (f" [缺口:{','.join(str(g) for g in gaps[:4])}]" if gaps else "")
+                    )
+        takeaways_digest = "\n".join(takeaway_lines[:10]) or "（尚无波次接力棒摘要）"
+
+        # Compact proof_ledger & DAG assertion risk summary
+        assertion_states = self._load_project_assertion_states(project_id)
+        failed_asserts = [a for a in assertion_states if a.get("passed") in (0, False)]
+        risk_signals: List[str] = []
+        for fa in failed_asserts[:6]:
+            risk_signals.append(f"❌ 断言未通过：{fa.get('message') or fa.get('expr')}（{fa.get('std_ref') or ''}）")
+        for b in blocks:
+            cs = str(b.get("claim_status") or "clean")
+            bm = b.get("blank_meta") if isinstance(b.get("blank_meta"), dict) else {}
+            if cs == "claim_invalidated":
+                risk_signals.append(f"⚠️ 论断已失效：{b.get('chapter_id')} {b.get('id')}「{b.get('title')}」")
+            elif bm.get("proof_stop_loss"):
+                risk_signals.append(f"🛑 举证止损待复核：{b.get('chapter_id')} {b.get('id')}「{b.get('title')}」— {str(bm.get('reason') or '')[:60]}")
+        proof_risk_digest = "\n".join(risk_signals[:12]) or "- 暂无未通过断言或止损块"
+
+        slot_table = "；".join(
+            f"{s.get('label') or s['slot_key']}={s['value']}{_clean_unit(s.get('unit'))}"
+            for s in confirmed[:24]
+        ) or "无"
+        missing_table = "、".join(f"{s.get('label') or s['slot_key']}" for s in missing[:18]) or "无"
+        ref_table = "、".join(
+            f"{r.get('code')}《{r.get('title')}》" for r in registered_refs[:28]
+        ) or "无"
+        if superseded_refs:
+            ref_table += "\n已废止标准：" + "；".join(
+                f"{r.get('code')}→{r.get('superseded_by') or '新强规'}" for r in superseded_refs[:8]
+            )
+
+        # Prioritize high-risk / invalidated / pending / core-conclusion blocks within compact ~6K budget (~75% reduction!)
+        def _block_risk_priority(b: Dict[str, Any]) -> Tuple[int, str, int]:
+            bm = b.get("blank_meta") if isinstance(b.get("blank_meta"), dict) else {}
+            cs = str(b.get("claim_status") or "clean")
+            prio = 0 if (cs == "claim_invalidated" or bm.get("proof_stop_loss")) else (
+                1 if str(b.get("chapter_id") or "") in {"ch03", "ch04", "ch05", "ch07", "ch09", "ch10"} else 2
+            )
+            return (prio, str(b.get("chapter_id") or ""), int(b.get("seq") or 0))
+
+        prioritized_blocks = sorted(blocks, key=_block_risk_priority)
         if is_full_scope:
             block_sections, chapters_reviewed = _select_balanced_blocks(
-                blocks, total_budget=22000, max_per_block=1100
+                prioritized_blocks, total_budget=6200, max_per_block=420
             )
         else:
             block_sections, chapters_reviewed = _select_balanced_blocks(
-                blocks, total_budget=18000, max_per_block=1600
+                prioritized_blocks, total_budget=4800, max_per_block=650
             )
 
         review_id = f"rev-{uuid.uuid4().hex[:8]}"
         used_model = self.strong_model
 
         if self._has_deepseek_key() and block_sections:
-            tables_digest_br = self._get_standard_tables_digest(
-                project_id, eff_chapter_id or "all", slots, registered_refs, pack_id=pack_id
-            )
-            tables_sec = (
-                f"\n\n【3.5 确定性专业附表基准（0 误差，含投资/面积/FIRR/FNPV 测算）】\n{tables_digest_br}"
-                if tables_digest_br
-                else ""
-            )
             scope_hint = (
-                f"本次为【全篇多章独立盲审】，覆盖章节：{', '.join(chapters_reviewed)}，请跨章重点核查第3/5/7/8/9/10章的技术经济口径闭合与强条落地；每条意见必须填写精确的 chapter_id（如 ch05/ch07，严禁留空或填 all）与 block_id。"
+                f"本次为【全篇极轻逻辑对抗终审】，覆盖章节：{', '.join(chapters_reviewed)}；每条意见必须填写精确 chapter_id（如 ch05/ch07，严禁留空或填 all）与 block_id。"
                 if is_full_scope
-                else f"本次为【单章独立盲审】，目标章节：{eff_chapter_id}。"
+                else f"本次为【单章极轻逻辑对抗终审】，目标章节：{eff_chapter_id}。"
             )
             user_prompt = (
-                f"请执行独立盲审（项目行业：{display_name} [{pack_id}]；你未参与撰稿，仅依据下方单一真相源、现行强制规范与成稿正文进行客观核查）。\n"
-                f"{scope_hint}\n\n"
-                f"【1. 已确认/派生槽位（唯一事实依据）】\n{slot_table}\n\n"
-                f"【2. 缺失槽位（凡涉及下列槽位均不得断言达标/符合）】\n{missing_table}\n\n"
-                f"【3. 现行规范与政策清单】\n{ref_table}{tables_sec}\n\n"
-                f"【4. 待审成稿正文】\n" + "\n\n".join(block_sections) + "\n\n"
-                "请严格返回 JSON 对象（保持推理简洁，items 返回 4–6 条最高优先级意见，每条 finding <= 120 字）：\n"
-                '{"summary": "总体盲审结论（1-3句）", "items": [{"title": "问题简明标题", "chapter_id": "ch05", "block_id": "对应block_id", '
-                '"standard_code": "关联现行标准号（如 GB 50099-2011，无则留空）", "clause_no": "条款号（如 4.3.2，无则留空）", '
+                f"请执行极轻逻辑对抗终审（项目行业：{display_name} [{pack_id}]；你未参与撰稿）。\n"
+                f"{scope_hint}\n"
+                "【严格分工禁令】数字一致性、V5芯片格式、V1假引文、V6强条覆盖与V11套话已由运行期确定性门禁校验，**禁止在本轮挑剔数字格式、标点或措辞细节**！\n"
+                "请你集中全部推理深度，**只抓以下 4 类高价值逻辑漏洞**：\n"
+                "1. 表面交证、实则论证空洞或答非所问的「伪证据」；\n"
+                "2. 跨章策略脱节（如第5章工程/能源方案与第7章投资估算、第8章双碳、第6章工期矛盾或遗漏）；\n"
+                "3. 关键指标逼近或突破国标/规划红线却缺少合规说明或专项论证路径；\n"
+                "4. 发改委评审「一票否决」级前置审批缺口、建设必要性硬伤或资金平衡风险。\n\n"
+                f"【1. 全篇论证脊梁】\n{spine_digest}\n\n"
+                f"【2. 各章 3 句接力棒摘要】\n{takeaways_digest}\n\n"
+                f"【3. 举证与硬断言风险信号】\n{proof_risk_digest}\n\n"
+                f"【4. 关键核定参数】{slot_table}\n【缺失参数】{missing_table}\n【已登记主要依据】{ref_table}\n\n"
+                f"【5. 高风险段落节选】\n" + "\n\n".join(block_sections) + "\n\n"
+                "请严格返回合法 JSON 对象（保持推理极简高效，items 返回 3–5 条最高价值逻辑漏洞，每条 finding <= 110 字）：\n"
+                '{"summary": "总体逻辑对抗终审结论（1-3句）", "items": [{"title": "漏洞简明标题", "chapter_id": "ch05", "block_id": "对应block_id", '
+                '"standard_code": "关联现行标准号（无则留空）", "clause_no": "条款号（无则留空）", '
                 '"severity": "high|medium|low|info", "verdict": "pass|warn|fail", '
-                '"finding": "具体审核意见与依据", '
+                '"finding": "具体逻辑漏洞与依据", '
                 '"suggested_fix": "明确可落地的修订建议", '
                 '"suggested_patch_html": "<p>可选的补强或修订HTML建议（保留slot-chip和cite-pill），若无需修改则为null</p>"}]}'
             )
@@ -9053,9 +10096,9 @@ class AIEngine:
                     model=self.strong_model,
                     temperature=0.1,
                     expect_json=("reasoner" not in self.strong_model.lower()),
-                    max_tokens=16384,
-                    timeout=160.0,
-                    reasoning_effort="medium",
+                    max_tokens=8192,
+                    timeout=90.0,
+                    reasoning_effort="low",
                     project_id=project_id,
                 )
                 parsed = _extract_json_blob(content)

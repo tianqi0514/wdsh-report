@@ -141,6 +141,16 @@
     normWatch: null,
     normWatchByCode: {},
     normWatchAlertOnly: false,
+    // M3+M4 F3: WordRoundtripModal, ExcelIngestModal, Requirements, UnmappedNotes, ArgumentSpine
+    requirements: [],
+    unmappedNotes: [],
+    roundtripState: null,
+    excelIngestState: null,
+    argumentSpine: null,
+    argumentSpineTakeaways: {},
+    reqFormOpen: false,
+    unmappedFormOpen: false,
+    isImportingExcel: false,
   };
 
   /* ==================== UTILITIES & API CLIENT ==================== */
@@ -185,8 +195,14 @@
 
   function formatValWithUnit(val, unit) {
     if (val === null || val === undefined || val === '') return '待补充';
-    const fmt = formatNum(val);
     const u = cleanUnit(unit);
+    if (u === '%') {
+      const n = Number(val);
+      if (Number.isFinite(n) && Math.abs(n) > 0 && Math.abs(n) < 1) {
+        return `${formatNum(Math.round(n * 10000) / 100)} %`;
+      }
+    }
+    const fmt = formatNum(val);
     if (!u || String(fmt).endsWith(u)) return fmt;
     return `${fmt} ${u}`;
   }
@@ -1195,7 +1211,7 @@
                 const dNum = Number(item.delta);
                 const dCls = !Number.isNaN(dNum) && dNum !== 0 ? (dNum > 0 ? 'br-delta-pos' : 'br-delta-neg') : '';
                 const pct = (item.delta_pct !== null && item.delta_pct !== undefined && !Number.isNaN(Number(item.delta_pct)))
-                  ? ` (${Number(item.delta_pct) > 0 ? '+' : ''}${(Number(item.delta_pct) * 100).toFixed(2)}%)`
+                  ? ` (${Number(item.delta_pct) > 0 ? '+' : ''}${Number(item.delta_pct).toFixed(2)}%)`
                   : '';
                 const dTxt = (!Number.isNaN(dNum) && item.delta !== null && item.delta !== undefined)
                   ? `${dNum > 0 ? '+' : ''}${formatNum(dNum)}${unit ? ' ' + unit : ''}${pct}`
@@ -1370,16 +1386,40 @@
   }
 
   /* ---- claim_invalidated Banner & AI Reverify ---- */
+  function safeParseJsonObj(raw, fallback = {}) {
+    if (raw && typeof raw === 'object') return raw;
+    if (typeof raw === 'string' && raw.trim()) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') return parsed;
+      } catch (_) {}
+    }
+    return fallback;
+  }
+
+  function formatAssertionDescForBanner(a) {
+    if (!a) return '';
+    if (typeof a === 'string') return a.trim();
+    const ref = a.std_ref ? `[${a.std_ref}] ` : '';
+    const msg = a.message || a.title || a.reason || a.description || '';
+    if (msg) return `${ref}${msg}`;
+    return a.std_ref || '';
+  }
+
   function renderClaimInvalidBanner(block) {
     if (!block || block.claim_status !== 'claim_invalidated') return '';
     const cb = block.claim_binding || {};
-    const evalInfo = cb.last_eval || cb.last_eval_json || {};
-    const assertions = Array.isArray(block.invalidated_assertions)
+    const evalInfo = safeParseJsonObj(cb.last_eval || cb.last_eval_json, {});
+    const rawAssertions = Array.isArray(block.invalidated_assertions) && block.invalidated_assertions.length
       ? block.invalidated_assertions
-      : (Array.isArray(evalInfo.flipped_assertions) ? evalInfo.flipped_assertions : []);
-    const summaryText = assertions.length
-      ? assertions.map((a) => a.message || a.title || a.std_ref).filter(Boolean).slice(0, 2).join('；')
-      : (evalInfo.message || '上游关键工程指标变更导致所依赖规范强条翻红，本段原有定性合规结论已失效。');
+      : (Array.isArray(evalInfo.assertions) && evalInfo.assertions.length
+        ? evalInfo.assertions
+        : (Array.isArray(evalInfo.flipped_assertions) ? evalInfo.flipped_assertions : []));
+    const assertionTexts = rawAssertions.map(formatAssertionDescForBanner).filter(Boolean).slice(0, 2);
+    const reasonText = String(evalInfo.reason || evalInfo.message || cb.reason || '').trim();
+    const summaryText = assertionTexts.length
+      ? assertionTexts.join('；')
+      : (reasonText || '上游关键工程指标变更导致所依赖规范强条翻红，本段原有定性合规结论已失效。');
     return `
       <div class="claim-invalid-banner" id="claim-invalid-banner-${escAttr(block.id)}" contenteditable="false" onclick="event.stopPropagation()">
         <div class="claim-invalid-banner-text">
@@ -1650,6 +1690,14 @@
     STATE.normWatch = null;
     STATE.normWatchByCode = {};
     STATE.normWatchAlertOnly = false;
+    STATE.requirements = [];
+    STATE.unmappedNotes = [];
+    STATE.roundtripState = null;
+    STATE.excelIngestState = null;
+    STATE.argumentSpine = null;
+    STATE.argumentSpineTakeaways = {};
+    STATE.reqFormOpen = false;
+    STATE.unmappedFormOpen = false;
     syncSecurityModeUi();
     syncNormWatchAlertChip();
     STATE.projectId = projectId;
@@ -1820,6 +1868,8 @@
         apiFetch(projApi('schemes')),
         apiFetch(projApi('import-docx-comments')),
         fetchNormWatch(),
+        apiFetch(projApi('requirements')).catch(() => null),
+        apiFetch(projApi('unmapped-notes')).catch(() => null),
       ]);
       if (myToken !== STATE.stage2Token || STATE.projectId !== myProjId) return;
       const vb = (i) => (batchB[i].status === 'fulfilled' ? batchB[i].value : null);
@@ -1848,11 +1898,19 @@
         STATE.importedComments = commentsRes.comments;
         saveCachedComments(myProjId, STATE.importedComments);
       }
+      const reqRes = vb(9);
+      if (reqRes && Array.isArray(reqRes.requirements)) {
+        STATE.requirements = reqRes.requirements;
+      }
+      const unmappedRes = vb(10);
+      if (unmappedRes && Array.isArray(unmappedRes.notes)) {
+        STATE.unmappedNotes = unmappedRes.notes;
+      }
 
       renderVitals();
       renderBlindReview();
       renderQualityMetrics();
-      renderDocxCommentsList();
+      renderAuditPanel();
       updateProvenanceCounts();
       if (STATE.view === 'params') {
         renderStandardTables();
@@ -2124,6 +2182,7 @@
       renderLeftRail();
       renderVitals();
       renderEditor();
+      applyPresenceLocksList(Array.isArray(data.active_locks) ? data.active_locks : []);
       updateContextPill();
       if (!STATE.refGraphChapterId || STATE.view !== 'refs') {
         STATE.refGraphChapterId = chapterId;
@@ -2467,12 +2526,12 @@
         <div class="exp-gate-item is-err" id="exp-gate-blocker-reqs">
           <div class="exp-gate-item-head">
             <div class="exp-gate-item-title">
-              <strong>强条合规底线未满足</strong>
+              <strong>高优定性评审意见未核销</strong>
               <span class="pill err">${openBlockerReqs} 项阻断</span>
             </div>
-            <button type="button" class="btn btn-xs btn-terra" id="btn-gate-fix-reqs" onclick="goFixExportBlocker('lint')">去核查强条 →</button>
+            <button type="button" class="btn btn-xs btn-terra" id="btn-gate-fix-reqs" onclick="goFixExportBlocker('requirements')">去审校台核销 →</button>
           </div>
-          <div class="exp-gate-item-desc">当前工程方案存在未满足的阻断级合规要求，请调整参数或补充合规措施后再导出送审版。</div>
+          <div class="exp-gate-item-desc">存在标记为阻断级的专家/甲方定性评审意见尚未回应核销，请先在审校台「定性意见与批注台账」闭环处理。</div>
         </div>`);
     }
 
@@ -2619,6 +2678,9 @@
     if (target === 'invalidated') {
       if (extraId && extraBlockId) jumpToBlock(extraId, extraBlockId);
       else jumpToNextPending();
+    } else if (target === 'requirements') {
+      switchRightTab('audit');
+      setTimeout(() => scrollToAuditCard('audit-comments-card', 'comments'), 60);
     } else if (target === 'chapters') {
       if (extraId) loadChapter(extraId);
       else switchView('progress');
@@ -5357,6 +5419,45 @@
     }
 
     const meta = block.blank_meta || {};
+
+    // M3 F3: Honest stop-loss friendly Chinese guidance (zero raw proof_stop_loss / P-id / slot_key codes)
+    if (meta.proof_stop_loss || meta.stop_loss || meta.kind === 'proof_stop_loss') {
+      const rawPoints = [];
+      if (Array.isArray(meta.missing_slots)) {
+        meta.missing_slots.forEach((sk) => rawPoints.push(`补充核心指标「${resolveFriendlySlotLabel(sk)}」`));
+      }
+      if (Array.isArray(meta.missing_items)) {
+        meta.missing_items.forEach((it) => {
+          const txt = sanitizeStopLossHintText(typeof it === 'string' ? it : (it.label || it.message || it.reason || ''));
+          if (txt) rawPoints.push(txt);
+        });
+      }
+      if (Array.isArray(meta.reasons)) {
+        meta.reasons.forEach((r) => {
+          const txt = sanitizeStopLossHintText(r);
+          if (txt) rawPoints.push(txt);
+        });
+      }
+      const friendlyReason = sanitizeStopLossHintText(meta.friendly_message || meta.reason || meta.message || '')
+        || '因当前缺少部分实测参数或规范支撑依据，系统已按诚实留白原则自动止损，绝不杜撰数据。';
+      const pointsHtml = rawPoints.length
+        ? `<ul class="stop-loss-list">${rawPoints.slice(0, 4).map((p) => `<li>${escHtml(p)}</li>`).join('')}</ul>`
+        : '';
+      return `
+        <div class="blank-card stop-loss-card" id="stop-loss-card-${escAttr(block.id)}" contenteditable="false">
+          <div class="blank-head">
+            <div class="blank-title">🧭 诚实留白 · 待人工补充依据（已自动止损防编造）</div>
+            <span class="pill warn">人工复核</span>
+          </div>
+          <div class="blank-desc">${escHtml(friendlyReason)}</div>
+          ${pointsHtml}
+          <div class="blank-fill-row">
+            <button class="btn btn-sm btn-terra" onclick="triggerProjectFileUpload()">📎 上传补充资料</button>
+            <button class="btn btn-sm btn-slate" id="btn-blank-ai-${escAttr(block.id)}" onclick="aiRewriteBlankBlock('${escAttr(block.id)}')">✨ 补充依据后 AI 重写本段</button>
+          </div>
+        </div>`;
+    }
+
     const slotKey = meta.slot_key
       || meta.missing_slot_key
       || meta.missing_slot
@@ -10438,6 +10539,151 @@
     } catch (_) {}
   }
 
+  /* ==================== M3+M4 F3: WORD ROUNDTRIP, EXCEL INGEST, REQUIREMENTS/UNMAPPED & ARGUMENT SPINE ==================== */
+
+  function sanitizeStopLossHintText(raw) {
+    if (!raw) return '';
+    let txt = String(raw);
+    // Strip internal anchor markers & technical identifiers so users only see natural Chinese
+    txt = txt.replace(/〔[^〕]*〕/g, '');
+    txt = txt.replace(/\b(?:proof_stop_loss|stop_loss|claim_invalidated|base_version|linear_expression|P-\d+|O-[A-Za-z0-9_-]+|GAP-[A-Za-z0-9_-]+|T\d+:?)\b/gi, '');
+    txt = txt.replace(/\b([a-z][a-z0-9_]{2,})\b/g, (m) => {
+      const slot = STATE.slotMap && STATE.slotMap[m];
+      if (slot && slot.label) return `「${slot.label}」`;
+      if (FRIENDLY_SLOT_FALLBACKS[m]) return `「${FRIENDLY_SLOT_FALLBACKS[m]}」`;
+      return m;
+    });
+    return txt.replace(/\s{2,}/g, ' ').replace(/^[：:，,；;\-–—\s]+/, '').trim();
+  }
+
+  function resolveChapterFriendlyTitle(chapterId) {
+    const cid = String(chapterId || '').trim();
+    if (!cid) return '全篇 / 未指定章';
+    const ch = (STATE.chapters || []).find((c) => c.id === cid);
+    if (ch) return ch.num ? `第${ch.num}章 ${ch.title || cid}` : (ch.title || cid);
+    const m = cid.match(/^ch0?(\d+)$/i);
+    if (m) return `第${m[1]}章`;
+    return cid;
+  }
+
+  function buildSlotBaseVersionsMap(keys) {
+    const out = {};
+    (keys || []).forEach((k) => {
+      const s = STATE.slotMap && STATE.slotMap[k];
+      if (s && typeof s.version === 'number') out[k] = s.version;
+    });
+    return out;
+  }
+
+  function tokenizeDiffText(str) {
+    const s = String(str || '');
+    const tokens = [];
+    const re = /[A-Za-z0-9._%-]+|[\u4e00-\u9fa5]|[^\sA-Za-z0-9._%\-\u4e00-\u9fa5]|\s+/g;
+    let m;
+    while ((m = re.exec(s)) !== null) tokens.push(m[0]);
+    return tokens;
+  }
+
+  function renderWordDiffHtml(oldText, newText, diffOps) {
+    if (Array.isArray(diffOps) && diffOps.length) {
+      return diffOps.map((op) => {
+        const kind = String(op.op || op.type || 'equal').toLowerCase();
+        const txt = escHtml(op.text ?? op.value ?? '');
+        if (kind === 'delete' || kind === 'del' || kind === 'remove' || kind === '-') return `<span class="rt-del">${txt}</span>`;
+        if (kind === 'insert' || kind === 'ins' || kind === 'add' || kind === '+') return `<span class="rt-ins">${txt}</span>`;
+        return txt;
+      }).join('');
+    }
+    const a = tokenizeDiffText(oldText);
+    const b = tokenizeDiffText(newText);
+    if (!a.length && !b.length) return '<span style="color:var(--ink-3);">（无文本变化）</span>';
+    // Fast bounded LCS (<= 220 tokens per side); longer texts fall back to prefix/suffix diff for <3ms speed
+    if (a.length * b.length > 48000) {
+      let pref = 0;
+      const minLen = Math.min(a.length, b.length);
+      while (pref < minLen && a[pref] === b[pref]) pref++;
+      let suf = 0;
+      while (suf < (minLen - pref) && a[a.length - 1 - suf] === b[b.length - 1 - suf]) suf++;
+      const head = escHtml(a.slice(0, pref).join(''));
+      const delMid = a.slice(pref, a.length - suf).join('');
+      const insMid = b.slice(pref, b.length - suf).join('');
+      const tail = escHtml(a.slice(a.length - suf).join(''));
+      return `${head}${delMid ? `<span class="rt-del">${escHtml(delMid)}</span>` : ''}${insMid ? `<span class="rt-ins">${escHtml(insMid)}</span>` : ''}${tail}`;
+    }
+    const n = a.length;
+    const m = b.length;
+    const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = m - 1; j >= 0; j--) {
+        dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    const parts = [];
+    let i = 0;
+    let j = 0;
+    while (i < n && j < m) {
+      if (a[i] === b[j]) {
+        parts.push({ k: 'eq', t: a[i] });
+        i++; j++;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        parts.push({ k: 'del', t: a[i] });
+        i++;
+      } else {
+        parts.push({ k: 'ins', t: b[j] });
+        j++;
+      }
+    }
+    while (i < n) { parts.push({ k: 'del', t: a[i++] }); }
+    while (j < m) { parts.push({ k: 'ins', t: b[j++] }); }
+    // Coalesce adjacent spans
+    const merged = [];
+    parts.forEach((p) => {
+      if (merged.length && merged[merged.length - 1].k === p.k) merged[merged.length - 1].t += p.t;
+      else merged.push({ ...p });
+    });
+    return merged.map((p) => {
+      if (p.k === 'del') return `<span class="rt-del">${escHtml(p.t)}</span>`;
+      if (p.k === 'ins') return `<span class="rt-ins">${escHtml(p.t)}</span>`;
+      return escHtml(p.t);
+    }).join('');
+  }
+
+  function renderCompactBlastStripHtml(br, idAttr = 'rt-blast-strip') {
+    if (!br || typeof br !== 'object') return '';
+    const changedScalars = Array.isArray(br.changed_scalars) ? br.changed_scalars : [];
+    const changedTables = Array.isArray(br.changed_tables) ? br.changed_tables : [];
+    const flipped = Array.isArray(br.flipped_assertions) ? br.flipped_assertions : [];
+    const invClaims = Array.isArray(br.invalidated_claims) ? br.invalidated_claims : [];
+    const lockedSugs = Array.isArray(br.locked_block_suggestions) ? br.locked_block_suggestions : [];
+    if (!changedScalars.length && !flipped.length && !invClaims.length && !lockedSugs.length) {
+      return `
+        <div class="rt-blast-strip" id="${escAttr(idAttr)}">
+          <strong>✓ 影响半径预演：</strong>所选数值变更未触发强条翻红或论证失效，可直接安全同步。
+        </div>`;
+    }
+    const hasDanger = flipped.length > 0 || invClaims.length > 0;
+    const flippedHtml = flipped.length
+      ? `<div style="margin-top:6px;display:flex;flex-direction:column;gap:4px;">${flipped.map((a) => `
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span class="pill err">强条翻红</span>
+            <span>${escHtml(a.message || a.title || a.std_ref || '指标超出规范允许阈值')}</span>
+            ${a.std_ref ? `<span class="pill neutral">${escHtml(a.std_ref)}</span>` : ''}
+          </div>`).join('')}</div>`
+      : '';
+    const tablesHtml = changedTables.length
+      ? `<div style="margin-top:6px;display:flex;gap:5px;flex-wrap:wrap;">${changedTables.map((t) => `<span class="pill ok">📊 ${escHtml(resolveFriendlyTableLabel(t))}</span>`).join('')}</div>`
+      : '';
+    return `
+      <div class="rt-blast-strip ${hasDanger ? 'has-danger' : ''}" id="${escAttr(idAttr)}">
+        <div>
+          <strong>${hasDanger ? '⚠ 影响半径预警：' : '📊 影响半径联动预演：'}</strong>
+          将联动重算 <strong>${changedScalars.length}</strong> 项指标${changedTables.length ? ` / <strong>${changedTables.length}</strong> 张附表` : ''}${flipped.length ? ` · <strong>${flipped.length}</strong> 处强条翻红` : ''}${invClaims.length ? ` · <strong>${invClaims.length}</strong> 段定性论证将标橙待重审` : ''}${lockedSugs.length ? ` · <strong>${lockedSugs.length}</strong> 个锁定段转为红绿建议卡` : ''}
+        </div>
+        ${flippedHtml}
+        ${tablesHtml}
+      </div>`;
+  }
+
   function triggerDocxCommentsImport() {
     const inp = $('docx-comments-input');
     if (inp) {
@@ -10456,67 +10702,903 @@
     STATE.isImportingComments = true;
     const btn = $('btn-import-comments');
     if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> 解析中...'; }
-    toast(`正在回读《${file.name}》中的 Word 批注并生成红绿建议卡...`, 5000);
 
     try {
       const fd = new FormData();
       fd.append('file', file);
-      fd.append('generate_patches', 'true');
       const res = await runUploadWithProgressModal({
-        url: projApi('import-docx-comments'),
+        url: projApi('docx/roundtrip-diff'),
         formData: fd,
         files: [file],
-        icon: '📥',
-        title: '回读 Word 专家批注并生成建议卡',
-        steps: ['1. 上传传输', '2. 解析 word/comments.xml', '3. 定位段落与生成红绿建议卡', '4. 同步行内批注与审校台'],
-        step1Desc: `正在上传审阅稿《${file.name}》`,
-        step2Desc: '正在提取 Word 文档中的批注锚点与专家意见…',
-        step3Desc: '正在匹配正文段落并生成非破坏性红绿修订建议卡…',
-        step4Desc: '正在同步正文行内批注卡片与审校台…',
-        hint: '正在回读 Word 批注并生成修订建议卡，完成后将自动定位审校台，请稍候勿切换页面…',
-        afterUpload: async (data) => {
-          const comments = (data && Array.isArray(data.comments)) ? data.comments : [];
+        icon: '📄',
+        title: '外部修订版 Word 全量三轨回流解析',
+        steps: [
+          '1. 上传外部修订版 Word',
+          '2. 轨道 A/B 解析修订、批注与纯文本对齐',
+          '3. 提取正文 Diff 与表内数值漂移',
+          '4. 试算影响半径并生成三页签回流台',
+        ],
+        step1Desc: `正在安全上传修订版文档《${file.name}》`,
+        step2Desc: '正在执行防炸弹校验并双轨对齐正文段落（兼容 WPS 关修订改字）…',
+        step3Desc: '正在提取文本红绿 Diff、表内数值漂移与专家批注…',
+        step4Desc: '正在运行 <50ms 影响半径试算并准备三页签回流台…',
+        hint: '正在三轨比对外部 Word 修订、数值与批注，绝不自动覆盖任何正文或锁定段…',
+      });
+      openWordRoundtripModal(res || {}, file.name);
+    } catch (err) {
+      // Graceful fallback ONLY if backend lacks roundtrip-diff (404)
+      if (err && Number(err.status) === 404) {
+        try {
+          const fd2 = new FormData();
+          fd2.append('file', file);
+          fd2.append('generate_patches', 'true');
+          const leg = await apiFetch(projApi('import-docx-comments'), { method: 'POST', body: fd2 });
+          const comments = (leg && Array.isArray(leg.comments)) ? leg.comments : [];
           STATE.importedComments = comments;
           saveCachedComments(STATE.projectId, comments);
-          STATE.revisionMode = true;
-          $('btn-rev-mode')?.classList.add('active');
           switchRightTab('audit');
-          renderDocxCommentsList();
-          await Promise.all([
-            refreshChaptersSummary(),
-            loadChapter(STATE.activeChapterId, { skipViewSwitch: true }),
-            fetchImportedComments(),
-          ]);
-        },
-      });
-      const comments = (res && Array.isArray(res.comments)) ? res.comments : [];
-      $('audit-comments-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-
-      const patchCnt = comments.filter((c) => c.suggestion_created || c.suggestion).length;
-      toast(`已回读 ${res.imported_count ?? comments.length} 条 Word 批注，生成 ${patchCnt} 张红绿修订建议卡`, 3800);
-    } catch (err) {
-      toast(`导入 Word 批注失败：${err.message}`, 4000);
+          renderAuditPanel();
+          toast(`已回读 ${leg.imported_count ?? comments.length} 条 Word 批注`, 3600);
+        } catch (err2) {
+          toast(`导入修订版 Word 失败：${err2.message}`, 4000);
+        }
+      } else {
+        toast(`解析修订版 Word 失败：${err.message}`, 4000);
+      }
     } finally {
       STATE.isImportingComments = false;
-      if (btn) { btn.disabled = false; btn.textContent = '📥 导入批注'; }
+      if (btn) { btn.disabled = false; btn.textContent = '导入修订版 Word'; }
     }
   }
 
-  function renderDocxCommentsList() {
-    const box = $('docx-comments-list');
-    const pill = $('comments-count-pill');
-    const list = STATE.importedComments || [];
-    if (pill) {
-      pill.textContent = `${list.length} 条批注`;
-      pill.className = `pill ${list.length > 0 ? 'ok' : 'neutral'}`;
+  function openWordRoundtripModal(res, filename) {
+    const rawTexts = Array.isArray(res.text_edits) ? res.text_edits : [];
+    const rawNums = Array.isArray(res.numeric_drifts) ? res.numeric_drifts : [];
+    const rawComments = Array.isArray(res.word_comments) ? res.word_comments : [];
+
+    const textEdits = rawTexts.map((t, idx) => ({
+      ...t,
+      _uid: String(t.id || t.edit_id || t.block_id || `te_${idx}`),
+      _blockId: String(t.block_id || t.id || ''),
+      _chapterId: String(t.chapter_id || ''),
+      _oldText: String(t.old_text ?? t.before_text ?? t.original_text ?? ''),
+      _newText: String(t.new_text ?? t.after_text ?? t.updated_text ?? ''),
+      _locked: Boolean(t.locked || t.is_locked),
+      _selected: true,
+    }));
+    const numericDrifts = rawNums.map((n, idx) => {
+      const sk = String(n.slot_key || n.key || '');
+      const slot = sk && STATE.slotMap ? STATE.slotMap[sk] : null;
+      return {
+        ...n,
+        _uid: String(n.id || sk || `nd_${idx}`),
+        _slotKey: sk,
+        _label: resolveFriendlySlotLabel(sk, n.label || n.slot_label),
+        _unit: cleanUnit(n.unit || (slot && slot.unit) || ''),
+        _oldVal: n.old_val ?? n.old ?? n.system_value ?? (slot && slot.value),
+        _newVal: n.new_val ?? n.new ?? n.word_value ?? n.value,
+        _tableLabel: n.table_title || (n.table_name ? resolveFriendlyTableLabel(n.table_name) : (n.source_location || '正文 / 附表')),
+        _selected: true,
+      };
+    });
+    const wordComments = rawComments.map((c, idx) => ({
+      ...c,
+      _uid: String(c.id || c.comment_id || `wc_${idx}`),
+      _author: String(c.author || '外部审阅专家'),
+      _content: String(c.comment_text ?? c.content ?? c.text ?? ''),
+      _anchor: String(c.anchor_text ?? c.target_excerpt ?? ''),
+      _chapterId: String(c.chapter_id || ''),
+      _blockId: String(c.block_id || ''),
+      _priority: String(c.priority || 'high'),
+      _selected: true,
+    }));
+
+    // Smart initial tab: land on first non-empty tab
+    let activeTab = 'text';
+    if (textEdits.length > 0) activeTab = 'text';
+    else if (numericDrifts.length > 0) activeTab = 'numeric';
+    else if (wordComments.length > 0) activeTab = 'comments';
+
+    STATE.roundtripState = {
+      filename: filename || res.filename || '外部修订版.docx',
+      exportId: res.export_id || '',
+      matchedBlocksCount: Number(res.matched_blocks_count || 0),
+      textEdits,
+      numericDrifts,
+      wordComments,
+      blastRadius: res.blast_radius || null,
+      activeTab,
+      onlyUnlocked: false,
+      lockAccepted: true,
+      importToRequirements: true,
+      createCommentPatches: false,
+    };
+
+    renderWordRoundtripModal();
+    openModal({ rt: true });
+  }
+
+  function renderWordRoundtripModal() {
+    const st = STATE.roundtripState;
+    if (!st) return;
+    const selTextCnt = st.textEdits.filter((x) => x._selected).length;
+    const selNumCnt = st.numericDrifts.filter((x) => x._selected).length;
+    const selComCnt = st.wordComments.filter((x) => x._selected).length;
+
+    $('modal-title').textContent = `📄 外部修订版 Word 全量回流台 · ${st.filename}`;
+
+    const tabsHtml = `
+      <div class="rt-tabs" id="rt-tabs-bar" role="tablist">
+        <button type="button" class="rt-tab-btn ${st.activeTab === 'text' ? 'active' : ''}" id="rt-tab-text" onclick="switchRoundtripTab('text')">
+          正文文本 Diff <span class="rt-tab-cnt">${st.textEdits.length}</span>
+        </button>
+        <button type="button" class="rt-tab-btn ${st.activeTab === 'numeric' ? 'active' : ''}" id="rt-tab-numeric" onclick="switchRoundtripTab('numeric')">
+          表内数值漂移 <span class="rt-tab-cnt">${st.numericDrifts.length}</span>
+        </button>
+        <button type="button" class="rt-tab-btn ${st.activeTab === 'comments' ? 'active' : ''}" id="rt-tab-comments" onclick="switchRoundtripTab('comments')">
+          外部专家批注 <span class="rt-tab-cnt">${st.wordComments.length}</span>
+        </button>
+        ${st.matchedBlocksCount > 0 ? `<span class="pill neutral" style="margin-left:auto;">已精准对齐 ${st.matchedBlocksCount} 段</span>` : ''}
+      </div>`;
+
+    let bodyContent = '';
+    if (st.activeTab === 'text') {
+      const visible = st.onlyUnlocked ? st.textEdits.filter((x) => !x._locked) : st.textEdits;
+      bodyContent = `
+        <div class="rt-toolbar">
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            <button type="button" class="btn btn-xs" onclick="batchToggleRoundtripItems('text', true)">全选采纳</button>
+            <button type="button" class="btn btn-xs" onclick="batchToggleRoundtripItems('text', false)">全不选</button>
+            <label class="rt-check-label">
+              <input type="checkbox" ${st.onlyUnlocked ? 'checked' : ''} onchange="toggleRoundtripOption('onlyUnlocked', this.checked)" />
+              仅看未锁定段
+            </label>
+          </div>
+          <label class="rt-check-label">
+            <input type="checkbox" ${st.lockAccepted ? 'checked' : ''} onchange="toggleRoundtripOption('lockAccepted', this.checked)" />
+            采纳后默认锁定该段（防 AI 覆写）
+          </label>
+        </div>
+        ${visible.length ? `<div class="rt-card-list" id="rt-text-list">${visible.map((item) => {
+          const blkLabel = resolveFriendlyBlockLabel({ block_id: item._blockId, chapter_id: item._chapterId, title: item.heading || item.title || item.block_title });
+          const mm = String(item.match_method || item.match_kind || '').toLowerCase();
+          const simRaw = Number(item.similarity ?? item.confidence);
+          let confTxt = '段落对齐';
+          if (mm === 'track_changes' || mm === 'xml_track') confTxt = '原生修订记录';
+          else if (mm === 'heading' || mm === 'exact' || mm === 'heading_exact') confTxt = '标题精准锚定';
+          else if (Number.isFinite(simRaw) && simRaw > 0) confTxt = `语义匹配 ${Math.round(simRaw > 1 ? simRaw : simRaw * 100)}%`;
+          const diffHtml = renderWordDiffHtml(item._oldText, item._newText, item.diff_ops || item.word_diff);
+          return `
+            <div class="rt-edit-card ${item._selected ? 'is-selected' : ''} ${item._locked ? 'is-locked-card' : ''}">
+              <div class="rt-edit-head">
+                <label class="rt-edit-title-wrap" style="cursor:pointer;">
+                  <input type="checkbox" ${item._selected ? 'checked' : ''} onchange="toggleRoundtripItem('text','${escJsArg(item._uid)}',this.checked)" />
+                  <span>${escHtml(blkLabel)}</span>
+                </label>
+                <span style="display:inline-flex;gap:5px;align-items:center;flex-wrap:wrap;">
+                  <span class="pill neutral">${escHtml(confTxt)}</span>
+                  ${item._locked ? '<span class="pill ok">🔒 锁定段 · 自动转为建议卡</span>' : '<span class="pill green">✓ 采纳写入正文</span>'}
+                </span>
+              </div>
+              <div class="rt-diff-box">${diffHtml}</div>
+            </div>`;
+        }).join('')}</div>` : `<div class="info-card empty-hint">${st.textEdits.length ? '当前筛选下无未锁定段改动，可取消勾选「仅看未锁定段」查看锁定段建议卡。' : '未检出外部正文文本修改。'}</div>`}`;
+    } else if (st.activeTab === 'numeric') {
+      bodyContent = `
+        <div class="rt-toolbar">
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            <button type="button" class="btn btn-xs" onclick="batchToggleRoundtripItems('numeric', true)">全选数值</button>
+            <button type="button" class="btn btn-xs" onclick="batchToggleRoundtripItems('numeric', false)">全不选</button>
+          </div>
+          <span style="color:var(--ink-2);font-size:11.5px;">勾选后将自动串联计算图并实时预演下方影响半径</span>
+        </div>
+        ${st.numericDrifts.length ? `
+          <div class="br-delta-wrap">
+            <table class="br-delta-table" id="rt-numeric-table">
+              <thead>
+                <tr>
+                  <th style="width:36px;">选</th>
+                  <th>工程指标</th>
+                  <th>系统现值</th>
+                  <th>Word 改后值</th>
+                  <th>差额 / 所在位置</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${st.numericDrifts.map((item) => {
+                  const oldTxt = formatValWithUnit(item._oldVal, item._unit);
+                  const newTxt = formatValWithUnit(item._newVal, item._unit);
+                  const dRaw = item.delta !== undefined && item.delta !== null
+                    ? Number(item.delta)
+                    : (Number(item._newVal) - Number(item._oldVal));
+                  const dValid = Number.isFinite(dRaw);
+                  const dCls = dValid && dRaw !== 0 ? (dRaw > 0 ? 'br-delta-pos' : 'br-delta-neg') : '';
+                  const dTxt = dValid ? `${dRaw > 0 ? '+' : ''}${formatNum(dRaw)}${item._unit ? ' ' + item._unit : ''}` : '数值更新';
+                  return `
+                    <tr>
+                      <td><input type="checkbox" ${item._selected ? 'checked' : ''} onchange="toggleRoundtripItem('numeric','${escJsArg(item._uid)}',this.checked)" /></td>
+                      <td><strong>${escHtml(item._label)}</strong></td>
+                      <td>${escHtml(oldTxt)}</td>
+                      <td><strong>${escHtml(newTxt)}</strong></td>
+                      <td class="${dCls}">${escHtml(dTxt)} <span style="color:var(--ink-3);font-weight:400;">· ${escHtml(item._tableLabel)}</span></td>
+                    </tr>`;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+          ${renderCompactBlastStripHtml(st.blastRadius, 'rt-blast-strip')}` : `<div class="info-card empty-hint">未检出外部表内或正文指标数值漂移。</div>`}`;
+    } else {
+      bodyContent = `
+        <div class="rt-toolbar">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <button type="button" class="btn btn-xs" onclick="batchToggleRoundtripItems('comments', true)">全选批注</button>
+            <button type="button" class="btn btn-xs" onclick="batchToggleRoundtripItems('comments', false)">全不选</button>
+            <label class="rt-check-label">
+              <input type="checkbox" ${st.importToRequirements ? 'checked' : ''} onchange="toggleRoundtripOption('importToRequirements', this.checked)" />
+              转入审校台「定性意见台账」（默认）
+            </label>
+          </div>
+          <label class="rt-check-label">
+            <input type="checkbox" ${st.createCommentPatches ? 'checked' : ''} onchange="toggleRoundtripOption('createCommentPatches', this.checked)" />
+            同时在正文挂建议卡
+          </label>
+        </div>
+        ${st.wordComments.length ? `<div class="rt-card-list" id="rt-comments-list">${st.wordComments.map((c) => {
+          const loc = resolveFriendlyBlockLabel({ block_id: c._blockId, chapter_id: c._chapterId, title: c.block_title || '' });
+          return `
+            <div class="rt-edit-card ${c._selected ? 'is-selected' : ''}">
+              <div class="rt-edit-head">
+                <label class="rt-edit-title-wrap" style="cursor:pointer;">
+                  <input type="checkbox" ${c._selected ? 'checked' : ''} onchange="toggleRoundtripItem('comments','${escJsArg(c._uid)}',this.checked)" />
+                  <span>${escHtml(c._author)}</span>
+                  <span class="pill neutral">${escHtml(loc)}</span>
+                </label>
+                <select class="wselect" style="font-size:11.5px;padding:2px 6px;" onchange="setRoundtripCommentPriority('${escJsArg(c._uid)}', this.value)">
+                  <option value="normal" ${c._priority === 'normal' ? 'selected' : ''}>普通意见</option>
+                  <option value="high" ${c._priority === 'high' ? 'selected' : ''}>高优意见</option>
+                  <option value="blocker" ${c._priority === 'blocker' ? 'selected' : ''}>阻断导出</option>
+                </select>
+              </div>
+              ${c._anchor ? `<div class="comment-anchor" style="margin-bottom:4px;">原文锚点：「${escHtml(c._anchor.slice(0, 90))}${c._anchor.length > 90 ? '…' : ''}」</div>` : ''}
+              <div style="font-size:12.5px;color:var(--ink);line-height:1.55;">${escHtml(c._content)}</div>
+            </div>`;
+        }).join('')}</div>` : `<div class="info-card empty-hint">该修订版 Word 中未检出外部专家批注。</div>`}`;
     }
-    if (!box) return;
-    if (!list.length) {
-      box.innerHTML = `<div class="empty-hint" style="padding:6px 4px;text-align:left;">导出 Word 线下审阅批注后，点右上角「📥 导入批注」回读意见，自动生成红绿修订建议卡（不覆盖锁定段）。</div>`;
+
+    $('modal-body').innerHTML = `${tabsHtml}${bodyContent}`;
+    const totalSel = selTextCnt + selNumCnt + selComCnt;
+    $('modal-foot').innerHTML = `
+      <span class="rt-foot-summary" id="rt-foot-summary">已选：正文 ${selTextCnt} 处 · 数值 ${selNumCnt} 处 · 批注 ${selComCnt} 条</span>
+      <button type="button" class="btn" onclick="closeModal()">取消</button>
+      <button type="button" class="btn btn-terra" id="btn-rt-apply" ${totalSel === 0 ? 'disabled' : ''} onclick="submitWordRoundtripApply()">✓ 确认回流并同步全篇</button>`;
+  }
+
+  function switchRoundtripTab(tab) {
+    if (!STATE.roundtripState) return;
+    STATE.roundtripState.activeTab = tab;
+    renderWordRoundtripModal();
+  }
+
+  function toggleRoundtripItem(bucket, uid, checked) {
+    const st = STATE.roundtripState;
+    if (!st) return;
+    const arr = bucket === 'text' ? st.textEdits : (bucket === 'numeric' ? st.numericDrifts : st.wordComments);
+    const it = arr.find((x) => x._uid === uid);
+    if (it) it._selected = Boolean(checked);
+    renderWordRoundtripModal();
+    if (bucket === 'numeric') refreshRoundtripBlastPreview();
+  }
+
+  function batchToggleRoundtripItems(bucket, checked) {
+    const st = STATE.roundtripState;
+    if (!st) return;
+    const arr = bucket === 'text' ? st.textEdits : (bucket === 'numeric' ? st.numericDrifts : st.wordComments);
+    arr.forEach((x) => { x._selected = Boolean(checked); });
+    renderWordRoundtripModal();
+    if (bucket === 'numeric') refreshRoundtripBlastPreview();
+  }
+
+  function toggleRoundtripOption(key, val) {
+    if (!STATE.roundtripState) return;
+    STATE.roundtripState[key] = Boolean(val);
+    renderWordRoundtripModal();
+  }
+
+  function setRoundtripCommentPriority(uid, priority) {
+    const st = STATE.roundtripState;
+    if (!st) return;
+    const it = st.wordComments.find((x) => x._uid === uid);
+    if (it) it._priority = priority || 'normal';
+  }
+
+  async function refreshRoundtripBlastPreview() {
+    const st = STATE.roundtripState;
+    if (!st) return;
+    const scalars = {};
+    st.numericDrifts.filter((x) => x._selected && x._slotKey).forEach((x) => {
+      scalars[x._slotKey] = parseSlotInputValue(STATE.slotMap[x._slotKey], x._newVal);
+    });
+    if (!Object.keys(scalars).length) {
+      st.blastRadius = { changed_scalars: [], changed_tables: [], flipped_assertions: [], invalidated_claims: [], locked_block_suggestions: [] };
+      if (st.activeTab === 'numeric') renderWordRoundtripModal();
+      return;
+    }
+    const sim = await simulateDagPatch({ scalars });
+    if (sim.ok && sim.data && sim.data.blast_radius && STATE.roundtripState === st) {
+      st.blastRadius = sim.data.blast_radius;
+      if (st.activeTab === 'numeric') renderWordRoundtripModal();
+    }
+  }
+
+  async function submitWordRoundtripApply() {
+    const st = STATE.roundtripState;
+    if (!st || !STATE.projectId) return;
+    const btn = $('btn-rt-apply');
+    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> 正在回流同步...'; }
+
+    const selTexts = st.textEdits.filter((x) => x._selected);
+    const selNums = st.numericDrifts.filter((x) => x._selected);
+    const selComments = st.wordComments.filter((x) => x._selected);
+    const numKeys = selNums.map((x) => x._slotKey).filter(Boolean);
+
+    try {
+      const res = await apiFetch(projApi('docx/roundtrip-apply'), {
+        method: 'POST',
+        body: {
+          export_id: st.exportId,
+          accepted_text_ids: selTexts.map((x) => x.id || x.edit_id || x._blockId).filter(Boolean),
+          accepted_texts: selTexts.map((x) => ({
+            id: x.id || x.edit_id || x._uid,
+            block_id: x._blockId,
+            chapter_id: x._chapterId,
+            new_text: x._newText,
+            new_html: x.new_html || undefined,
+          })),
+          accepted_numeric_keys: numKeys,
+          accepted_numerics: selNums.map((x) => ({
+            slot_key: x._slotKey,
+            value: parseSlotInputValue(STATE.slotMap[x._slotKey], x._newVal),
+            old_val: x._oldVal,
+            new_val: x._newVal,
+          })),
+          accepted_comment_ids: selComments.map((x) => x.id || x.comment_id || x._uid),
+          accepted_comments: selComments.map((x) => ({
+            id: x.id || x.comment_id || x._uid,
+            author: x._author,
+            content: x._content,
+            chapter_id: x._chapterId,
+            block_id: x._blockId,
+            anchor_text: x._anchor,
+            priority: x._priority,
+          })),
+          import_comments_to_requirements: Boolean(st.importToRequirements),
+          create_comment_patches: Boolean(st.createCommentPatches),
+          lock_accepted: Boolean(st.lockAccepted),
+          base_versions: buildSlotBaseVersionsMap(numKeys),
+        },
+      });
+      STATE.roundtripState = null;
+      closeModal();
+      STATE.revisionMode = true;
+      $('btn-rev-mode')?.classList.add('active');
+      await Promise.all([
+        fetchSlots(),
+        refreshChaptersSummary(),
+        refreshInterfaces(),
+        fetchRequirements(),
+        fetchImportedComments(),
+        fetchStandardTables(),
+        loadChapter(STATE.activeChapterId, { skipViewSwitch: true }),
+      ]);
+      renderParamsTable();
+      renderLeftRail();
+      renderVitals();
+      renderAuditPanel();
+      if (selComments.length > 0) {
+        switchRightTab('audit');
+        setTimeout(() => scrollToAuditCard('audit-comments-card', 'comments'), 80);
+      }
+      const tCnt = res.applied_texts ?? selTexts.length;
+      const reqCnt = Array.isArray(res.created_requirements) ? res.created_requirements.length : selComments.length;
+      toast(`✓ Word 全量回流完成：正文 ${tCnt} 处 · 数值 ${selNums.length} 处 · 意见入台账 ${reqCnt} 条`, 4200);
+    } catch (err) {
+      if (isVersionConflictError(err)) {
+        const rawPayload = err.payload || {};
+        const firstConflict = Array.isArray(rawPayload.conflicts) && rawPayload.conflicts[0] ? rawPayload.conflicts[0] : null;
+        const sk = (firstConflict && firstConflict.slot_key) || numKeys[0] || '';
+        const curSlot = sk ? STATE.slotMap[sk] : null;
+        const picked = selNums.find((x) => x._slotKey === sk);
+        openConflictMergeModal({
+          kind: 'slot',
+          projectId: STATE.projectId,
+          slotKey: sk,
+          slotLabel: (curSlot && curSlot.label) || resolveFriendlySlotLabel(sk),
+          unit: (curSlot && curSlot.unit) || '',
+          myValue: picked ? picked._newVal : '',
+          extra: { skipSimulate: true },
+          payload: firstConflict && !rawPayload.server_slot
+            ? {
+                ...rawPayload,
+                current_version: firstConflict.current_version ?? rawPayload.current_version,
+                base_version: firstConflict.base_version ?? rawPayload.base_version,
+                server_slot: { slot_key: sk, value: firstConflict.server_value ?? firstConflict.current_value, version: firstConflict.current_version, updated_at: firstConflict.updated_at || '' },
+              }
+            : rawPayload,
+        });
+      } else {
+        toast(`Word 回流提交失败：${err.message}`, 4000);
+        if (btn) { btn.disabled = false; btn.textContent = '✓ 确认回流并同步全篇'; }
+      }
+    }
+  }
+
+  /* ---- Excel Semantic Ingest Preview Modal ---- */
+  function triggerExcelSemanticImport() {
+    if (!STATE.projectId) {
+      toast('请先选择项目');
+      return;
+    }
+    const inp = $('excel-semantic-input');
+    if (inp) {
+      inp.value = '';
+      inp.click();
+    }
+  }
+
+  async function handleExcelSemanticSelected(input) {
+    const file = input && input.files && input.files[0];
+    if (!file || STATE.isImportingExcel) return;
+    STATE.isImportingExcel = true;
+    const btn = $('btn-excel-semantic-import');
+    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> 解析中...'; }
+
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await runUploadWithProgressModal({
+        url: projApi('excel/preview-diff'),
+        formData: fd,
+        files: [file],
+        icon: '📊',
+        title: 'Excel 语义底稿智能摄入预演',
+        steps: [
+          '1. 上传客户 Excel',
+          '2. 双读公式与计算值并展开合并格',
+          '3. 隔离合计/小计行与表头语义映射',
+          '4. 生成语义主键 Diff 与影响半径',
+        ],
+        step1Desc: `正在安全上传《${file.name}》`,
+        step2Desc: '正在同时读取原始公式与计算值，自动展开合并单元格…',
+        step3Desc: '正在识别并隔离小计/合计行防双算，匹配列语义映射…',
+        step4Desc: '正在按主键对比现有数据并试算计算图影响半径…',
+        hint: '预览阶段绝不落库，您确认表头映射与变更行后再提交同步…',
+      });
+      openExcelIngestModal(res || {}, file.name);
+    } catch (err) {
+      toast(`Excel 语义摄入解析失败：${err.message}`, 4000);
+    } finally {
+      STATE.isImportingExcel = false;
+      if (btn) { btn.disabled = false; btn.textContent = '📊 语义导入 Excel'; }
+    }
+  }
+
+  function openExcelIngestModal(res, filename) {
+    const rawDiffs = Array.isArray(res.semantic_diffs) ? res.semantic_diffs : [];
+    const diffs = rawDiffs.map((d, idx) => ({
+      ...d,
+      _uid: String(d.id || d.row_pk || `xl_${idx}`),
+      _selected: true,
+    }));
+    STATE.excelIngestState = {
+      filename: filename || res.filename || '导入底稿.xlsx',
+      tableName: res.table_name || 'cost_items',
+      headerMapping: (res.header_mapping && typeof res.header_mapping === 'object') ? { ...res.header_mapping } : {},
+      cachedHeaders: new Set(Array.isArray(res.cached_headers) ? res.cached_headers : []),
+      unmappedHeaders: Array.isArray(res.unmapped_headers) ? res.unmapped_headers : [],
+      subtotalChecks: Array.isArray(res.subtotal_checks) ? res.subtotal_checks : [],
+      diffs,
+      blastRadius: res.blast_radius || null,
+    };
+    renderExcelIngestModal();
+    openModal({ rt: true });
+  }
+
+  function formatExcelFieldLabel(key) {
+    const map = {
+      name: '项目/单体名称', item_name: '费用项名称', building_name: '单体名称',
+      area: '建筑面积', gfa: '建筑面积', above_ground_area: '地上建筑面积', underground_area: '地下建筑面积',
+      floors: '层数', height: '建筑高度', unit_price: '单方造价', amount: '合价（万元）',
+      cost: '费用（万元）', qty: '数量', unit: '单位', remark: '备注', category: '类别',
+    };
+    const k = String(key || '').trim();
+    if (map[k]) return map[k];
+    return resolveFriendlySlotLabel(k);
+  }
+
+  function renderExcelIngestModal() {
+    const st = STATE.excelIngestState;
+    if (!st) return;
+    const selCnt = st.diffs.filter((d) => d._selected).length;
+    const tblLabel = resolveFriendlyTableLabel(st.tableName);
+    $('modal-title').textContent = `📊 Excel 语义摄入预览 · ${st.filename}`;
+
+    const mapEntries = Object.entries(st.headerMapping || {});
+    const mapHtml = `
+      <div class="br-sec">
+        <div class="br-sec-title">
+          <span>目标语义表：${escHtml(tblLabel)}（表头语义映射 ${mapEntries.length} 列）</span>
+          ${st.unmappedHeaders.length ? `<span class="pill warn">${st.unmappedHeaders.length} 列未映射（自动保留跳过）</span>` : '<span class="pill green">全部关键列已映射</span>'}
+        </div>
+        <div class="xl-map-grid" id="xl-header-map-grid">
+          ${mapEntries.length ? mapEntries.map(([orig, sem]) => `
+            <span class="xl-map-chip ${st.cachedHeaders.has(orig) ? 'is-cached' : ''}">
+              <span>${escHtml(orig)}</span>
+              <span style="color:var(--ink-3);">→</span>
+              <strong>${escHtml(formatExcelFieldLabel(sem))}</strong>
+              ${st.cachedHeaders.has(orig) ? '<span style="color:#1F5B42;font-weight:700;">✓</span>' : ''}
+            </span>`).join('') : '<span style="font-size:12px;color:var(--ink-3);">使用默认语义列顺序</span>'}
+        </div>
+      </div>`;
+
+    let subtotalHtml = '';
+    if (st.subtotalChecks.length) {
+      const hasMismatch = st.subtotalChecks.some((sc) => sc && sc.matched === false);
+      subtotalHtml = `
+        <div class="xl-subtotal-box ${hasMismatch ? 'has-warn' : ''}" id="xl-subtotal-box">
+          <strong>${hasMismatch ? '⚠ 合计/小计行对账提醒' : '✓ 合计/小计行防双算隔离通过'}：</strong>
+          已识别并隔离 <strong>${st.subtotalChecks.length}</strong> 行小计/合计行（仅对账，绝不参与叶子行重复累加）。
+          ${st.subtotalChecks.slice(0, 3).map((sc) => {
+            const lbl = sc.row_label || sc.label || '合计行';
+            const ok = sc.matched !== false;
+            const detail = ok
+              ? `「${lbl}」对账一致`
+              : `「${lbl}」表内值 ${formatNum(sc.reported_value)} vs 叶子汇总 ${formatNum(sc.computed_value)}`;
+            return `<div style="margin-top:3px;">· ${escHtml(detail)}</div>`;
+          }).join('')}
+        </div>`;
+    }
+
+    const kindMeta = {
+      ADDED: ['green', '新增'],
+      MODIFIED: ['ok', '变更'],
+      REMOVED: ['err', '删行'],
+      FORMULA_CHANGED: ['warn', '公式变更'],
+    };
+
+    const diffsTableHtml = st.diffs.length ? `
+      <div class="br-sec">
+        <div class="br-sec-title">
+          <span>语义主键变更明细（共 ${st.diffs.length} 项）</span>
+          <span style="display:inline-flex;gap:5px;">
+            <button type="button" class="btn btn-xs" onclick="toggleAllExcelDiffRows(true)">全选</button>
+            <button type="button" class="btn btn-xs" onclick="toggleAllExcelDiffRows(false)">全不选</button>
+          </span>
+        </div>
+        <div class="br-delta-wrap">
+          <table class="br-delta-table" id="xl-diffs-table">
+            <thead>
+              <tr>
+                <th style="width:36px;">选</th>
+                <th>变动类型</th>
+                <th>行名称（主键）</th>
+                <th>变动字段与数值</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${st.diffs.map((d) => {
+                const k = String(d.change_type || d.kind || 'MODIFIED').toUpperCase();
+                const [pCls, pTxt] = kindMeta[k] || ['neutral', k];
+                const pkLabel = d.row_label || d.display_name || d.row_pk || '数据行';
+                const changes = Array.isArray(d.field_changes) ? d.field_changes : [];
+                const changeDesc = changes.length
+                  ? changes.map((fc) => `${formatExcelFieldLabel(fc.field || fc.col)}：${formatNum(fc.old)} → ${formatNum(fc.new)}`).join('；')
+                  : (d.summary || (d.formula ? `含公式 ${d.formula}` : '整行同步更新'));
+                return `
+                  <tr>
+                    <td><input type="checkbox" ${d._selected ? 'checked' : ''} onchange="toggleExcelDiffRow('${escJsArg(d._uid)}', this.checked)" /></td>
+                    <td><span class="pill ${pCls}">${escHtml(pTxt)}</span></td>
+                    <td><strong>${escHtml(pkLabel)}</strong></td>
+                    <td>${escHtml(changeDesc)}</td>
+                  </tr>`;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>` : `<div class="info-card empty-hint">该 Excel 与当前语义表数据完全一致，无新增或变动行。</div>`;
+
+    $('modal-body').innerHTML = `
+      ${mapHtml}
+      ${subtotalHtml}
+      ${diffsTableHtml}
+      ${renderCompactBlastStripHtml(st.blastRadius, 'xl-blast-strip')}`;
+
+    $('modal-foot').innerHTML = `
+      <span class="rt-foot-summary">已选入库：${selCnt} / ${st.diffs.length} 行</span>
+      <button type="button" class="btn" onclick="closeModal()">取消</button>
+      <button type="button" class="btn btn-dark" id="btn-excel-commit" ${selCnt === 0 ? 'disabled' : ''} onclick="submitExcelCommitDiff()">✓ 确认导入并同步计算图</button>`;
+  }
+
+  function toggleExcelDiffRow(uid, checked) {
+    const st = STATE.excelIngestState;
+    if (!st) return;
+    const row = st.diffs.find((d) => d._uid === uid);
+    if (row) row._selected = Boolean(checked);
+    renderExcelIngestModal();
+  }
+
+  function toggleAllExcelDiffRows(checked) {
+    const st = STATE.excelIngestState;
+    if (!st) return;
+    st.diffs.forEach((d) => { d._selected = Boolean(checked); });
+    renderExcelIngestModal();
+  }
+
+  async function submitExcelCommitDiff() {
+    const st = STATE.excelIngestState;
+    if (!st || !STATE.projectId) return;
+    const btn = $('btn-excel-commit');
+    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> 同步落盘中...'; }
+
+    const accepted = st.diffs.filter((d) => d._selected).map(({ _uid, _selected, ...rest }) => rest);
+    try {
+      await apiFetch(projApi('excel/commit-diff'), {
+        method: 'POST',
+        body: {
+          table_name: st.tableName,
+          accepted_diffs: accepted,
+          header_mapping: st.headerMapping,
+          base_versions: buildSlotBaseVersionsMap(Object.keys(STATE.slotMap || {})),
+          reason: `Excel 语义导入（${st.filename}）`,
+        },
+      });
+      STATE.excelIngestState = null;
+      closeModal();
+      await Promise.all([
+        fetchSlots(),
+        fetchStandardTables(),
+        refreshChaptersSummary(),
+        refreshInterfaces(),
+        loadChapter(STATE.activeChapterId, { skipViewSwitch: true }),
+      ]);
+      renderParamsTable();
+      renderLeftRail();
+      renderVitals();
+      renderProgressView();
+      toast(`✓ 已语义导入 ${accepted.length} 行并同步全篇计算图（表头映射已缓存）`, 4000);
+    } catch (err) {
+      if (isVersionConflictError(err)) {
+        const rawPayload = err.payload || {};
+        const firstConflict = Array.isArray(rawPayload.conflicts) && rawPayload.conflicts[0] ? rawPayload.conflicts[0] : null;
+        const sk = (firstConflict && firstConflict.slot_key) || Object.keys(STATE.slotMap || {})[0] || '';
+        const curSlot = sk ? STATE.slotMap[sk] : null;
+        openConflictMergeModal({
+          kind: 'slot',
+          projectId: STATE.projectId,
+          slotKey: sk,
+          slotLabel: (curSlot && curSlot.label) || resolveFriendlySlotLabel(sk),
+          unit: (curSlot && curSlot.unit) || '',
+          myValue: (firstConflict && firstConflict.my_value) ?? '',
+          extra: { skipSimulate: true },
+          payload: firstConflict && !rawPayload.server_slot
+            ? {
+                ...rawPayload,
+                current_version: firstConflict.current_version ?? rawPayload.current_version,
+                base_version: firstConflict.base_version ?? rawPayload.base_version,
+                server_slot: { slot_key: sk, value: firstConflict.server_value ?? firstConflict.current_value, version: firstConflict.current_version, updated_at: firstConflict.updated_at || '' },
+              }
+            : rawPayload,
+        });
+      } else {
+        toast(`Excel 语义提交失败：${err.message}`, 4000);
+        if (btn) { btn.disabled = false; btn.textContent = '✓ 确认导入并同步计算图'; }
+      }
+    }
+  }
+
+  /* ---- Audit Desk: Requirements & Unmapped Notes ---- */
+  async function fetchRequirements() {
+    if (!STATE.projectId) return;
+    try {
+      const res = await apiFetch(projApi('requirements'));
+      if (res && Array.isArray(res.requirements)) {
+        STATE.requirements = res.requirements;
+        renderRequirementsAndComments();
+      }
+    } catch (_) {}
+  }
+
+  async function fetchUnmappedNotes() {
+    if (!STATE.projectId) return;
+    try {
+      const res = await apiFetch(projApi('unmapped-notes'));
+      if (res && Array.isArray(res.notes)) {
+        STATE.unmappedNotes = res.notes;
+        renderUnmappedNotesList();
+      }
+    } catch (_) {}
+  }
+
+  function toggleAddRequirementForm() {
+    STATE.reqFormOpen = !STATE.reqFormOpen;
+    if (STATE.reqFormOpen) toggleAuditSection('comments', true);
+    renderRequirementAddForm();
+  }
+
+  function renderRequirementAddForm() {
+    const form = $('req-add-form');
+    if (!form) return;
+    if (!STATE.reqFormOpen) {
+      form.style.display = 'none';
+      form.innerHTML = '';
+      return;
+    }
+    const chOpts = [
+      `<option value="">全篇 / 通用意见</option>`,
+      ...(STATE.chapters || []).map((c) => `<option value="${escAttr(c.id)}" ${c.id === STATE.activeChapterId ? 'selected' : ''}>${escHtml(c.num ? `第${c.num}章 ${c.title}` : (c.title || c.id))}</option>`),
+    ].join('');
+    form.style.display = 'flex';
+    form.innerHTML = `
+      <textarea id="req-new-content" rows="2" placeholder="输入甲方或专家定性评审意见（如：补充古树保护专项措施与造价包干说明）…"></textarea>
+      <div class="audit-inline-form-row">
+        <select id="req-new-chapter" style="flex:1;min-width:110px;">${chOpts}</select>
+        <select id="req-new-priority" style="width:96px;">
+          <option value="normal">普通意见</option>
+          <option value="high" selected>高优意见</option>
+          <option value="blocker">阻断导出</option>
+        </select>
+        <button type="button" class="btn btn-xs btn-dark" id="btn-save-req" onclick="submitNewRequirement()">保存登记</button>
+        <button type="button" class="btn btn-xs" onclick="toggleAddRequirementForm()">取消</button>
+      </div>`;
+  }
+
+  async function submitNewRequirement() {
+    if (!STATE.projectId) return;
+    const content = ($('req-new-content')?.value || '').trim();
+    if (!content) {
+      toast('请填写定性评审意见内容');
+      return;
+    }
+    const chapterId = $('req-new-chapter')?.value || '';
+    const priority = $('req-new-priority')?.value || 'high';
+    const btn = $('btn-save-req');
+    if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
+    try {
+      const res = await apiFetch(projApi('requirements'), {
+        method: 'POST',
+        body: {
+          content,
+          chapter_id: chapterId,
+          priority,
+          source_type: 'manual',
+          author: STATE.presenceHolderName || '项目总工',
+        },
+      });
+      const created = (res && res.requirement) || res;
+      if (created && created.id) {
+        STATE.requirements = [created, ...(STATE.requirements || [])];
+      } else {
+        await fetchRequirements();
+      }
+      STATE.reqFormOpen = false;
+      renderRequirementAddForm();
+      renderAuditPanel();
+      toast('✓ 已登记定性评审意见');
+    } catch (err) {
+      toast(`登记意见失败：${err.message}`, 3600);
+      if (btn) { btn.disabled = false; btn.textContent = '保存登记'; }
+    }
+  }
+
+  async function updateRequirementStatus(reqId, nextStatus) {
+    if (!STATE.projectId || !reqId) return;
+    const cur = (STATE.requirements || []).find((r) => r.id === reqId);
+    const noteMap = { drafted: '已按评审意见修改对应段落', resolved: '已复核确认核销闭环', open: '' };
+    try {
+      const res = await apiFetch(projApi(`requirements/${encodeURIComponent(reqId)}`), {
+        method: 'PATCH',
+        body: {
+          status: nextStatus,
+          resolution_note: noteMap[nextStatus] ?? undefined,
+          base_version: (cur && typeof cur.version === 'number') ? cur.version : undefined,
+        },
+      });
+      const updated = (res && res.requirement) || null;
+      if (updated) {
+        STATE.requirements = (STATE.requirements || []).map((r) => (r.id === reqId ? updated : r));
+      } else if (cur) {
+        cur.status = nextStatus;
+      }
+      renderAuditPanel();
+      const lbl = nextStatus === 'resolved' ? '已核销' : (nextStatus === 'drafted' ? '已回应' : '待处理');
+      toast(`✓ 意见状态已更新为「${lbl}」`);
+    } catch (err) {
+      toast(`更新意见状态失败：${err.message}`, 3600);
+    }
+  }
+
+  async function deleteRequirementItem(reqId) {
+    if (!STATE.projectId || !reqId) return;
+    try {
+      await apiFetch(projApi(`requirements/${encodeURIComponent(reqId)}`), { method: 'DELETE' });
+      STATE.requirements = (STATE.requirements || []).filter((r) => r.id !== reqId);
+      renderAuditPanel();
+      toast('已删除该条意见记录');
+    } catch (err) {
+      toast(`删除意见失败：${err.message}`, 3600);
+    }
+  }
+
+  function renderRequirementsAndComments() {
+    renderRequirementAddForm();
+    const reqBox = $('requirements-list');
+    const comBox = $('docx-comments-list');
+    const pill = $('comments-count-pill');
+
+    const reqs = Array.isArray(STATE.requirements) ? STATE.requirements : [];
+    const legacyComments = Array.isArray(STATE.importedComments) ? STATE.importedComments : [];
+    const openReqs = reqs.filter((r) => {
+      const s = String(r.status || 'open').toLowerCase();
+      return s !== 'resolved' && s !== 'wontfix';
+    }).length;
+    const pendingLeg = legacyComments.filter((c) => {
+      const s = String(c.status || '').toLowerCase();
+      return s !== 'accepted' && s !== 'dismissed';
+    }).length;
+    const totalPending = openReqs + pendingLeg;
+
+    if (pill) {
+      pill.textContent = totalPending > 0 ? `${totalPending} 条待办` : (reqs.length + legacyComments.length > 0 ? '全部已闭环' : '0 条待办');
+      pill.className = `pill ${totalPending > 0 ? 'warn' : ((reqs.length + legacyComments.length) > 0 ? 'green' : 'neutral')}`;
+    }
+
+    const srcLabels = { docx_comment: 'Word 批注', meeting_minutes: '会议纪要', review_link: '评审链接', manual: '人工登记' };
+    const stMeta = {
+      open: ['warn', '待处理'],
+      drafted: ['ok', '已回应'],
+      resolved: ['green', '已核销'],
+      wontfix: ['neutral', '无需改动'],
+    };
+
+    if (reqBox) {
+      reqBox.innerHTML = reqs.map((r) => {
+        const st = String(r.status || 'open').toLowerCase();
+        const isBlocker = String(r.priority || '').toLowerCase() === 'blocker';
+        const isHigh = String(r.priority || '').toLowerCase() === 'high';
+        const [stCls, stTxt] = stMeta[st] || ['neutral', st];
+        const chLabel = r.chapter_id ? resolveChapterFriendlyTitle(r.chapter_id) : '全篇';
+        const srcTxt = srcLabels[r.source_type] || '定性意见';
+        return `
+          <div class="req-card ${isBlocker && st !== 'resolved' ? 'is-blocker' : ''} ${st === 'resolved' ? 'is-resolved' : ''}" data-req-id="${escAttr(r.id)}">
+            <div class="req-head">
+              <span style="display:inline-flex;gap:5px;align-items:center;flex-wrap:wrap;">
+                <span class="pill neutral">${escHtml(srcTxt)}</span>
+                ${isBlocker ? '<span class="pill err">阻断导出</span>' : (isHigh ? '<span class="pill warn">高优</span>' : '')}
+                <strong style="font-size:12px;">${escHtml(r.author || '评审专家')}</strong>
+              </span>
+              <span class="pill ${stCls}">${stTxt}</span>
+            </div>
+            <div class="req-body-txt">${escHtml(r.content || '')}</div>
+            ${r.resolution_note ? `<div class="req-res-note">处理说明：${escHtml(r.resolution_note)}</div>` : ''}
+            <div class="rubric-actions" style="align-items:center;">
+              <span style="font-size:11.5px;color:var(--ink-3);">${escHtml(chLabel)}</span>
+              ${r.chapter_id ? `<button type="button" class="btn btn-xs" onclick="${r.block_id ? `jumpToBlock('${escJsArg(r.chapter_id)}','${escJsArg(r.block_id)}')` : `loadChapter('${escJsArg(r.chapter_id)}')`}">定位 →</button>` : ''}
+              ${st === 'open' ? `<button type="button" class="btn btn-xs btn-slate" onclick="updateRequirementStatus('${escJsArg(r.id)}','drafted')">已回应</button>` : ''}
+              ${st !== 'resolved' ? `<button type="button" class="btn btn-xs btn-dark" onclick="updateRequirementStatus('${escJsArg(r.id)}','resolved')">✓ 已核销</button>` : `<button type="button" class="btn btn-xs" onclick="updateRequirementStatus('${escJsArg(r.id)}','open')">重开</button>`}
+              <button type="button" class="btn btn-xs" style="margin-left:auto;" onclick="deleteRequirementItem('${escJsArg(r.id)}')" title="删除该意见">🗑</button>
+            </div>
+          </div>`;
+      }).join('');
+    }
+
+    if (!comBox) return;
+    if (!legacyComments.length) {
+      comBox.innerHTML = reqs.length
+        ? ''
+        : `<div class="empty-hint" style="padding:6px 4px;text-align:left;">可点击「＋ 登记意见」记录定性评审要求，或点「导入修订版 Word」一键回流外部 WPS/Word 改字、表内改数与批注。</div>`;
       return;
     }
 
-    box.innerHTML = list.map((c, idx) => {
+    comBox.innerHTML = legacyComments.map((c, idx) => {
       const st = String(c.status || '').toLowerCase();
       const isAccepted = st === 'accepted';
       const isDismissed = st === 'dismissed';
@@ -10536,11 +11618,371 @@
           <div class="comment-text">${escHtml(c.comment_text || '')}</div>
           ${c.ai_fallback_reason ? `<div style="font-size:11.5px;color:var(--tone-terra);margin-bottom:4px;">⚠ AI 提示：${escHtml(c.ai_fallback_reason)}</div>` : ''}
           <div class="rubric-actions" style="align-items:center;">
-            <span style="font-size:11.5px;color:var(--ink-3);">${escHtml(c.chapter_id || c.chapter_hint || '未匹配章')}${c.block_title ? ` · ${escHtml(c.block_title)}` : ''}</span>
+            <span style="font-size:11.5px;color:var(--ink-3);">${escHtml(resolveChapterFriendlyTitle(c.chapter_id || c.chapter_hint))}${c.block_title ? ` · ${escHtml(c.block_title)}` : ''}</span>
             ${hasTarget ? `<button class="btn btn-xs btn-slate" style="margin-left:auto;" onclick="jumpToCommentSuggestion('${escAttr(c.chapter_id)}','${escAttr(c.block_id)}')">${isAccepted || isDismissed ? '定位段落 →' : '定位建议卡 →'}</button>` : ''}
           </div>
         </div>`;
     }).join('');
+  }
+
+  function renderDocxCommentsList() {
+    renderRequirementsAndComments();
+  }
+
+  function toggleAddUnmappedForm() {
+    STATE.unmappedFormOpen = !STATE.unmappedFormOpen;
+    if (STATE.unmappedFormOpen) toggleAuditSection('unmapped', true);
+    renderUnmappedAddForm();
+  }
+
+  function renderUnmappedAddForm() {
+    const form = $('unmapped-add-form');
+    if (!form) return;
+    if (!STATE.unmappedFormOpen) {
+      form.style.display = 'none';
+      form.innerHTML = '';
+      return;
+    }
+    const chOpts = [
+      `<option value="">全篇 / 通用背景</option>`,
+      ...(STATE.chapters || []).map((c) => `<option value="${escAttr(c.id)}" ${c.id === STATE.activeChapterId ? 'selected' : ''}>${escHtml(c.num ? `第${c.num}章 ${c.title}` : (c.title || c.id))}</option>`),
+    ].join('');
+    form.style.display = 'flex';
+    form.innerHTML = `
+      <input type="text" id="unmapped-new-summary" placeholder="补充事实概要（如：用地东南角存在 2 株二级古槐需避让 5 米）" />
+      <textarea id="unmapped-new-quote" rows="2" placeholder="原文摘录或会议纪要来源（选填）…"></textarea>
+      <div class="audit-inline-form-row">
+        <select id="unmapped-new-chapter" style="flex:1;">${chOpts}</select>
+        <button type="button" class="btn btn-xs btn-dark" id="btn-save-unmapped" onclick="submitNewUnmappedNote()">保存备忘</button>
+        <button type="button" class="btn btn-xs" onclick="toggleAddUnmappedForm()">取消</button>
+      </div>`;
+  }
+
+  async function submitNewUnmappedNote() {
+    if (!STATE.projectId) return;
+    const summary = ($('unmapped-new-summary')?.value || '').trim();
+    if (!summary) {
+      toast('请填写补充事实概要');
+      return;
+    }
+    const rawQuote = ($('unmapped-new-quote')?.value || '').trim();
+    const chapterId = $('unmapped-new-chapter')?.value || '';
+    const btn = $('btn-save-unmapped');
+    if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
+    try {
+      const res = await apiFetch(projApi('unmapped-notes'), {
+        method: 'POST',
+        body: {
+          summary,
+          raw_quote: rawQuote,
+          chapter_id: chapterId,
+          source_file: '人工现场踏勘/备忘',
+        },
+      });
+      const created = (res && res.note) || res;
+      if (created && created.id) {
+        STATE.unmappedNotes = [created, ...(STATE.unmappedNotes || [])];
+      } else {
+        await fetchUnmappedNotes();
+      }
+      STATE.unmappedFormOpen = false;
+      renderUnmappedNotesList();
+      toast('✓ 已记录补充事实备忘');
+    } catch (err) {
+      toast(`保存补充事实失败：${err.message}`, 3600);
+      if (btn) { btn.disabled = false; btn.textContent = '保存备忘'; }
+    }
+  }
+
+  async function insertUnmappedNoteToChapter(noteId) {
+    const note = (STATE.unmappedNotes || []).find((n) => n.id === noteId);
+    if (!note) return;
+    const targetCh = note.chapter_id || STATE.activeChapterId;
+    if (targetCh && targetCh !== STATE.activeChapterId) {
+      await loadChapter(targetCh);
+    } else if (STATE.view !== 'editor') {
+      switchView('editor', { skipReload: true });
+    }
+    switchRightTab('assistant');
+    const inp = $('chat-input');
+    const promptTxt = `请将以下补充事实自然融入当前章节合适段落（不覆盖锁定段，严格遵守公文风格）：${note.summary}${note.raw_quote ? `（原文依据：${note.raw_quote}）` : ''}`;
+    if (inp) {
+      inp.value = promptTxt;
+      inp.focus();
+    }
+    toast(`已定位至「${resolveChapterFriendlyTitle(targetCh)}」并填入 AI 副驾提示`);
+  }
+
+  async function archiveUnmappedNote(noteId) {
+    if (!STATE.projectId || !noteId) return;
+    try {
+      const res = await apiFetch(projApi(`unmapped-notes/${encodeURIComponent(noteId)}`), {
+        method: 'PATCH',
+        body: { status: 'archived' },
+      });
+      const updated = (res && res.note) || null;
+      STATE.unmappedNotes = (STATE.unmappedNotes || []).map((n) => (n.id === noteId ? (updated || { ...n, status: 'archived' }) : n));
+      renderUnmappedNotesList();
+      toast('✓ 已标记该条补充事实为「已吸收」');
+    } catch (err) {
+      toast(`更新事实状态失败：${err.message}`, 3500);
+    }
+  }
+
+  function renderUnmappedNotesList() {
+    renderUnmappedAddForm();
+    const box = $('unmapped-notes-list');
+    const pill = $('unmapped-count-pill');
+    const notes = Array.isArray(STATE.unmappedNotes) ? STATE.unmappedNotes : [];
+    const activeCnt = notes.filter((n) => String(n.status || 'active') === 'active').length;
+    if (pill) {
+      pill.textContent = activeCnt > 0 ? `${activeCnt} 条待吸收` : `${notes.length} 条`;
+      pill.className = `pill ${activeCnt > 0 ? 'ok' : 'neutral'}`;
+    }
+    if (!box) return;
+    if (!notes.length) {
+      box.innerHTML = `<div class="empty-hint" style="padding:6px 4px;text-align:left;">用于承接暂未入表的重要背景事实、特批条件或现场踏勘备忘，可一键插入对应章节参考。</div>`;
+      return;
+    }
+    box.innerHTML = notes.map((n) => {
+      const isArch = String(n.status || 'active') !== 'active';
+      const chLbl = n.chapter_id ? resolveChapterFriendlyTitle(n.chapter_id) : '全篇';
+      return `
+        <div class="unmapped-card ${isArch ? 'is-archived' : ''}" data-note-id="${escAttr(n.id)}">
+          <div class="req-head">
+            <strong style="font-size:12px;">${escHtml(n.summary || '')}</strong>
+            <span class="pill ${isArch ? 'green' : 'neutral'}">${isArch ? '已吸收' : '待吸收'}</span>
+          </div>
+          ${n.raw_quote ? `<div class="unmapped-quote">${escHtml(n.raw_quote)}</div>` : ''}
+          <div class="rubric-actions" style="align-items:center;">
+            <span style="font-size:11.5px;color:var(--ink-3);">${escHtml(chLbl)}${n.source_file ? ` · ${escHtml(n.source_file)}` : ''}</span>
+            <button type="button" class="btn btn-xs btn-slate" style="margin-left:auto;" onclick="insertUnmappedNoteToChapter('${escJsArg(n.id)}')">插入对应章参考</button>
+            ${!isArch ? `<button type="button" class="btn btn-xs" onclick="archiveUnmappedNote('${escJsArg(n.id)}')">✓ 已吸收</button>` : ''}
+          </div>
+        </div>`;
+    }).join('');
+  }
+
+  /* ---- Argument Spine Drawer / Modal (🧭 论证脊梁) ---- */
+  function normalizeArgumentSpineResponse(res) {
+    if (!res || typeof res !== 'object') return { spine: null, takeaways: {}, meta: {} };
+    const rec = res.argument_spine || res.record || res;
+    const rawSpine = rec.spine_json ?? rec.spine ?? (Array.isArray(rec.core_theses) ? rec : null);
+    const spine = rawSpine ? safeParseJsonObj(rawSpine, null) : null;
+    const rawTakeaways = rec.takeaways_json ?? rec.takeaways ?? res.takeaways ?? {};
+    const takeaways = safeParseJsonObj(rawTakeaways, {});
+    const meta = {
+      edited_by: rec.edited_by || (spine && spine.edited_by) || 'ai',
+      model: rec.model || '',
+      updated_at: rec.updated_at || rec.created_at || '',
+      status: rec.status || '',
+    };
+    return { spine, takeaways, meta };
+  }
+
+  async function openArgumentSpineModal() {
+    if (!STATE.projectId) {
+      toast('请先选择项目');
+      return;
+    }
+    $('modal-title').textContent = '🧭 写前全篇论证脊梁（核心立论与各章分工边界）';
+    $('modal-body').innerHTML = `<div class="loading-card"><span class="spinner"></span> 正在加载全篇论证脊梁…</div>`;
+    $('modal-foot').innerHTML = `<button type="button" class="btn" onclick="closeModal()">关闭</button>`;
+    openModal({ rt: true });
+
+    try {
+      const res = await apiFetch(projApi('argument-spine'));
+      const parsed = normalizeArgumentSpineResponse(res);
+      STATE.argumentSpine = parsed.spine;
+      STATE.argumentSpineTakeaways = parsed.takeaways || {};
+      STATE.argumentSpineMeta = parsed.meta || {};
+      renderArgumentSpineModal();
+    } catch (err) {
+      $('modal-body').innerHTML = `<div class="info-card">加载论证脊梁失败：${escHtml(err.message)}</div>`;
+    }
+  }
+
+  function renderArgumentSpineModal() {
+    const spine = STATE.argumentSpine;
+    const meta = STATE.argumentSpineMeta || {};
+    const takeaways = STATE.argumentSpineTakeaways || {};
+    $('modal-title').textContent = '🧭 写前全篇论证脊梁（核心立论与各章分工边界）';
+
+    if (!spine || (!Array.isArray(spine.core_theses) && !spine.chapters)) {
+      $('modal-body').innerHTML = `
+        <div class="info-card" style="padding:18px;text-align:center;">
+          <div style="font-size:14px;font-weight:700;margin-bottom:6px;">尚未生成全篇论证脊梁</div>
+          <div style="font-size:12.5px;color:var(--ink-2);line-height:1.6;margin-bottom:14px;">
+            系统将在写作前基于当前核定参数与强条，规划全篇 3–5 条核心立论（core theses）以及第 1–10 章的「必须深化」与「严禁重复」边界，避免各章互相复读概况。
+          </div>
+          <button type="button" class="btn btn-dark" id="btn-spine-init-gen" onclick="regenerateArgumentSpine(true)">✨ 立即规划全篇论证脊梁</button>
+        </div>`;
+      $('modal-foot').innerHTML = `<button type="button" class="btn" onclick="closeModal()">关闭</button>`;
+      return;
+    }
+
+    const isHumanLocked = String(meta.edited_by || '').toLowerCase() === 'human';
+    const theses = Array.isArray(spine.core_theses) ? spine.core_theses : [];
+    const terms = Array.isArray(spine.terminology_locks)
+      ? spine.terminology_locks
+      : (spine.terminology_locks && typeof spine.terminology_locks === 'object'
+        ? Object.entries(spine.terminology_locks).map(([k, v]) => `${resolveFriendlySlotLabel(k)}：${v}`)
+        : []);
+    const chaptersMap = (spine.chapters && typeof spine.chapters === 'object') ? spine.chapters : {};
+    const orderedChapterIds = (STATE.chapters && STATE.chapters.length)
+      ? STATE.chapters.map((c) => c.id)
+      : Object.keys(chaptersMap);
+    Object.keys(chaptersMap).forEach((cid) => {
+      if (!orderedChapterIds.includes(cid)) orderedChapterIds.push(cid);
+    });
+
+    const thesesHtml = theses.map((th, idx) => {
+      const tid = (th && typeof th === 'object' && th.id) ? th.id : `T${idx + 1}`;
+      const text = typeof th === 'string' ? th : String((th && (th.thesis || th.statement || th.text || th.title)) || '');
+      return `
+        <div class="spine-thesis-row" data-thesis-idx="${idx}">
+          <span class="spine-thesis-badge">${escHtml(tid)}</span>
+          <textarea class="spine-thesis-input" id="spine-thesis-input-${idx}" rows="2" oninput="updateSpineThesisDraft(${idx}, this.value)">${escHtml(text)}</textarea>
+          <button type="button" class="btn btn-xs" onclick="removeSpineThesisRow(${idx})" title="移除此条立论">✕</button>
+        </div>`;
+    }).join('');
+
+    const chaptersHtml = orderedChapterIds.map((cid, idx) => {
+      const chSpec = chaptersMap[cid] || {};
+      const mustList = Array.isArray(chSpec.must_elaborate) ? chSpec.must_elaborate : [];
+      const forbidList = Array.isArray(chSpec.forbid_repeat) ? chSpec.forbid_repeat : [];
+      const chTake = takeaways[cid];
+      const takeList = Array.isArray(chTake) ? chTake : (typeof chTake === 'string' && chTake.trim() ? [chTake.trim()] : []);
+      if (!mustList.length && !forbidList.length && !takeList.length) return '';
+      const chTitle = resolveChapterFriendlyTitle(cid);
+      return `
+        <details class="spine-ch-acc" ${idx < 2 ? 'open' : ''}>
+          <summary class="spine-ch-summary">
+            <span>${escHtml(chTitle)}</span>
+            <span style="display:inline-flex;gap:5px;align-items:center;">
+              <span class="pill ok">必须深化 ${mustList.length}</span>
+              <span class="pill neutral">严禁重复 ${forbidList.length}</span>
+            </span>
+          </summary>
+          <div class="spine-ch-cols">
+            <div class="spine-col-box is-must">
+              <div style="font-weight:700;margin-bottom:4px;">必须深化</div>
+              ${mustList.length
+                ? `<ul style="margin:0 0 0 15px;padding:0;">${mustList.map((m) => `<li>${escHtml(typeof m === 'string' ? m : (m.text || m.point || JSON.stringify(m)))}</li>`).join('')}</ul>`
+                : '<span style="color:var(--ink-3);">（无额外指定）</span>'}
+            </div>
+            <div class="spine-col-box is-forbid">
+              <div style="font-weight:700;margin-bottom:4px;color:var(--ink-2);">严禁重复</div>
+              ${forbidList.length
+                ? `<ul style="margin:0 0 0 15px;padding:0;">${forbidList.map((f) => `<li class="spine-forbid-item">${escHtml(typeof f === 'string' ? f : (f.text || f.point || JSON.stringify(f)))}</li>`).join('')}</ul>`
+                : '<span style="color:var(--ink-3);">（无禁忌项）</span>'}
+            </div>
+          </div>
+          ${takeList.length ? `<div class="spine-takeaway-strip"><strong>本章 3 句接力棒：</strong>${escHtml(takeList.join(' '))}</div>` : ''}
+        </details>`;
+    }).filter(Boolean).join('');
+
+    $('modal-body').innerHTML = `
+      <div class="spine-meta-strip" id="spine-meta-strip">
+        <span style="display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap;">
+          <span class="pill ${isHumanLocked ? 'green' : 'ok'}" id="spine-lock-pill">${isHumanLocked ? '🔒 人工已锁定定调（波次写作严格遵循）' : '🤖 AI 规划初稿（微调保存后自动锁定）'}</span>
+          ${meta.model ? `<span class="pill neutral">${escHtml(meta.model)}</span>` : ''}
+        </span>
+        ${meta.updated_at ? `<span style="font-size:11.5px;color:var(--ink-3);">更新于 ${escHtml(formatShortTime(meta.updated_at))}</span>` : ''}
+      </div>
+
+      <div class="br-sec">
+        <div class="br-sec-title">
+          <span>全篇核心立论（可直接行内微调）</span>
+          <button type="button" class="btn btn-xs" id="btn-spine-add-thesis" onclick="addSpineThesisRow()">＋ 新增立论</button>
+        </div>
+        <div id="spine-theses-list">${thesesHtml || '<div class="empty-hint">暂无核心立论，可点击右上角新增。</div>'}</div>
+        ${terms.length ? `<div class="spine-terms-strip"><span style="font-size:11.5px;color:var(--ink-3);font-weight:600;">术语锁定：</span>${terms.map((t) => `<span class="pill neutral">${escHtml(typeof t === 'string' ? t : JSON.stringify(t))}</span>`).join('')}</div>` : ''}
+      </div>
+
+      <div class="br-sec">
+        <div class="br-sec-title"><span>第 1–10 章分工边界（必须深化 vs 严禁重复）</span></div>
+        <div id="spine-chapters-list">${chaptersHtml || '<div class="empty-hint">暂无章节分工边界记录。</div>'}</div>
+      </div>`;
+
+    $('modal-foot').innerHTML = `
+      <button type="button" class="btn" id="btn-spine-regen" style="margin-right:auto;" onclick="regenerateArgumentSpine(true)">↻ 重新规划脊梁</button>
+      <button type="button" class="btn" onclick="closeModal()">关闭</button>
+      <button type="button" class="btn btn-dark" id="btn-spine-save" onclick="saveArgumentSpine()">🔒 保存并人工锁定</button>`;
+  }
+
+  function updateSpineThesisDraft(idx, val) {
+    if (!STATE.argumentSpine || !Array.isArray(STATE.argumentSpine.core_theses)) return;
+    const cur = STATE.argumentSpine.core_theses[idx];
+    if (cur && typeof cur === 'object') {
+      if ('thesis' in cur) cur.thesis = val;
+      else if ('statement' in cur) cur.statement = val;
+      else cur.text = val;
+    } else {
+      STATE.argumentSpine.core_theses[idx] = val;
+    }
+  }
+
+  function addSpineThesisRow() {
+    if (!STATE.argumentSpine) STATE.argumentSpine = { core_theses: [], chapters: {} };
+    if (!Array.isArray(STATE.argumentSpine.core_theses)) STATE.argumentSpine.core_theses = [];
+    const nextIdx = STATE.argumentSpine.core_theses.length + 1;
+    STATE.argumentSpine.core_theses.push({ id: `T${nextIdx}`, thesis: '' });
+    renderArgumentSpineModal();
+    setTimeout(() => $(`spine-thesis-input-${nextIdx - 1}`)?.focus(), 30);
+  }
+
+  function removeSpineThesisRow(idx) {
+    if (!STATE.argumentSpine || !Array.isArray(STATE.argumentSpine.core_theses)) return;
+    STATE.argumentSpine.core_theses.splice(idx, 1);
+    renderArgumentSpineModal();
+  }
+
+  async function saveArgumentSpine() {
+    if (!STATE.projectId || !STATE.argumentSpine) return;
+    const btn = $('btn-spine-save');
+    if (btn) { btn.disabled = true; btn.textContent = '保存锁定中…'; }
+    try {
+      const payloadSpine = { ...STATE.argumentSpine, edited_by: 'human' };
+      const res = await apiFetch(projApi('argument-spine'), {
+        method: 'PATCH',
+        body: {
+          spine_json: payloadSpine,
+          spine: payloadSpine,
+          edited_by: 'human',
+        },
+      });
+      const parsed = normalizeArgumentSpineResponse(res);
+      if (parsed.spine) STATE.argumentSpine = parsed.spine;
+      STATE.argumentSpineMeta = { ...(STATE.argumentSpineMeta || {}), ...(parsed.meta || {}), edited_by: 'human' };
+      renderArgumentSpineModal();
+      toast('✓ 全篇论证脊梁已保存并人工锁定（后续波次写作将严格遵循）', 3800);
+    } catch (err) {
+      toast(`保存论证脊梁失败：${err.message}`, 3800);
+      if (btn) { btn.disabled = false; btn.textContent = '🔒 保存并人工锁定'; }
+    }
+  }
+
+  async function regenerateArgumentSpine(force = true) {
+    if (!STATE.projectId) return;
+    const btn = $('btn-spine-regen') || $('btn-spine-init-gen');
+    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> 规划中…'; }
+    toast('正在基于核定指标与强条规划全篇论证脊梁…', 4500);
+    try {
+      const res = await apiFetch(projApi('argument-spine'), {
+        method: 'POST',
+        body: { force: Boolean(force) },
+      });
+      const parsed = normalizeArgumentSpineResponse(res);
+      STATE.argumentSpine = parsed.spine;
+      STATE.argumentSpineTakeaways = parsed.takeaways || {};
+      STATE.argumentSpineMeta = parsed.meta || { edited_by: 'ai' };
+      renderArgumentSpineModal();
+      toast('✓ 全篇论证脊梁已重新规划完成', 3200);
+    } catch (err) {
+      toast(`规划论证脊梁失败：${err.message}`, 4000);
+      if (btn) { btn.disabled = false; btn.textContent = '↻ 重新规划脊梁'; }
+    }
   }
 
   async function jumpToCommentSuggestion(chapterId, blockId) {
@@ -10590,6 +12032,7 @@
       { sec: 'rubrics', cardId: 'audit-rubrics-card', hasAlert: warnRubrics > 0, defaultOpen: warnRubrics > 0, order: warnRubrics > 0 ? 4 : 10 },
       { sec: 'metamorphic', cardId: 'audit-metamorphic-card', hasAlert: false, defaultOpen: hasMetaResult, order: 14 },
       { sec: 'quality', cardId: 'audit-quality-card', hasAlert: false, defaultOpen: hasQualityEdits, order: 15 },
+      { sec: 'unmapped', cardId: 'audit-unmapped-card', hasAlert: false, defaultOpen: false, order: 16 },
     ];
 
     configs.forEach((cfg) => {
@@ -10758,7 +12201,8 @@
   }
 
   function renderAuditPanel() {
-    renderDocxCommentsList();
+    renderRequirementsAndComments();
+    renderUnmappedNotesList();
     renderMetamorphicResult();
     renderQualityMetrics();
     // (a) V1-V10 Lint
@@ -10872,10 +12316,15 @@
     }
 
     // [UI-03] Smart priority ordering & 1-line collapse for empty/all-green modules
-    const pendingComments = (STATE.importedComments || []).filter((c) => {
+    const openRequirements = (STATE.requirements || []).filter((r) => {
+      const s = String(r.status || 'open').toLowerCase();
+      return s !== 'resolved' && s !== 'wontfix';
+    }).length;
+    const pendingLegacyComments = (STATE.importedComments || []).filter((c) => {
       const s = String(c.status || '').toLowerCase();
       return s !== 'accepted' && s !== 'dismissed';
     }).length;
+    const pendingComments = openRequirements + pendingLegacyComments;
     const warnRubrics = (STATE.rubrics || []).filter((r) => r.status === 'warn' || r.status === 'patch_ready').length;
     const hasMetaResult = Boolean(STATE.metamorphicResult && Array.isArray(STATE.metamorphicResult.cases) && STATE.metamorphicResult.cases.length);
     const hasQualityEdits = Boolean(STATE.qualityMetrics && Number(STATE.qualityMetrics.edited_blocks || 0) > 0);
@@ -11810,7 +13259,7 @@
     $('modal-foot').innerHTML = `
       <button class="btn" onclick="closeModal()">取消</button>
       <button class="btn" onclick="closeModal();openExportSettingsModal()">⚙️ 报批封面与排版设置</button>
-      <button class="btn" onclick="closeModal();triggerDocxCommentsImport()">📥 导入 Word 批注</button>
+      <button class="btn" onclick="closeModal();triggerDocxCommentsImport()">📥 导入修订版 Word (.docx)</button>
       <button class="btn btn-slate" onclick="closeModal();exportDeliverable('xlsx')">📊 导出公式版 Excel</button>
       <button class="btn btn-terra" onclick="closeModal();exportDeliverable('zip')">📦 一键归档包 (.zip)</button>
       <button class="btn btn-dark" onclick="closeModal();exportDeliverable('docx')">⬇ 导出报批 Word (.docx)</button>`;
@@ -12240,13 +13689,17 @@
 
   function openModal(opts = {}) {
     const dlg = $('modal-dialog');
-    if (dlg) dlg.classList.toggle('modal-wide', Boolean(opts && opts.wide));
+    if (dlg) {
+      dlg.classList.toggle('modal-wide', Boolean(opts && opts.wide));
+      dlg.classList.toggle('modal-rt', Boolean(opts && opts.rt));
+    }
     $('modal-bg')?.classList.add('open');
   }
   function closeModal() {
     STATE.preWriteChecklistOpen = false;
     STATE.pendingExportGate = null;
     $('modal-dialog')?.classList.remove('modal-wide');
+    $('modal-dialog')?.classList.remove('modal-rt');
     $('modal-bg')?.classList.remove('open');
   }
 
@@ -13100,6 +14553,33 @@
     toggleNormWatchAlertFilter,
     triggerNormWatchRecheck,
     reloadPacksInNewProjectModal,
+    openWordRoundtripModal,
+    switchRoundtripTab,
+    toggleRoundtripItem,
+    batchToggleRoundtripItems,
+    toggleRoundtripOption,
+    setRoundtripCommentPriority,
+    submitWordRoundtripApply,
+    triggerExcelSemanticImport,
+    handleExcelSemanticSelected,
+    openExcelIngestModal,
+    toggleExcelDiffRow,
+    toggleAllExcelDiffRows,
+    submitExcelCommitDiff,
+    toggleAddRequirementForm,
+    submitNewRequirement,
+    updateRequirementStatus,
+    deleteRequirementItem,
+    toggleAddUnmappedForm,
+    submitNewUnmappedNote,
+    insertUnmappedNoteToChapter,
+    archiveUnmappedNote,
+    openArgumentSpineModal,
+    updateSpineThesisDraft,
+    addSpineThesisRow,
+    removeSpineThesisRow,
+    saveArgumentSpine,
+    regenerateArgumentSpine,
   });
 
   document.addEventListener('DOMContentLoaded', initApp);

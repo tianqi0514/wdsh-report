@@ -5649,6 +5649,230 @@ class WorkbenchDB:
         project_id: str,
         status: Optional[str] = None,
         chapter_id: Optional[str] = None,
+        priority: Optional[str] = None,
+        source_type: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        db_path = self.project_db_path(project_id)
+        if not db_path.exists():
+            return []
+        clauses: List[str] = []
+        params: List[Any] = []
+        if status:
+            clauses.append("status = ?")
+            params.append(str(status))
+        if chapter_id:
+            clauses.append("chapter_id = ?")
+            params.append(str(chapter_id))
+        if priority:
+            clauses.append("priority = ?")
+            params.append(str(priority))
+        if source_type:
+            clauses.append("source_type = ?")
+            params.append(str(source_type))
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._connect(db_path, readonly=True) as conn:
+            rows = conn.execute(
+                f"SELECT * FROM requirements {where} ORDER BY created_at DESC, rowid DESC",
+                tuple(params),
+            ).fetchall()
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            d["version"] = int(d.get("version") or 1)
+            out.append(d)
+        return out
+
+    def get_requirement(self, project_id: str, req_id: str) -> Optional[Dict[str, Any]]:
+        db_path = self.project_db_path(project_id)
+        if not db_path.exists():
+            return None
+        with self._connect(db_path, readonly=True) as conn:
+            row = conn.execute("SELECT * FROM requirements WHERE id = ?", (str(req_id),)).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d["version"] = int(d.get("version") or 1)
+        return d
+
+    def create_requirement(self, project_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
+        content = str(data.get("content") or "").strip()
+        if not content:
+            raise ValueError("requirement content is required")
+        src_type = str(data.get("source_type") or "manual").strip() or "manual"
+        if src_type not in {"docx_comment", "review_memo", "manual", "blind_review", "excel_note"}:
+            src_type = "manual"
+        priority = str(data.get("priority") or "normal").strip().lower()
+        if priority not in {"blocker", "high", "normal", "low"}:
+            priority = "normal"
+        status = str(data.get("status") or "open").strip().lower()
+        if status not in {"open", "drafted", "resolved", "wontfix"}:
+            status = "open"
+        rid = str(data.get("id") or make_id("req")).strip()
+        now = utc_now()
+        db_path = self.project_db_path(project_id)
+        with self._get_lock(db_path):
+            with self._connect(db_path) as conn:
+                conn.execute(
+                    """
+                    INSERT INTO requirements (
+                        id, source_type, source_ref, author, chapter_id, block_id,
+                        content, priority, status, resolution_note, linked_suggestion_id,
+                        version, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                    """,
+                    (
+                        rid,
+                        src_type,
+                        str(data.get("source_ref") or ""),
+                        str(data.get("author") or "审校专家"),
+                        str(data.get("chapter_id") or ""),
+                        str(data.get("block_id") or ""),
+                        content,
+                        priority,
+                        status,
+                        str(data.get("resolution_note") or ""),
+                        str(data.get("linked_suggestion_id") or ""),
+                        now,
+                        now,
+                    ),
+                )
+        self.touch_project(project_id)
+        return self.get_requirement(project_id, rid) or {"id": rid}
+
+    def update_requirement(
+        self,
+        project_id: str,
+        req_id: str,
+        data: Dict[str, Any],
+    ) -> Optional[Dict[str, Any]]:
+        db_path = self.project_db_path(project_id)
+        with self._get_lock(db_path):
+            existing = self.get_requirement(project_id, req_id)
+            if not existing:
+                return None
+            base_version = data.get("base_version")
+            if base_version is not None:
+                expected_ver = int(base_version)
+                current_ver = int(existing.get("version") or 1)
+                if current_ver != expected_ver:
+                    raise VersionConflictError("requirement", str(req_id), expected_ver, current_ver, existing)
+            priority = str(data.get("priority", existing["priority"]) or "normal").strip().lower()
+            if priority not in {"blocker", "high", "normal", "low"}:
+                priority = existing["priority"]
+            status = str(data.get("status", existing["status"]) or "open").strip().lower()
+            if status not in {"open", "drafted", "resolved", "wontfix"}:
+                status = existing["status"]
+            content = str(data.get("content", existing["content"]) or "").strip() or existing["content"]
+            now = utc_now()
+            with self._connect(db_path) as conn:
+                conn.execute(
+                    """
+                    UPDATE requirements SET
+                        source_type = ?,
+                        source_ref = ?,
+                        author = ?,
+                        chapter_id = ?,
+                        block_id = ?,
+                        content = ?,
+                        priority = ?,
+                        status = ?,
+                        resolution_note = ?,
+                        linked_suggestion_id = ?,
+                        version = COALESCE(version, 1) + 1,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        str(data.get("source_type", existing["source_type"]) or existing["source_type"]),
+                        str(data.get("source_ref", existing["source_ref"]) or ""),
+                        str(data.get("author", existing["author"]) or ""),
+                        str(data.get("chapter_id", existing["chapter_id"]) or ""),
+                        str(data.get("block_id", existing["block_id"]) or ""),
+                        content,
+                        priority,
+                        status,
+                        str(data.get("resolution_note", existing["resolution_note"]) or ""),
+                        str(data.get("linked_suggestion_id", existing["linked_suggestion_id"]) or ""),
+                        now,
+                        str(req_id),
+                    ),
+                )
+        self.touch_project(project_id)
+        return self.get_requirement(project_id, req_id)
+
+    def delete_requirement(self, project_id: str, req_id: str) -> bool:
+        db_path = self.project_db_path(project_id)
+        with self._get_lock(db_path):
+            with self._connect(db_path) as conn:
+                cur = conn.execute("DELETE FROM requirements WHERE id = ?", (str(req_id),))
+                deleted = cur.rowcount > 0
+        if deleted:
+            self.touch_project(project_id)
+        return deleted
+
+    def upsert_docx_comment_requirement(
+        self,
+        project_id: str,
+        data: Dict[str, Any],
+    ) -> Tuple[Dict[str, Any], bool]:
+        """Idempotently insert a docx_comment requirement (returns (record, created_bool))."""
+        content = str(data.get("content") or "").strip()
+        if not content:
+            raise ValueError("docx comment requirement content is required")
+        source_ref = str(data.get("source_ref") or "").strip()
+        chapter_id = str(data.get("chapter_id") or "").strip()
+        block_id = str(data.get("block_id") or "").strip()
+        author = str(data.get("author") or "审校专家").strip()
+        db_path = self.project_db_path(project_id)
+        with self._get_lock(db_path):
+            with self._connect(db_path, readonly=True) as conn:
+                row = conn.execute(
+                    """
+                    SELECT * FROM requirements
+                    WHERE source_type = 'docx_comment'
+                      AND chapter_id = ?
+                      AND block_id = ?
+                      AND content = ?
+                      AND (source_ref = ? OR ? = '')
+                    ORDER BY created_at ASC
+                    LIMIT 1
+                    """,
+                    (chapter_id, block_id, content, source_ref, source_ref),
+                ).fetchone()
+            if row:
+                d = dict(row)
+                d["version"] = int(d.get("version") or 1)
+                return d, False
+        created = self.create_requirement(
+            project_id,
+            {
+                "source_type": "docx_comment",
+                "source_ref": source_ref,
+                "author": author,
+                "chapter_id": chapter_id,
+                "block_id": block_id,
+                "content": content,
+                "priority": str(data.get("priority") or "normal"),
+                "status": str(data.get("status") or "open"),
+                "resolution_note": str(data.get("resolution_note") or ""),
+                "linked_suggestion_id": str(data.get("linked_suggestion_id") or ""),
+            },
+        )
+        return created, True
+
+    # ==================== UNMAPPED NOTES (M4) ====================
+
+    def _row_to_unmapped_note(self, row: sqlite3.Row) -> Dict[str, Any]:
+        d = dict(row)
+        d["tags"] = _from_json(d.pop("tags_json", "[]"), [])
+        d["promote_candidate"] = bool(d.get("promote_candidate"))
+        return d
+
+    def list_unmapped_notes(
+        self,
+        project_id: str,
+        status: Optional[str] = None,
+        chapter_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         db_path = self.project_db_path(project_id)
         if not db_path.exists():
@@ -5664,10 +5888,431 @@ class WorkbenchDB:
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         with self._connect(db_path, readonly=True) as conn:
             rows = conn.execute(
-                f"SELECT * FROM requirements {where} ORDER BY created_at DESC, rowid DESC",
+                f"SELECT * FROM unmapped_notes {where} ORDER BY created_at DESC, rowid DESC",
                 tuple(params),
             ).fetchall()
-        return [dict(r) for r in rows]
+        return [self._row_to_unmapped_note(r) for r in rows]
+
+    def get_unmapped_note(self, project_id: str, note_id: str) -> Optional[Dict[str, Any]]:
+        db_path = self.project_db_path(project_id)
+        if not db_path.exists():
+            return None
+        with self._connect(db_path, readonly=True) as conn:
+            row = conn.execute("SELECT * FROM unmapped_notes WHERE id = ?", (str(note_id),)).fetchone()
+        return self._row_to_unmapped_note(row) if row else None
+
+    def create_unmapped_note(self, project_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
+        summary = str(data.get("summary") or "").strip()
+        if not summary:
+            raise ValueError("unmapped note summary is required")
+        nid = str(data.get("id") or make_id("note")).strip()
+        tags = data.get("tags") if isinstance(data.get("tags"), list) else []
+        tags_clean = [str(t).strip() for t in tags if str(t).strip()]
+        status = str(data.get("status") or "active").strip().lower()
+        if status not in {"active", "promoted", "archived"}:
+            status = "active"
+        now = utc_now()
+        db_path = self.project_db_path(project_id)
+        with self._get_lock(db_path):
+            with self._connect(db_path) as conn:
+                conn.execute(
+                    """
+                    INSERT INTO unmapped_notes (
+                        id, source_file, source_page, chapter_id, block_id,
+                        summary, raw_quote, tags_json, promote_candidate, status,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        nid,
+                        str(data.get("source_file") or ""),
+                        str(data.get("source_page") or ""),
+                        str(data.get("chapter_id") or ""),
+                        str(data.get("block_id") or ""),
+                        summary,
+                        str(data.get("raw_quote") or ""),
+                        _to_json(tags_clean),
+                        1 if bool(data.get("promote_candidate")) else 0,
+                        status,
+                        now,
+                        now,
+                    ),
+                )
+        self.touch_project(project_id)
+        return self.get_unmapped_note(project_id, nid) or {"id": nid}
+
+    def update_unmapped_note(
+        self,
+        project_id: str,
+        note_id: str,
+        data: Dict[str, Any],
+    ) -> Optional[Dict[str, Any]]:
+        db_path = self.project_db_path(project_id)
+        with self._get_lock(db_path):
+            existing = self.get_unmapped_note(project_id, note_id)
+            if not existing:
+                return None
+            summary = str(data.get("summary", existing["summary"]) or "").strip() or existing["summary"]
+            tags_raw = data.get("tags", existing.get("tags") or [])
+            tags_clean = [str(t).strip() for t in (tags_raw if isinstance(tags_raw, list) else []) if str(t).strip()]
+            promote_candidate = (
+                (1 if bool(data["promote_candidate"]) else 0)
+                if "promote_candidate" in data
+                else (1 if existing.get("promote_candidate") else 0)
+            )
+            status = str(data.get("status", existing.get("status") or "active") or "active").strip().lower()
+            if status not in {"active", "promoted", "archived"}:
+                status = existing.get("status") or "active"
+            now = utc_now()
+            with self._connect(db_path) as conn:
+                conn.execute(
+                    """
+                    UPDATE unmapped_notes SET
+                        source_file = ?,
+                        source_page = ?,
+                        chapter_id = ?,
+                        block_id = ?,
+                        summary = ?,
+                        raw_quote = ?,
+                        tags_json = ?,
+                        promote_candidate = ?,
+                        status = ?,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        str(data.get("source_file", existing.get("source_file") or "")),
+                        str(data.get("source_page", existing.get("source_page") or "")),
+                        str(data.get("chapter_id", existing.get("chapter_id") or "")),
+                        str(data.get("block_id", existing.get("block_id") or "")),
+                        summary,
+                        str(data.get("raw_quote", existing.get("raw_quote") or "")),
+                        _to_json(tags_clean),
+                        promote_candidate,
+                        status,
+                        now,
+                        str(note_id),
+                    ),
+                )
+        self.touch_project(project_id)
+        return self.get_unmapped_note(project_id, note_id)
+
+    def delete_unmapped_note(self, project_id: str, note_id: str) -> bool:
+        db_path = self.project_db_path(project_id)
+        with self._get_lock(db_path):
+            with self._connect(db_path) as conn:
+                cur = conn.execute("DELETE FROM unmapped_notes WHERE id = ?", (str(note_id),))
+                deleted = cur.rowcount > 0
+        if deleted:
+            self.touch_project(project_id)
+        return deleted
+
+    # ==================== ARGUMENT SPINES (M3) ====================
+
+    def _row_to_argument_spine(self, row: sqlite3.Row) -> Dict[str, Any]:
+        d = dict(row)
+        spine_obj = _from_json(d.get("spine_json", "{}"), {})
+        takeaways_obj = _from_json(d.get("takeaways_json", "{}"), {})
+        d["version"] = int(d.get("version") or 1)
+        d["spine"] = spine_obj if isinstance(spine_obj, dict) else {}
+        d["spine_json"] = d["spine"]
+        d["takeaways"] = takeaways_obj if isinstance(takeaways_obj, dict) else {}
+        d["takeaways_json"] = d["takeaways"]
+        return d
+
+    def get_argument_spine(self, project_id: str) -> Optional[Dict[str, Any]]:
+        db_path = self.project_db_path(project_id)
+        if not db_path.exists():
+            return None
+        with self._connect(db_path, readonly=True) as conn:
+            row = conn.execute(
+                "SELECT * FROM argument_spines ORDER BY version DESC, updated_at DESC LIMIT 1"
+            ).fetchone()
+        return self._row_to_argument_spine(row) if row else None
+
+    def upsert_argument_spine(
+        self,
+        project_id: str,
+        data: Dict[str, Any],
+        force: bool = False,
+    ) -> Dict[str, Any]:
+        db_path = self.project_db_path(project_id)
+        proj = self.get_project(project_id) or {}
+        incoming_edited_by = str(data.get("edited_by") or "ai").strip().lower()
+        if incoming_edited_by not in {"ai", "human"}:
+            incoming_edited_by = "ai"
+
+        raw_spine = data.get("spine") if "spine" in data else data.get("spine_json")
+        if isinstance(raw_spine, str):
+            spine_obj = _from_json(raw_spine, {})
+        elif isinstance(raw_spine, dict):
+            spine_obj = raw_spine
+        else:
+            spine_obj = None
+
+        raw_takeaways = data.get("takeaways") if "takeaways" in data else data.get("takeaways_json")
+        if isinstance(raw_takeaways, str):
+            takeaways_obj = _from_json(raw_takeaways, {})
+        elif isinstance(raw_takeaways, dict):
+            takeaways_obj = raw_takeaways
+        else:
+            takeaways_obj = None
+
+        with self._get_lock(db_path):
+            existing = self.get_argument_spine(project_id)
+            now = utc_now()
+
+            # Protect human-edited spine from accidental AI overwrite unless force=True
+            if (
+                existing
+                and existing.get("edited_by") == "human"
+                and incoming_edited_by != "human"
+                and not force
+            ):
+                if takeaways_obj is not None:
+                    merged_tk = dict(existing.get("takeaways") or {})
+                    merged_tk.update(takeaways_obj)
+                    with self._connect(db_path) as conn:
+                        conn.execute(
+                            "UPDATE argument_spines SET takeaways_json = ?, updated_at = ? WHERE id = ?",
+                            (_to_json(merged_tk), now, existing["id"]),
+                        )
+                    saved = self.get_argument_spine(project_id) or existing
+                else:
+                    saved = existing
+                saved["preserved_human_edit"] = True
+                return saved
+
+            sid = str(data.get("id") or (existing["id"] if existing else f"spine_{project_id}"))
+            final_spine = spine_obj if spine_obj is not None else (existing.get("spine") if existing else {})
+            if takeaways_obj is not None:
+                merged_tk = dict(existing.get("takeaways") or {}) if existing else {}
+                merged_tk.update(takeaways_obj)
+            else:
+                merged_tk = dict(existing.get("takeaways") or {}) if existing else {}
+            pack_id = str(data.get("pack_id") or (existing.get("pack_id") if existing else "") or proj.get("pack_id") or "edu-school")
+            model = str(data.get("model") or (existing.get("model") if existing else ""))
+            input_hash = str(data.get("input_hash") or (existing.get("input_hash") if existing else ""))
+            source_slots_hash = str(data.get("source_slots_hash") or (existing.get("source_slots_hash") if existing else ""))
+            status = str(data.get("status") or ("confirmed" if incoming_edited_by == "human" else "draft")).strip().lower()
+            if status not in {"draft", "confirmed", "stale"}:
+                status = "draft"
+
+            with self._connect(db_path) as conn:
+                conn.execute(
+                    """
+                    INSERT INTO argument_spines (
+                        id, project_id, pack_id, version, model, spine_json, takeaways_json,
+                        input_hash, source_slots_hash, edited_by, status, created_at, updated_at
+                    ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        pack_id = excluded.pack_id,
+                        version = COALESCE(argument_spines.version, 1) + 1,
+                        model = excluded.model,
+                        spine_json = excluded.spine_json,
+                        takeaways_json = excluded.takeaways_json,
+                        input_hash = excluded.input_hash,
+                        source_slots_hash = excluded.source_slots_hash,
+                        edited_by = excluded.edited_by,
+                        status = excluded.status,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        sid,
+                        str(project_id),
+                        pack_id,
+                        model,
+                        _to_json(final_spine),
+                        _to_json(merged_tk),
+                        input_hash,
+                        source_slots_hash,
+                        incoming_edited_by,
+                        status,
+                        now,
+                        now,
+                    ),
+                )
+        self.touch_project(project_id)
+        return self.get_argument_spine(project_id) or {"id": sid, "spine": final_spine, "takeaways": merged_tk}
+
+    def update_chapter_takeaways(
+        self,
+        project_id: str,
+        chapter_id: str,
+        takeaway_data: Any,
+    ) -> Dict[str, Any]:
+        """Store/update a chapter's 3-sentence takeaway baton without disturbing human-edited spine."""
+        cid = str(chapter_id or "").strip()
+        if not cid:
+            raise ValueError("chapter_id is required")
+        existing = self.get_argument_spine(project_id)
+        if not existing:
+            return self.upsert_argument_spine(
+                project_id,
+                {"spine": {}, "takeaways": {cid: takeaway_data}, "edited_by": "ai", "status": "draft"},
+            )
+        db_path = self.project_db_path(project_id)
+        with self._get_lock(db_path):
+            cur = self.get_argument_spine(project_id) or existing
+            merged_tk = dict(cur.get("takeaways") or {})
+            merged_tk[cid] = takeaway_data
+            now = utc_now()
+            with self._connect(db_path) as conn:
+                conn.execute(
+                    "UPDATE argument_spines SET takeaways_json = ?, updated_at = ? WHERE id = ?",
+                    (_to_json(merged_tk), now, cur["id"]),
+                )
+        return self.get_argument_spine(project_id) or cur
+
+    # ==================== EXPORT SNAPSHOTS (M4) ====================
+
+    def _row_to_export_snapshot(self, row: sqlite3.Row) -> Dict[str, Any]:
+        d = dict(row)
+        d["blocks"] = _from_json(d.pop("blocks_json", "[]"), [])
+        d["tables"] = _from_json(d.pop("tables_json", "[]"), [])
+        d["slots_digest"] = _from_json(d.pop("slots_digest_json", "{}"), {})
+        return d
+
+    def create_export_snapshot(self, project_id: str, snapshot: Dict[str, Any]) -> Dict[str, Any]:
+        eid = str(snapshot.get("export_id") or make_id("exp")).strip()
+        now = utc_now()
+        db_path = self.project_db_path(project_id)
+        blocks = snapshot.get("blocks") if isinstance(snapshot.get("blocks"), list) else []
+        tables = snapshot.get("tables") if isinstance(snapshot.get("tables"), list) else []
+        slots_digest = snapshot.get("slots_digest") if isinstance(snapshot.get("slots_digest"), dict) else {}
+        with self._get_lock(db_path):
+            with self._connect(db_path) as conn:
+                conn.execute(
+                    """
+                    INSERT INTO export_snapshots (
+                        export_id, export_mode, state_snapshot_id, filename,
+                        blocks_json, tables_json, slots_digest_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(export_id) DO UPDATE SET
+                        export_mode = excluded.export_mode,
+                        state_snapshot_id = excluded.state_snapshot_id,
+                        filename = excluded.filename,
+                        blocks_json = excluded.blocks_json,
+                        tables_json = excluded.tables_json,
+                        slots_digest_json = excluded.slots_digest_json,
+                        created_at = excluded.created_at
+                    """,
+                    (
+                        eid,
+                        str(snapshot.get("export_mode") or "clean"),
+                        str(snapshot.get("state_snapshot_id") or ""),
+                        str(snapshot.get("filename") or ""),
+                        _to_json(blocks),
+                        _to_json(tables),
+                        _to_json(slots_digest),
+                        now,
+                    ),
+                )
+        return self.get_export_snapshot(project_id, eid) or {"export_id": eid}
+
+    def get_export_snapshot(self, project_id: str, export_id: str) -> Optional[Dict[str, Any]]:
+        db_path = self.project_db_path(project_id)
+        if not db_path.exists():
+            return None
+        with self._connect(db_path, readonly=True) as conn:
+            row = conn.execute(
+                "SELECT * FROM export_snapshots WHERE export_id = ?",
+                (str(export_id),),
+            ).fetchone()
+        return self._row_to_export_snapshot(row) if row else None
+
+    def get_latest_export_snapshot(self, project_id: str) -> Optional[Dict[str, Any]]:
+        db_path = self.project_db_path(project_id)
+        if not db_path.exists():
+            return None
+        with self._connect(db_path, readonly=True) as conn:
+            row = conn.execute(
+                "SELECT * FROM export_snapshots ORDER BY created_at DESC, rowid DESC LIMIT 1"
+            ).fetchone()
+        return self._row_to_export_snapshot(row) if row else None
+
+    def list_export_snapshots(self, project_id: str, limit: int = 20) -> List[Dict[str, Any]]:
+        db_path = self.project_db_path(project_id)
+        if not db_path.exists():
+            return []
+        lim = max(1, min(int(limit or 20), 100))
+        with self._connect(db_path, readonly=True) as conn:
+            rows = conn.execute(
+                "SELECT * FROM export_snapshots ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                (lim,),
+            ).fetchall()
+        return [self._row_to_export_snapshot(r) for r in rows]
+
+    # ==================== EXCEL HEADER MAPPINGS (M4) ====================
+
+    def get_excel_header_mapping(
+        self,
+        project_id: str,
+        header_fingerprint: str,
+    ) -> Optional[Dict[str, Any]]:
+        db_path = self.project_db_path(project_id)
+        if not db_path.exists():
+            return None
+        with self._connect(db_path, readonly=True) as conn:
+            row = conn.execute(
+                "SELECT * FROM excel_header_mappings WHERE header_fingerprint = ?",
+                (str(header_fingerprint),),
+            ).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d["mapping"] = _from_json(d.pop("mapping_json", "{}"), {})
+        return d
+
+    def list_excel_header_mappings(self, project_id: str) -> List[Dict[str, Any]]:
+        db_path = self.project_db_path(project_id)
+        if not db_path.exists():
+            return []
+        with self._connect(db_path, readonly=True) as conn:
+            rows = conn.execute(
+                "SELECT * FROM excel_header_mappings ORDER BY updated_at DESC"
+            ).fetchall()
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            d["mapping"] = _from_json(d.pop("mapping_json", "{}"), {})
+            out.append(d)
+        return out
+
+    def upsert_excel_header_mapping(
+        self,
+        project_id: str,
+        header_fingerprint: str,
+        table_name: str,
+        mapping: Dict[str, Any],
+        confirmed_by: str = "human",
+    ) -> Dict[str, Any]:
+        fp = str(header_fingerprint or "").strip()
+        if not fp:
+            raise ValueError("header_fingerprint is required")
+        now = utc_now()
+        db_path = self.project_db_path(project_id)
+        with self._get_lock(db_path):
+            with self._connect(db_path) as conn:
+                conn.execute(
+                    """
+                    INSERT INTO excel_header_mappings (
+                        header_fingerprint, table_name, mapping_json, confirmed_by, updated_at
+                    ) VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(header_fingerprint) DO UPDATE SET
+                        table_name = excluded.table_name,
+                        mapping_json = excluded.mapping_json,
+                        confirmed_by = excluded.confirmed_by,
+                        updated_at = excluded.updated_at
+                    """,
+                    (fp, str(table_name or ""), _to_json(mapping or {}), str(confirmed_by or "human"), now),
+                )
+        return self.get_excel_header_mapping(project_id, fp) or {
+            "header_fingerprint": fp,
+            "table_name": str(table_name or ""),
+            "mapping": mapping or {},
+            "confirmed_by": str(confirmed_by or "human"),
+        }
 
     def list_norm_watch_status(self, pack_id: Optional[str] = None) -> List[Dict[str, Any]]:
         with self._connect(self.config.meta_db_path, readonly=True) as conn:

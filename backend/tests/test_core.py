@@ -5979,6 +5979,589 @@ norms:
             shutil.rmtree(iso_root, ignore_errors=True)
             pack_registry.reload_packs(self.cfg)
 
+    def test_v100_m3_m4_roundtrip_excel_ingest_v11_spine_and_governance(self) -> None:
+        """M3 + M4 (v1.0.0) end-to-end verification covering T6-T11, T14, V11, ratio % chip,
+        argument-spine, requirements/export-readiness blocker, unmapped-notes, anti-WPS docx_roundtrip,
+        universal excel_ingest + hidden _semantic_key, and 30 gold_snippets CI guard."""
+        import base64
+        import re
+        import openpyxl
+
+        from backend import docx_roundtrip, excel_exporter, excel_ingest
+
+        # 1. Ratio % chip display fix (Gate 1 UX fix: 0.05 -> '5 %', while *_pct preserves percentage points)
+        self.assertEqual(
+            calc_mod.format_slot_display({"value": 0.05, "unit": "%", "status": "confirmed"}, "reserve_rate"),
+            "5 %",
+        )
+        self.assertEqual(
+            calc_mod.format_slot_display({"value": 0.60, "unit": "%", "status": "confirmed"}, "renewable_ratio"),
+            "60 %",
+        )
+        self.assertEqual(
+            calc_mod.format_slot_display({"value": 6.2, "unit": "%", "status": "confirmed"}, "admin_land_ratio_pct"),
+            "6.2 %",
+        )
+        self.assertEqual(
+            calc_mod.format_slot_display({"value": 0.8, "unit": "%", "status": "confirmed"}, "admin_land_ratio_pct"),
+            "0.8 %",
+        )
+
+        # 2. V11 cliché rules & HTML text-node-safe cleaner (honoring allow_context & chip protection)
+        self.assertGreaterEqual(len(verify_mod.V11_CLICHE_RULES), 20)
+        sample_html = (
+            '<p>综上所述，本项目总建筑面积 <span class="slot-chip" data-slot-key="total_area">27,428 m²</span> '
+            '全方位赋能区域教育，完美解决学位缺口；经实测验证达到国际领先标准，'
+            '但未经验证声称世界一流须改写。<span class="cite-pill" data-ref-id="304-2023">发改投资规〔2023〕304号</span></p>'
+        )
+        cleaned_html, v11_hits = verify_mod.clean_v11_cliches_in_html(sample_html)
+        hit_terms = {h["term"] for h in v11_hits}
+        self.assertIn("综上所述", hit_terms)
+        self.assertIn("全方位赋能", hit_terms)
+        self.assertIn("完美解决", hit_terms)
+        self.assertIn("世界一流", hit_terms)
+        self.assertNotIn("国际领先", hit_terms)  # protected by allow_context ("实测")
+        self.assertIn('<span class="slot-chip" data-slot-key="total_area">27,428 m²</span>', cleaned_html)
+        self.assertIn('<span class="cite-pill" data-ref-id="304-2023">发改投资规〔2023〕304号</span>', cleaned_html)
+        self.assertIn("国际领先", cleaned_html)
+        self.assertNotIn("综上所述", cleaned_html)
+        self.assertNotIn("完美解决", cleaned_html)
+
+        # 3. CI Guard: 30 desensitized gold_snippets across 3 packs (zero residual 4+ digit numbers)
+        packs_root = Path(self.cfg.packs_dir)
+        snippet_files: List[Path] = []
+        for pk in ("edu-school", "hospital", "industrial-park"):
+            gdir = packs_root / pk / "gold_snippets"
+            self.assertTrue(gdir.exists(), f"Missing gold_snippets dir for {pk}")
+            for ch_i in range(1, 11):
+                sf = gdir / f"ch{ch_i:02d}.md"
+                self.assertTrue(sf.exists(), f"Missing {sf}")
+                txt = sf.read_text(encoding="utf-8")
+                self.assertGreater(len(txt.strip()), 80, f"Empty gold snippet: {sf}")
+                cleaned_txt = re.sub(r"(?:GB/T|GB|DB\d+|JGJ/T|JGJ|CJJ|CECA/GC|建标)\s*[0-9A-Za-z/\-\.]+", "", txt)
+                cleaned_txt = re.sub(r"[〔\[（(]?(?:19|20)\d{2}[〕\]）)]?年?", "", cleaned_txt)
+                residual_4digit = re.findall(r"\d{4,}(?:\.\d+)?", cleaned_txt)
+                self.assertEqual(residual_4digit, [], f"Residual 4-digit numbers in {sf}: {residual_4digit}")
+                snippet_files.append(sf)
+        self.assertEqual(len(snippet_files), 30)
+
+        # 4. T14 proof_ledger zero-anchor-leak check (if proof_ledger module is present)
+        try:
+            from backend import proof_ledger
+
+            raw_p = "<p>本项目按核定规模推进〔T1〕，地勘承载力暂缺〔GAP-geotech_bearing〕。</p>"
+            stripped_p, meta_p = proof_ledger.extract_and_strip_anchors(raw_p)
+            self.assertEqual(proof_ledger.check_zero_proof_anchor_leak(stripped_p), [])
+            self.assertIn("T1", meta_p.get("thesis_ids", []))
+            self.assertIn("geotech_bearing", meta_p.get("gap_keys", []))
+        except ImportError:
+            pass
+
+        # Spin up isolated HTTP server on demo project for full M3 + M4 API roundtrip
+        iso_root = Path(tempfile.mkdtemp(prefix="w1212_v100_"))
+        try:
+            iso_cfg = load_config(
+                {
+                    "data_dir": str(iso_root / "data"),
+                    "projects_dir": str(iso_root / "projects"),
+                    "packs_dir": str(self.cfg.packs_dir),
+                    "mock_dir": str(self.cfg.mock_dir),
+                    "static_dir": str(self.cfg.static_dir),
+                    "host": "127.0.0.1",
+                    "port": 0,
+                }
+            )
+            server = create_server(iso_cfg, ai_engine=self.ai, auto_seed_demo=True)
+            iso_db = server.app.db  # type: ignore[attr-defined]
+            port = server.server_address[1]
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            base = f"http://127.0.0.1:{port}"
+
+            def _req(method: str, path: str, payload: Any = None) -> Tuple[int, Dict[str, Any]]:
+                data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+                hdrs = {"Content-Type": "application/json"} if payload is not None else {}
+                rq = urllib.request.Request(f"{base}{path}", data=data, headers=hdrs, method=method)
+                try:
+                    with urllib.request.urlopen(rq, timeout=20) as resp:
+                        return resp.status, json.loads(resp.read().decode("utf-8"))
+                except urllib.error.HTTPError as e:
+                    return e.code, json.loads(e.read().decode("utf-8"))
+
+            try:
+                pid = "liangma-demo"
+
+                # 5. V11 Lint + V7 Lock-safe Auto-fix via live blocks
+                iso_db.upsert_block(
+                    pid,
+                    {
+                        "id": "blk_v11_unlocked",
+                        "chapter_id": "ch02",
+                        "seq": 90,
+                        "title": "2.9 去AI味测试未锁段",
+                        "stage": "ready",
+                        "owner": "ai",
+                        "locked": False,
+                        "html_content": "<p>综上所述，本项目全方位赋能区域发展。</p>",
+                    },
+                )
+                locked_v11_html = "<p>总而言之，本方案完美解决交通组织问题。</p>"
+                iso_db.upsert_block(
+                    pid,
+                    {
+                        "id": "blk_v11_locked",
+                        "chapter_id": "ch02",
+                        "seq": 91,
+                        "title": "2.10 去AI味测试锁定段",
+                        "stage": "ready",
+                        "owner": "human",
+                        "locked": True,
+                        "html_content": locked_v11_html,
+                    },
+                )
+                lint_res = verify_mod.run_lint(iso_db, pid, persist=True)
+                v11_findings = [f for f in lint_res["findings"] if f["rule_id"] == "V11"]
+                self.assertGreaterEqual(len(v11_findings), 4)
+                fix_res = verify_mod.fix_lint_issues(iso_db, pid, respect_lock=True)
+                self.assertGreater(fix_res["fixed_count"], 0)
+                self.assertNotIn("综上所述", iso_db.get_block(pid, "blk_v11_unlocked")["html_content"])
+                self.assertNotIn("全方位赋能", iso_db.get_block(pid, "blk_v11_unlocked")["html_content"])
+                # V7 protection: locked block NOT overwritten, red-green suggestion attached instead!
+                blk_l = iso_db.get_block(pid, "blk_v11_locked")
+                self.assertEqual(blk_l["html_content"], locked_v11_html)
+                self.assertIsNotNone(blk_l["suggestion"])
+                self.assertEqual(blk_l["suggestion"]["source"], "lint_fix")
+                # Clean up synthetic test blocks so roundtrip stays crisp
+                iso_db.delete_block(pid, "blk_v11_unlocked")
+                iso_db.upsert_block(pid, {"id": "blk_v11_locked", "locked": False})
+                iso_db.delete_block(pid, "blk_v11_locked")
+
+                # 6. Argument Spine API (GET / POST / PATCH human protection + chapter takeaways)
+                st_g0, sp_g0 = _req("GET", f"/api/projects/{pid}/argument-spine")
+                self.assertEqual(st_g0, 200)
+                self.assertIsNone(sp_g0["spine"])
+
+                st_p1, sp_p1 = _req("POST", f"/api/projects/{pid}/argument-spine", {"force": False})
+                self.assertEqual(st_p1, 200)
+                self.assertTrue(sp_p1["spine"]["core_theses"])
+                self.assertEqual(sp_p1["argument_spine"]["edited_by"], "ai")
+
+                human_spine = dict(sp_p1["spine"])
+                human_spine["core_theses"] = [{"id": "T1", "thesis": "人工锁定核心主线：严格控制造价与绿建三星双达标。"}]
+                st_pa, sp_pa = _req("PATCH", f"/api/projects/{pid}/argument-spine", {"spine": human_spine})
+                self.assertEqual(st_pa, 200)
+                self.assertEqual(sp_pa["argument_spine"]["edited_by"], "human")
+
+                # Subsequent non-forced POST must preserve human-edited spine!
+                st_p2, sp_p2 = _req("POST", f"/api/projects/{pid}/argument-spine", {"force": False})
+                self.assertEqual(st_p2, 200)
+                self.assertTrue(sp_p2["preserved_human_edit"])
+                self.assertIn("人工锁定核心主线", sp_p2["spine"]["core_theses"][0]["thesis"])
+
+                iso_db.update_chapter_takeaways(pid, "ch01", ["建设24班中学满足片区学位需求。"])
+                sp_after_tk = iso_db.get_argument_spine(pid)
+                self.assertEqual(sp_after_tk["edited_by"], "human")
+                self.assertIn("ch01", sp_after_tk["takeaways"])
+
+                # 7. Requirements CRUD + 409 conflict + export-readiness blocker gate + Unmapped Notes CRUD
+                st_er0, er0 = _req("GET", f"/api/projects/{pid}/export-readiness")
+                self.assertEqual(st_er0, 200)
+                base_req_blockers = er0["open_blocker_requirements"]
+
+                st_rc, rc = _req(
+                    "POST",
+                    f"/api/projects/{pid}/requirements",
+                    {
+                        "content": "必须补充古树避让保护专项措施及费用来源",
+                        "chapter_id": "ch04",
+                        "priority": "blocker",
+                        "source_type": "manual",
+                        "author": "发改评审组",
+                    },
+                )
+                self.assertEqual(st_rc, 200)
+                req_id = rc["requirement"]["id"]
+                self.assertEqual(rc["requirement"]["version"], 1)
+
+                st_er1, er1 = _req("GET", f"/api/projects/{pid}/export-readiness")
+                self.assertEqual(st_er1, 200)
+                self.assertEqual(er1["open_blocker_requirements"], base_req_blockers + 1)
+
+                # Stale base_version -> 409 VERSION_CONFLICT
+                st_r409, r409 = _req(
+                    "PATCH",
+                    f"/api/projects/{pid}/requirements/{req_id}",
+                    {"status": "resolved", "base_version": 99},
+                )
+                self.assertEqual(st_r409, 409)
+                self.assertEqual(r409["code"], "VERSION_CONFLICT")
+
+                # Valid base_version -> resolved clears export blocker
+                st_ru, ru = _req(
+                    "PATCH",
+                    f"/api/projects/{pid}/requirements/{req_id}",
+                    {"status": "resolved", "resolution_note": "已在第4章4.2节补充古树避让方案", "base_version": 1},
+                )
+                self.assertEqual(st_ru, 200)
+                self.assertEqual(ru["requirement"]["status"], "resolved")
+                self.assertEqual(ru["requirement"]["version"], 2)
+
+                st_er2, er2 = _req("GET", f"/api/projects/{pid}/export-readiness")
+                self.assertEqual(st_er2, 200)
+                self.assertEqual(er2["open_blocker_requirements"], base_req_blockers)
+
+                st_rd, rd = _req("DELETE", f"/api/projects/{pid}/requirements/{req_id}")
+                self.assertEqual(st_rd, 200)
+                self.assertTrue(rd["deleted"])
+
+                # Unmapped notes CRUD
+                st_nc, nc = _req(
+                    "POST",
+                    f"/api/projects/{pid}/unmapped-notes",
+                    {
+                        "summary": "用地东南角存在2株二级古槐需避让5米",
+                        "raw_quote": "园林局踏勘纪要第2条",
+                        "chapter_id": "ch04",
+                        "source_file": "踏勘纪要.pdf",
+                        "tags": ["古树", "踏勘"],
+                        "promote_candidate": True,
+                    },
+                )
+                self.assertEqual(st_nc, 200)
+                note_id = nc["note"]["id"]
+                self.assertTrue(nc["note"]["promote_candidate"])
+
+                st_nl, nl = _req("GET", f"/api/projects/{pid}/unmapped-notes")
+                self.assertEqual(st_nl, 200)
+                self.assertTrue(any(n["id"] == note_id for n in nl["notes"]))
+
+                st_nu, nu = _req("PATCH", f"/api/projects/{pid}/unmapped-notes/{note_id}", {"status": "archived"})
+                self.assertEqual(st_nu, 200)
+                self.assertEqual(nu["note"]["status"], "archived")
+
+                st_nd, nd = _req("DELETE", f"/api/projects/{pid}/unmapped-notes/{note_id}")
+                self.assertEqual(st_nd, 200)
+                self.assertTrue(nd["deleted"])
+
+                # 8. T9 + T10: External Word Roundtrip (Export Snapshot + WPS Tracking-OFF + Keywords Stripped!)
+                # Ensure 1 locked block (blk_ch01_1) and 1 unlocked block (blk_ch02_1)
+                iso_db.upsert_block(pid, {"id": "blk_ch01_1", "locked": True, "locked_by": "human"})
+                iso_db.upsert_block(pid, {"id": "blk_ch02_1", "locked": False})
+                orig_locked_html = iso_db.get_block(pid, "blk_ch01_1")["html_content"]
+
+                exp_fname, exp_bytes = exporter.build_report_docx(iso_db, pid, export_mode="clean")
+                self.assertTrue(exp_fname.endswith(".docx"))
+                latest_snap = iso_db.get_latest_export_snapshot(pid)
+                self.assertIsNotNone(latest_snap)
+                self.assertGreater(len(latest_snap["blocks"]), 3)
+                self.assertGreater(len(latest_snap["tables"]), 1)
+
+                # Verify core_properties.keywords has lightweight export_id hint before simulating WPS strip
+                doc_check = docx.Document(io.BytesIO(exp_bytes))
+                self.assertIn(f"w1212_export_id={latest_snap['export_id']}", doc_check.core_properties.keywords or "")
+
+                # Simulate harsh WPS edit WITHOUT tracked changes & WITH keywords stripped:
+                # - Edit 2 prose sections (locked blk_ch01_1 + unlocked blk_ch02_1)
+                # - Change eng_cost numeric value in appendix slot table (19,669.96 -> 21,500.00)
+                # - Attach 3 external Word comments (1 blocker + 2 normal/high)
+                doc_edit = docx.Document(io.BytesIO(exp_bytes))
+                doc_edit.core_properties.keywords = ""  # simulate WPS stripping keywords!
+                ch01_edited_p = None
+                ch02_edited_p = None
+                ch03_anchor_p = None
+                cur_h2 = ""
+                for p in doc_edit.paragraphs:
+                    st_name = (p.style.name or "").lower() if p.style else ""
+                    txt = p.text.strip()
+                    if not txt:
+                        continue
+                    if "heading 2" in st_name:
+                        cur_h2 = txt
+                        continue
+                    if cur_h2.startswith("1.1") and ch01_edited_p is None:
+                        p.text = txt + "（专家WPS外改补充：明确本项目纳入朝阳区2026年重点民生工程清单。）"
+                        ch01_edited_p = p
+                    elif cur_h2.startswith("2.1") and ch02_edited_p is None:
+                        p.text = txt + "（专家WPS外改补充：核增片区学位缺口动态预测说明。）"
+                        ch02_edited_p = p
+                    elif cur_h2.startswith("3.1") and ch03_anchor_p is None:
+                        ch03_anchor_p = p
+                self.assertIsNotNone(ch01_edited_p)
+                self.assertIsNotNone(ch02_edited_p)
+
+                # Modify eng_cost inside Appendix Table 1 ("指标名称" == "工程费用")
+                tbl_modified = False
+                for tbl in doc_edit.tables:
+                    if not tbl.rows:
+                        continue
+                    hdrs = [c.text.strip() for c in tbl.rows[0].cells]
+                    if "指标名称" in hdrs and "当前值" in hdrs:
+                        lbl_i = hdrs.index("指标名称")
+                        val_i = hdrs.index("当前值")
+                        for row in tbl.rows[1:]:
+                            if row.cells[lbl_i].text.strip() in {"工程费用", "建安工程费"}:
+                                row.cells[val_i].text = "21,500"
+                                tbl_modified = True
+                                break
+                self.assertTrue(tbl_modified, "Failed to locate eng_cost row in exported Word appendix table")
+
+                # Anchor 3 external comments
+                exporter._anchor_ooxml_comment_to_paragraph(ch01_edited_p, "0", anchor_text=ch01_edited_p.text[:15])
+                exporter._anchor_ooxml_comment_to_paragraph(ch02_edited_p, "1", anchor_text=ch02_edited_p.text[:15])
+                if ch03_anchor_p is not None:
+                    exporter._anchor_ooxml_comment_to_paragraph(ch03_anchor_p, "2", anchor_text=ch03_anchor_p.text[:15])
+                else:
+                    exporter._anchor_ooxml_comment_to_paragraph(ch02_edited_p, "2", anchor_text=ch02_edited_p.text[-15:])
+                buf_rt = io.BytesIO()
+                doc_edit.save(buf_rt)
+                revised_docx_bytes = exporter._inject_word_comments_part(
+                    buf_rt.getvalue(),
+                    [
+                        {"id": "0", "author": "王总工", "initials": "王", "date": "2026-12-17T08:00:00Z", "lines": ["必须核实古树保护范围红线并补充造价说明"]},
+                        {"id": "1", "author": "李教授", "initials": "李", "date": "2026-12-17T08:05:00Z", "lines": ["建议补充周边三所小学毕业生分流预测数据"]},
+                        {"id": "2", "author": "张造价", "initials": "张", "date": "2026-12-17T08:10:00Z", "lines": ["请核对建安工程费调增至21500万元后的预备费与总投资"]},
+                    ],
+                )
+
+                # Call POST /docx/roundtrip-diff
+                st_rtd, rtd = _req(
+                    "POST",
+                    f"/api/projects/{pid}/docx/roundtrip-diff",
+                    {
+                        "filename": "亮马J学校_WPS修订稿.docx",
+                        "content_base64": base64.b64encode(revised_docx_bytes).decode("ascii"),
+                    },
+                )
+                self.assertEqual(st_rtd, 200)
+                self.assertEqual(rtd["snapshot_source"], "latest_export_snapshot")
+                edited_bids = {e["block_id"]: e for e in rtd["text_edits"]}
+                self.assertIn("blk_ch01_1", edited_bids)
+                self.assertIn("blk_ch02_1", edited_bids)
+                self.assertTrue(edited_bids["blk_ch01_1"]["locked"])
+                self.assertFalse(edited_bids["blk_ch02_1"]["locked"])
+                self.assertIn("<ins", edited_bids["blk_ch02_1"]["diff_html"])
+
+                drift_by_key = {d["slot_key"]: d for d in rtd["numeric_drifts"]}
+                self.assertIn("eng_cost", drift_by_key)
+                self.assertAlmostEqual(float(drift_by_key["eng_cost"]["new_value"]), 21500.0, places=2)
+                self.assertIsNotNone(rtd["blast_radius"])
+                br_keys = {c["key"] for c in rtd["blast_radius"]["changed_scalars"]}
+                self.assertIn("total_investment", br_keys)
+                self.assertIn("contingency_cost", br_keys)
+                self.assertEqual(len(rtd["word_comments"]), 3)
+                self.assertGreaterEqual(rtd["summary"]["blocker_comments_count"], 1)
+
+                # Test optimistic lock 409 on roundtrip-apply
+                st_rta409, rta409 = _req(
+                    "POST",
+                    f"/api/projects/{pid}/docx/roundtrip-apply",
+                    {
+                        "filename": "亮马J学校_WPS修订稿.docx",
+                        "accepted_texts": [edited_bids["blk_ch02_1"]],
+                        "base_versions": {"blk_ch02_1": 999},
+                    },
+                )
+                self.assertEqual(st_rta409, 409)
+                self.assertEqual(rta409["code"], "VERSION_CONFLICT")
+
+                # Apply roundtrip using frontend-aligned payload keys
+                st_rta, rta = _req(
+                    "POST",
+                    f"/api/projects/{pid}/docx/roundtrip-apply",
+                    {
+                        "filename": "亮马J学校_WPS修订稿.docx",
+                        "accepted_texts": [edited_bids["blk_ch01_1"], edited_bids["blk_ch02_1"]],
+                        "accepted_numerics": [drift_by_key["eng_cost"]],
+                        "accepted_comments": rtd["word_comments"],
+                        "lock_accepted": True,
+                        "import_comments_to_requirements": True,
+                    },
+                )
+                self.assertEqual(st_rta, 200)
+                # Unlocked block updated AND auto-locked!
+                blk2_after = iso_db.get_block(pid, "blk_ch02_1")
+                self.assertTrue(blk2_after["locked"])
+                self.assertIn("学位缺口动态预测说明", blk2_after["html_content"])
+                # Locked block NOT overwritten (V7) — red-green suggestion attached!
+                blk1_after = iso_db.get_block(pid, "blk_ch01_1")
+                self.assertEqual(blk1_after["html_content"], orig_locked_html)
+                self.assertIsNotNone(blk1_after["suggestion"])
+                self.assertEqual(blk1_after["suggestion"]["source"], "docx_roundtrip")
+                # Numeric drift committed through DAG!
+                self.assertAlmostEqual(float(iso_db.get_slot(pid, "eng_cost")["value"]), 21500.0, places=2)
+                self.assertEqual(rta["summary"]["requirements_created_count"], 3)
+                self.assertGreaterEqual(rta["summary"]["discussions_created_count"], 1)
+
+                # Idempotency check: re-applying same 3 comments creates 0 duplicates!
+                st_rta2, rta2 = _req(
+                    "POST",
+                    f"/api/projects/{pid}/docx/roundtrip-apply",
+                    {
+                        "filename": "亮马J学校_WPS修订稿.docx",
+                        "accepted_comments": rtd["word_comments"],
+                    },
+                )
+                self.assertEqual(st_rta2, 200)
+                self.assertEqual(rta2["summary"]["requirements_created_count"], 0)
+                self.assertEqual(rta2["summary"]["requirements_deduped_count"], 3)
+
+                # 9. T6 + T7 + T8: Universal Excel Semantic Ingest + Hidden _semantic_key Roundtrip
+                # Part A: Exported live-formula workbook carries hidden _semantic_key column -> 0ms re-import
+                xl_fname, xl_bytes = excel_exporter.build_financial_xlsx(iso_db, pid)
+                self.assertTrue(xl_fname.endswith(".xlsx"))
+                wb_exp = openpyxl.load_workbook(io.BytesIO(xl_bytes), data_only=False)
+                ws1_exp = wb_exp["01_项目参数总览"]
+                ws4_exp = wb_exp["04_T3_投资估算表"]
+                self.assertEqual(ws1_exp.cell(row=4, column=7).value, "_semantic_key")
+                self.assertTrue(ws1_exp.column_dimensions["G"].hidden)
+                self.assertEqual(ws4_exp.cell(row=4, column=8).value, "_semantic_key")
+                self.assertTrue(ws4_exp.column_dimensions["H"].hidden)
+                # Mutate other_cost directly on Sheet 1 (1904.13 -> 2200.0)
+                for rr in range(5, ws1_exp.max_row + 1):
+                    if ws1_exp.cell(row=rr, column=7).value == "other_cost":
+                        ws1_exp.cell(row=rr, column=3).value = 2200.0
+                        break
+                xl_buf = io.BytesIO()
+                wb_exp.save(xl_buf)
+                st_xp0, xp0 = _req(
+                    "POST",
+                    f"/api/projects/{pid}/excel/preview-diff",
+                    {
+                        "filename": xl_fname,
+                        "sheet_name": "01_项目参数总览",
+                        "content_base64": base64.b64encode(xl_buf.getvalue()).decode("ascii"),
+                    },
+                )
+                self.assertEqual(st_xp0, 200)
+                self.assertTrue(xp0["has_hidden_semantic_key"])
+                su_map = {u["slot_key"]: u for u in xp0["scalar_updates"]}
+                self.assertIn("other_cost", su_map)
+                self.assertAlmostEqual(float(su_map["other_cost"]["new_value"]), 2200.0, places=2)
+                self.assertIsNotNone(xp0["blast_radius"])
+
+                # Part B: Arbitrary customer Excel with merged cells + 小计/合计 rows (ZERO double counting!)
+                def _build_customer_capex_xlsx(v2: bool = False) -> bytes:
+                    wb = openpyxl.Workbook()
+                    ws = wb.active
+                    ws.title = "甲方投资估算明细"
+                    ws.merge_cells("A1:E1")
+                    ws["A1"] = "某学校建设项目投资估算客户底稿"
+                    ws.append(["", "", "", "", ""])
+                    ws.append(["费用类别", "工程或费用名称", "估算金额（万元）", "单位", "备注"])
+                    if not v2:
+                        ws.append(["建筑工程", "土建主体工程", 1000, "万元", "框架结构"])
+                        ws.append([None, "精装工程", 500, "万元", "教学楼内装"])
+                        ws.merge_cells("A4:A5")
+                        ws.append(["建筑工程", "小计", 1500, "万元", "建筑分项小计"])
+                        ws.append(["安装工程", "机电安装工程", "=150+150", "万元", "强弱电暖通"])
+                        ws.append(["总计", "投资合计", "=SUM(C4:C5)+C7", "万元", "全口径合计"])
+                        # Populate cached values? Wait: openpyxl saves formula strings without cached values;
+                        # test also with static reported subtotal/total to verify reconciliation!
+                        ws["C7"] = "=150+150"
+                        ws["C8"] = 1800
+                    else:
+                        # v2: MODIFIED (精装 500->620), FORMULA_CHANGED (机电安装 =200+150), REMOVED (土建主体), ADDED (室外配套)
+                        ws.append(["建筑工程", "精装工程", 620, "万元", "教学楼精装升级"])
+                        ws.append(["安装工程", "机电安装工程", "=200+150", "万元", "新增光伏接入"])
+                        ws.append(["室外工程", "室外配套工程", 250, "万元", "操场及管网"])
+                        ws.append(["总计", "投资合计", 870, "万元", "更新后合计"])
+                    bio = io.BytesIO()
+                    wb.save(bio)
+                    return bio.getvalue()
+
+                # Note: for formula cells without Excel cached evaluation, let's also add a static leaf row with value=300
+                # OR verify formula preservation cleanly! Let's build v1 with numeric leaves + formula row.
+                wb_c1 = openpyxl.Workbook()
+                ws_c1 = wb_c1.active
+                ws_c1.title = "甲方投资估算明细"
+                ws_c1.merge_cells("A1:E1")
+                ws_c1["A1"] = "某学校建设项目投资估算客户底稿"
+                ws_c1.append(["", "", "", "", ""])
+                ws_c1.append(["费用类别", "工程或费用名称", "估算金额（万元）", "单位", "备注"])
+                ws_c1.append(["建筑工程", "土建主体工程", 1000, "万元", "框架结构"])
+                ws_c1.append([None, "精装工程", 500, "万元", "教学楼内装"])
+                ws_c1.merge_cells("A4:A5")
+                ws_c1.append(["建筑工程", "小计", 1500, "万元", "建筑分项小计"])
+                ws_c1.append(["安装工程", "机电安装工程", 300, "万元", "强弱电暖通"])
+                ws_c1.append(["总计", "投资合计", 1800, "万元", "全口径合计"])
+                bio_c1 = io.BytesIO()
+                wb_c1.save(bio_c1)
+
+                st_xp1, xp1 = _req(
+                    "POST",
+                    f"/api/projects/{pid}/excel/preview-diff",
+                    {
+                        "filename": "甲方造价表_v1.xlsx",
+                        "content_base64": base64.b64encode(bio_c1.getvalue()).decode("ascii"),
+                    },
+                )
+                self.assertEqual(st_xp1, 200)
+                self.assertGreaterEqual(xp1["summary"]["merged_cells_unrolled"], 2)
+                self.assertEqual(xp1["summary"]["leaf_rows_count"], 3)
+                self.assertEqual(xp1["summary"]["subtotal_rows_isolated"], 2)
+                # ZERO double counting: leaf_sums["amount"] MUST equal 1000+500+300 = 1800, NEVER 5100!
+                self.assertAlmostEqual(xp1["leaf_sums"]["amount"], 1800.0, places=2)
+                # Merged category cell unrolled onto 精装工程!
+                leaf_by_name = {r["row"]["item_name"]: r for r in xp1["leaf_rows"]}
+                self.assertEqual(leaf_by_name["精装工程"]["row"]["group_name"], "建筑工程")
+                self.assertEqual(len(xp1["subtotal_checks"]), 2)
+                self.assertTrue(all(sc["ok"] for sc in xp1["subtotal_checks"]))
+                self.assertEqual(xp1["summary"]["added_count"], 3)
+
+                # Commit v1 (persists header mapping cache + strictly 3 non-subtotal leaf rows)
+                st_xc1, xc1 = _req(
+                    "POST",
+                    f"/api/projects/{pid}/excel/commit-diff",
+                    {
+                        "filename": "甲方造价表_v1.xlsx",
+                        "table_name": xp1["table_name"],
+                        "header_fingerprint": xp1["header_fingerprint"],
+                        "header_mapping": xp1["header_mapping"],
+                        "accepted_diffs": xp1["semantic_diffs"],
+                    },
+                )
+                self.assertEqual(st_xc1, 200)
+                self.assertTrue(xc1["header_mapping_cached"])
+                self.assertEqual(xc1["persisted_leaf_rows_count"], 3)
+                self.assertAlmostEqual(xc1["leaf_sums"]["amount"], 1800.0, places=2)
+
+                # Upload v2 with same headers -> Tier-1 cache hit + ADDED/MODIFIED/REMOVED/FORMULA_CHANGED!
+                st_xp2, xp2 = _req(
+                    "POST",
+                    f"/api/projects/{pid}/excel/preview-diff",
+                    {
+                        "filename": "甲方造价表_v2.xlsx",
+                        "content_base64": base64.b64encode(_build_customer_capex_xlsx(v2=True)).decode("ascii"),
+                    },
+                )
+                self.assertEqual(st_xp2, 200)
+                self.assertTrue(xp2["header_mapping_cache_hit"])
+                self.assertGreater(len(xp2["cached_headers"]), 0)
+                diff_types_by_lbl = {d["row_label"]: d["change_type"] for d in xp2["semantic_diffs"]}
+                self.assertEqual(diff_types_by_lbl.get("精装工程"), "MODIFIED")
+                self.assertEqual(diff_types_by_lbl.get("机电安装工程"), "FORMULA_CHANGED")
+                self.assertEqual(diff_types_by_lbl.get("土建主体工程"), "REMOVED")
+                self.assertEqual(diff_types_by_lbl.get("室外配套工程"), "ADDED")
+
+                # Test 409 conflict on excel/commit-diff when base_versions is stale
+                st_xc409, xc409 = _req(
+                    "POST",
+                    f"/api/projects/{pid}/excel/commit-diff",
+                    {
+                        "filename": "stale.xlsx",
+                        "table_name": "project_parameters",
+                        "scalar_updates": {"other_cost": 2250.0},
+                        "base_versions": {"other_cost": 999},
+                    },
+                )
+                self.assertEqual(st_xc409, 409)
+                self.assertEqual(xc409["code"], "VERSION_CONFLICT")
+            finally:
+                server.shutdown()
+                server.server_close()
+        finally:
+            shutil.rmtree(iso_root, ignore_errors=True)
+
     @staticmethod
     def _make_commented_docx(
         chapter_heading: str,

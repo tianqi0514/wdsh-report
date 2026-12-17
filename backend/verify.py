@@ -1,4 +1,4 @@
-"""Deterministic V1-V10 hard-gate verifier and auto-fixer for 1212zz-可研智写工作台."""
+"""Deterministic V1-V11 hard-gate verifier and auto-fixer for 1212zz-可研智写工作台."""
 from __future__ import annotations
 
 import copy
@@ -63,6 +63,148 @@ _HONEST_GAP_RE = re.compile(r"(?:资料不足|待补|留白|暂不编造|尚未�
 
 # Known Tier-3 leaked historical project values (old school renovation report)
 _TIER3_LEAK_NUMBERS = ["13928", "13,928", "16087.30", "16,087.30"]
+
+# Single-source V11 de-AI clichés + think-tank-style.md §4 absolutist banned words.
+# Ordered longest-term-first within overlapping pairs so "真正实现了" runs before "真正实现".
+V11_CLICHE_RULES: List[Dict[str, Any]] = [
+    # AI transition / marketing clichés
+    {"term": "综上所述", "replacement": "综合上述分析", "category": "ai_cliche", "reason": "AI过渡套话，建议改为正式公文衔接"},
+    {"term": "值得注意的是", "replacement": "需重点关注的是", "category": "ai_cliche", "reason": "AI过渡套话"},
+    {"term": "需要指出的是", "replacement": "经核查", "category": "ai_cliche", "reason": "AI过渡套话"},
+    {"term": "显而易见", "replacement": "由测算可知", "category": "ai_cliche", "reason": "主观断言套话，可研应以量化依据支撑"},
+    {"term": "总而言之", "replacement": "综上", "category": "ai_cliche", "reason": "口语化过渡套话"},
+    {"term": "不言而喻", "replacement": "由此可见", "category": "ai_cliche", "reason": "主观断言套话"},
+    {"term": "毫无疑问", "replacement": "据此", "category": "ai_cliche", "reason": "绝对化过渡套话"},
+    {"term": "具有深远意义", "replacement": "具有重要支撑作用", "category": "ai_cliche", "reason": "空泛拔高套话"},
+    {"term": "具有里程碑意义", "replacement": "具有阶段性支撑作用", "category": "ai_cliche", "reason": "空泛拔高套话"},
+    {"term": "全方位赋能", "replacement": "系统支撑", "category": "ai_cliche", "reason": "互联网/AI营销套话"},
+    {"term": "深度赋能", "replacement": "有效支撑", "category": "ai_cliche", "reason": "互联网/AI营销套话"},
+    {"term": "重要抓手", "replacement": "关键路径", "category": "ai_cliche", "reason": "空泛套话"},
+    {"term": "有力抓手", "replacement": "核心举措", "category": "ai_cliche", "reason": "空泛套话"},
+    {"term": "关键抓手", "replacement": "重点举措", "category": "ai_cliche", "reason": "空泛套话"},
+    {"term": "注入强劲动力", "replacement": "提供有力支撑", "category": "ai_cliche", "reason": "空泛拔高套话"},
+    # Think-tank style §4 absolutist banned words (allowed only when grounded by approval/acceptance/measured evidence)
+    {"term": "真正实现了", "replacement": "有效实现了", "category": "absolutist", "reason": "绝对化表述（公文禁用词）", "allow_context": ["已批复", "验收", "实测"]},
+    {"term": "真正实现", "replacement": "有效实现", "category": "absolutist", "reason": "绝对化表述（公文禁用词）", "allow_context": ["已批复", "验收", "实测"]},
+    {"term": "完美解决", "replacement": "有效解决", "category": "absolutist", "reason": "绝对化表述（公文禁用词）", "allow_context": ["已批复", "验收", "实测"]},
+    {"term": "完美契合", "replacement": "高度契合", "category": "absolutist", "reason": "绝对化表述（公文禁用词）", "allow_context": ["已批复", "验收", "实测"]},
+    {"term": "颠覆性", "replacement": "显著", "category": "absolutist", "reason": "夸张/绝对化表述（公文禁用词）", "allow_context": ["已批复", "验收", "实测"]},
+    {"term": "国际领先", "replacement": "行业先进", "category": "absolutist", "reason": "无实证最高级表述（公文禁用词）", "allow_context": ["已批复", "验收", "实测"]},
+    {"term": "世界一流", "replacement": "高标准", "category": "absolutist", "reason": "无实证最高级表述（公文禁用词）", "allow_context": ["已批复", "验收", "实测"]},
+    {"term": "全国一流", "replacement": "区域先进", "category": "absolutist", "reason": "无实证最高级表述（公文禁用词）", "allow_context": ["已批复", "验收", "实测"]},
+    {"term": "绝对安全", "replacement": "安全可控", "category": "absolutist", "reason": "绝对化安全承诺（公文禁用词）", "allow_context": ["已批复", "验收", "实测"]},
+    {"term": "万无一失", "replacement": "稳妥可控", "category": "absolutist", "reason": "绝对化承诺（公文禁用词）", "allow_context": ["已批复", "验收", "实测"]},
+]
+
+_V11_PROTECTED_HTML_RE = re.compile(
+    r'(<span\b[^>]*class=["\'][^"\']*(?:slot-chip|cite-pill|blank-inline)[^"\']*["\'][^>]*>.*?</span>|<[^>]+>)',
+    re.DOTALL,
+)
+
+
+def _v11_has_allowed_context(text: str, start: int, end: int, allow_ctx: List[str]) -> bool:
+    if not allow_ctx:
+        return False
+    # Inspect ONLY the immediate clause around the match (bounded by Chinese/English clause punctuation or ±16 chars)
+    left_bound = max(0, start - 16)
+    right_bound = min(len(text), end + 16)
+    for sep in ("。", "！", "？", "；", "，", ";", ",", "\n"):
+        pos_l = text.rfind(sep, left_bound, start)
+        if pos_l >= 0:
+            left_bound = max(left_bound, pos_l + 1)
+        pos_r = text.find(sep, end, right_bound)
+        if pos_r >= 0:
+            right_bound = min(right_bound, pos_r)
+    window = text[left_bound:right_bound]
+    return any(ac and ac in window for ac in allow_ctx)
+
+
+def detect_v11_cliches_in_text(plain: str) -> List[Dict[str, Any]]:
+    """Detect V11 AI clichés and absolutist banned words in plain text, honoring allow_context."""
+    if not plain:
+        return []
+    hits: List[Dict[str, Any]] = []
+    # Track matched character spans so overlapping shorter rules (e.g. "真正实现" inside "真正实现了") don't double-report
+    consumed_spans: List[Tuple[int, int]] = []
+    for rule in V11_CLICHE_RULES:
+        term = rule["term"]
+        if not term or term not in plain:
+            continue
+        allow_ctx = list(rule.get("allow_context") or [])
+        term_count = 0
+        for m in re.finditer(re.escape(term), plain):
+            s_idx, e_idx = m.start(), m.end()
+            if any(not (e_idx <= cs or s_idx >= ce) for cs, ce in consumed_spans):
+                continue
+            if _v11_has_allowed_context(plain, s_idx, e_idx, allow_ctx):
+                continue
+            consumed_spans.append((s_idx, e_idx))
+            term_count += 1
+        if term_count > 0:
+            hits.append(
+                {
+                    "term": term,
+                    "replacement": rule["replacement"],
+                    "category": rule.get("category", "ai_cliche"),
+                    "reason": rule.get("reason", "AI套话/禁用词"),
+                    "count": term_count,
+                }
+            )
+    return hits
+
+
+def clean_v11_cliches_in_html(html: str) -> Tuple[str, List[Dict[str, Any]]]:
+    """Replace V11 AI clichés & absolutist banned words ONLY inside plain HTML text nodes.
+
+    Preserves all HTML tags, attributes, <span class="slot-chip">, <span class="cite-pill">,
+    and <span class="blank-inline"> intact, and respects per-rule allow_context windows.
+    """
+    if not html:
+        return html or "", []
+    parts = _V11_PROTECTED_HTML_RE.split(html)
+    hit_counts: Dict[str, Dict[str, Any]] = {}
+    out_parts: List[str] = []
+
+    for idx, part in enumerate(parts):
+        # Odd indices are protected tags / chip spans — keep untouched
+        if idx % 2 == 1 or not part:
+            out_parts.append(part)
+            continue
+        txt = part
+        for rule in V11_CLICHE_RULES:
+            term = rule["term"]
+            repl = rule["replacement"]
+            if not term or term not in txt:
+                continue
+            allow_ctx = list(rule.get("allow_context") or [])
+            pieces: List[str] = []
+            last_end = 0
+            replaced_here = 0
+            for m in re.finditer(re.escape(term), txt):
+                s_idx, e_idx = m.start(), m.end()
+                if _v11_has_allowed_context(txt, s_idx, e_idx, allow_ctx):
+                    continue
+                pieces.append(txt[last_end:s_idx])
+                pieces.append(repl)
+                last_end = e_idx
+                replaced_here += 1
+            if replaced_here > 0:
+                pieces.append(txt[last_end:])
+                txt = "".join(pieces)
+                entry = hit_counts.get(term)
+                if entry is None:
+                    hit_counts[term] = {
+                        "term": term,
+                        "replacement": repl,
+                        "category": rule.get("category", "ai_cliche"),
+                        "reason": rule.get("reason", "AI套话/禁用词"),
+                        "count": replaced_here,
+                    }
+                else:
+                    entry["count"] += replaced_here
+        out_parts.append(txt)
+
+    return "".join(out_parts), list(hit_counts.values())
 
 
 _REF_STRIP_PREFIX_RE = re.compile(r"^(?:ref_|std_|mc[-_]|norm_)", re.IGNORECASE)
@@ -992,6 +1134,27 @@ def _lint_blocks(
                     )
                     break
 
+        # V11: De-AI clichés & absolutist banned words (shared single-source V11_CLICHE_RULES)
+        for v11_hit in detect_v11_cliches_in_text(plain):
+            term = v11_hit["term"]
+            repl = v11_hit["replacement"]
+            cat_label = "绝对化禁用词" if v11_hit["category"] == "absolutist" else "AI过渡套话"
+            findings.append(
+                {
+                    "id": make_id("lint"),
+                    "rule_id": "V11",
+                    "severity": "warning",
+                    "chapter_id": cid,
+                    "block_id": bid,
+                    "title": f"V11 去AI味/公文规范提醒：「{term}」（{v11_hit['count']}处）",
+                    "detail": f"段落《{blk['title']}》检出{cat_label}「{term}」（{v11_hit['reason']}），建议替换为正式工程可研表述「{repl}」。",
+                    "matched_text": term,
+                    "fix_action": f"一键替换为「{repl}」",
+                    "auto_fixable": True,
+                    "status": "open",
+                }
+            )
+
     # V6: Chapter mandatory clause coverage check (only for chapters that already have ready blocks)
     target_cids = [chapter_filter] if chapter_filter else list(chapters_meta.keys())
     for cid in target_cids:
@@ -1259,6 +1422,22 @@ def fix_lint_issues(
                             }
                         )
 
+        # Fix V11: clean AI clichés & absolutist banned words on text nodes only (respects V7 lock below)
+        v11_cleaned, v11_hits = clean_v11_cliches_in_html(new_html)
+        if v11_hits and v11_cleaned != new_html:
+            new_html = v11_cleaned
+            block_changed = True
+            for vh in v11_hits:
+                blk_fix_cnt += int(vh.get("count", 1))
+                blk_actions.append(
+                    {
+                        "rule_id": "V11",
+                        "block_id": blk["id"],
+                        "chapter_id": blk["chapter_id"],
+                        "action": f"清理AI套话/禁用词「{vh['term']}」→「{vh['replacement']}」（{vh['count']}处）",
+                    }
+                )
+
         # Fix V5: synchronize slot chips
         synced_html, chip_ch = calc_mod.render_slot_chips_in_html(new_html, slots_map)
         if synced_html != new_html:
@@ -1283,7 +1462,7 @@ def fix_lint_issues(
             sug_obj = {
                 "id": make_id("sug_lint"),
                 "source": "lint_fix",
-                "title": "V1–V10 确定性硬伤修复建议",
+                "title": "V1–V11 确定性硬伤修复建议",
                 "reason": f"本段已加 🔒 人工锁定，未自动覆写原文（建议修复：{summary_acts[:160]}）",
                 "old_excerpt": _strip_html(orig_html)[:220],
                 "new_excerpt": _strip_html(new_html)[:220],

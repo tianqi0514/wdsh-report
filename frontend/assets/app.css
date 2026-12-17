@@ -3977,3 +3977,397 @@ body.in-iframe .toast { bottom: 56px; }
 .new-proj-pack-head label {
   margin-bottom: 0;
 }
+
+/* ==================== M3+M4 F3: WORD ROUNDTRIP, EXCEL INGEST, REQUIREMENTS/UNMAPPED, ARGUMENT SPINE & STOP-LOSS ==================== */
+
+.modal.modal-rt {
+  max-width: min(880px, calc(100vw - 32px));
+}
+
+/* WordRoundtripModal 3-Tab Strip */
+.rt-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 10px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--glass-border);
+  flex-wrap: wrap;
+}
+.rt-tab-btn {
+  border: 1px solid var(--glass-border);
+  background: rgba(255, 255, 255, 0.78);
+  color: var(--ink-2);
+  border-radius: var(--radius-pill);
+  padding: 5px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: all 0.16s var(--spring);
+}
+.rt-tab-btn:hover { background: #FFF; color: var(--ink); border-color: var(--tone-slate-bd); }
+.rt-tab-btn.active {
+  background: var(--tone-dark);
+  color: #FFF;
+  border-color: var(--tone-dark);
+}
+.rt-tab-cnt {
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  background: rgba(20, 21, 21, 0.08);
+}
+.rt-tab-btn.active .rt-tab-cnt {
+  background: rgba(255, 255, 255, 0.22);
+  color: #FFF;
+}
+
+.rt-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: rgba(100, 134, 149, 0.06);
+  border: 1px solid rgba(100, 134, 149, 0.18);
+  font-size: 12px;
+}
+.rt-check-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.rt-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rt-edit-card {
+  border: 1px solid var(--glass-border);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.88);
+  padding: 10px 12px;
+  transition: border-color 0.16s ease;
+}
+.rt-edit-card.is-selected {
+  border-color: var(--tone-slate-bd);
+  box-shadow: 0 3px 12px rgba(100, 134, 149, 0.08);
+}
+.rt-edit-card.is-locked-card {
+  border-left: 3px solid var(--tone-slate);
+}
+.rt-edit-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.rt-edit-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.rt-diff-box {
+  font-size: 12px;
+  line-height: 1.65;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgba(248, 250, 252, 0.9);
+  border: 1px solid rgba(20, 21, 21, 0.08);
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+.rt-del {
+  background: rgba(216, 104, 67, 0.16);
+  color: var(--tone-terra-deep);
+  text-decoration: line-through;
+  padding: 0 2px;
+  border-radius: 3px;
+}
+.rt-ins {
+  background: rgba(31, 91, 66, 0.15);
+  color: #164A34;
+  padding: 0 2px;
+  border-radius: 3px;
+  font-weight: 600;
+}
+
+.rt-blast-strip {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: rgba(100, 134, 149, 0.09);
+  border: 1px solid rgba(100, 134, 149, 0.25);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.rt-blast-strip.has-danger {
+  background: rgba(216, 104, 67, 0.1);
+  border-color: rgba(216, 104, 67, 0.38);
+  color: var(--tone-terra-deep);
+}
+.rt-foot-summary {
+  margin-right: auto;
+  font-size: 12px;
+  color: var(--ink-2);
+  font-weight: 600;
+}
+
+/* Excel Semantic Ingest Preview Modal */
+.xl-map-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.xl-map-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  background: rgba(255, 255, 255, 0.88);
+  border: 1px solid var(--glass-border);
+  color: var(--ink);
+}
+.xl-map-chip.is-cached {
+  border-color: rgba(31, 91, 66, 0.28);
+  background: rgba(31, 91, 66, 0.06);
+}
+.xl-subtotal-box {
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: rgba(31, 91, 66, 0.07);
+  border: 1px solid rgba(31, 91, 66, 0.24);
+  font-size: 12px;
+  color: #164A34;
+  margin-bottom: 10px;
+  line-height: 1.5;
+}
+.xl-subtotal-box.has-warn {
+  background: rgba(216, 104, 67, 0.09);
+  border-color: rgba(216, 104, 67, 0.34);
+  color: var(--tone-terra-deep);
+}
+
+/* Audit Desk: Requirements & Unmapped Notes Inline Forms & Cards */
+.audit-inline-form {
+  margin-bottom: 10px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: rgba(100, 134, 149, 0.07);
+  border: 1px solid rgba(100, 134, 149, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.audit-inline-form input,
+.audit-inline-form textarea,
+.audit-inline-form select {
+  width: 100%;
+  font-size: 12px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--glass-border);
+  background: rgba(255, 255, 255, 0.94);
+  color: var(--ink);
+  font-family: inherit;
+}
+.audit-inline-form-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.req-card {
+  border: 1px solid var(--glass-border);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.88);
+  padding: 8px 10px;
+  font-size: 12px;
+}
+.req-card.is-blocker {
+  border-left: 3px solid var(--tone-terra);
+  background: rgba(216, 104, 67, 0.05);
+}
+.req-card.is-resolved {
+  opacity: 0.72;
+}
+.req-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.req-body-txt {
+  color: var(--ink);
+  line-height: 1.5;
+  margin-bottom: 5px;
+  word-break: break-word;
+}
+.req-res-note {
+  font-size: 11.5px;
+  color: #1F5B42;
+  background: rgba(31, 91, 66, 0.07);
+  border-radius: 6px;
+  padding: 4px 7px;
+  margin-bottom: 5px;
+}
+.unmapped-card {
+  border: 1px solid var(--glass-border);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.88);
+  padding: 8px 10px;
+  font-size: 12px;
+}
+.unmapped-card.is-archived {
+  opacity: 0.65;
+}
+.unmapped-quote {
+  font-size: 11.5px;
+  color: var(--ink-2);
+  border-left: 2px solid var(--tone-slate-bd);
+  padding-left: 7px;
+  margin: 4px 0 6px;
+  line-height: 1.45;
+}
+
+/* Argument Spine Modal */
+.spine-meta-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(100, 134, 149, 0.08);
+  border: 1px solid rgba(100, 134, 149, 0.22);
+  margin-bottom: 12px;
+  font-size: 12px;
+}
+.spine-thesis-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 7px;
+}
+.spine-thesis-badge {
+  flex-shrink: 0;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: var(--tone-dark);
+  color: #FFF;
+  font-size: 11.5px;
+  font-weight: 700;
+  margin-top: 2px;
+}
+.spine-thesis-input {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  padding: 6px 9px;
+  border-radius: 9px;
+  border: 1px solid var(--glass-border);
+  background: rgba(255, 255, 255, 0.94);
+  color: var(--ink);
+  font-family: inherit;
+  resize: vertical;
+  min-height: 36px;
+}
+.spine-terms-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.spine-ch-acc {
+  border: 1px solid var(--glass-border);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.85);
+  margin-bottom: 7px;
+  overflow: hidden;
+}
+.spine-ch-summary {
+  padding: 8px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  list-style: none;
+}
+.spine-ch-summary::-webkit-details-marker { display: none; }
+.spine-ch-cols {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding: 8px 12px 11px;
+  border-top: 1px solid rgba(20, 21, 21, 0.07);
+  background: rgba(248, 250, 252, 0.7);
+}
+@media (max-width: 680px) {
+  .spine-ch-cols { grid-template-columns: 1fr; }
+}
+.spine-col-box {
+  padding: 8px 10px;
+  border-radius: 9px;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.spine-col-box.is-must {
+  background: rgba(100, 134, 149, 0.09);
+  border: 1px solid rgba(100, 134, 149, 0.25);
+  color: var(--tone-slate-deep);
+}
+.spine-col-box.is-forbid {
+  background: rgba(20, 21, 21, 0.04);
+  border: 1px solid rgba(20, 21, 21, 0.12);
+  color: var(--ink-2);
+}
+.spine-forbid-item {
+  text-decoration: line-through;
+  color: var(--ink-3);
+}
+.spine-takeaway-strip {
+  padding: 6px 12px 10px;
+  font-size: 11.5px;
+  color: var(--ink-2);
+  border-top: 1px dashed rgba(20, 21, 21, 0.1);
+  background: rgba(255, 255, 255, 0.65);
+}
+
+/* Proof Stop-Loss Honest Blank Card */
+.blank-card.stop-loss-card {
+  border-color: rgba(216, 104, 67, 0.36);
+  background: linear-gradient(180deg, rgba(216, 104, 67, 0.07) 0%, rgba(255, 255, 255, 0.92) 100%);
+}
+.stop-loss-list {
+  margin: 6px 0 8px 16px;
+  padding: 0;
+  font-size: 12px;
+  color: var(--ink-2);
+  line-height: 1.55;
+}

@@ -82,12 +82,22 @@ def _format_num(val: Any) -> str:
 
 
 def format_slot_display(slot: Optional[Dict[str, Any]], key: str = "") -> str:
-    """Format a slot's display text without dimensionless unit suffixes (e.g. '0.85', never '0.85 无')."""
+    """Format a slot's display text without dimensionless unit suffixes (e.g. '0.85', never '0.85 无').
+
+    Also normalizes decimal ratio values stored with unit='%' (e.g. reserve_rate=0.05 -> '5 %')
+    while preserving explicit *_pct slots (e.g. admin_land_ratio_pct=0.8 -> '0.8 %').
+    """
     if not slot or slot.get("value") is None or slot.get("status") == "missing":
         unit = clean_unit(slot.get("unit") if slot else "")
         return f"待补充 ({unit})" if unit else "待补充"
-    val_str = _format_num(slot["value"])
+    raw_val = slot["value"]
     unit = clean_unit(slot.get("unit"))
+    eff_key = (key or slot.get("slot_key") or "").strip().lower()
+    if unit == "%" and not eff_key.endswith("_pct"):
+        num_val = parse_numeric(raw_val)
+        if num_val is not None and 0 < abs(num_val) < 1:
+            raw_val = num_val * 100.0
+    val_str = _format_num(raw_val)
     return f"{val_str} {unit}" if unit else val_str
 
 

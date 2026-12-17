@@ -37,7 +37,9 @@ from . import calc as calc_mod
 from . import charts as charts_mod
 from . import dag_engine
 from . import doc_parser
+from . import docx_roundtrip
 from . import excel_exporter
+from . import excel_ingest
 from . import exporter
 from . import norm_watcher
 from . import pack_registry
@@ -2220,6 +2222,346 @@ class WorkbenchApp:
                     raise APIError(f"无效的 base64 文件内容: {exc}", status=400, code="INVALID_BASE64")
                 generate_patches = bool(data.get("generate_patches", True))
                 return _ok(self._import_docx_comments(pid, fname, fbytes, generate_patches=generate_patches))
+
+        # ---- EXTERNAL WORD FULL ROUNDTRIP (M4: ANTI-WPS 3-TRACK DIFF & APPLY) ----
+        if sub == "/docx/roundtrip-diff" and method == "POST":
+            self._require_project(pid)
+            ctype = headers.get("content-type", "")
+            export_id_arg: Optional[str] = None
+            if "multipart/form-data" in ctype.lower():
+                fields, files_dict = _parse_multipart(ctype, body)
+                if not files_dict:
+                    raise APIError("未检测到上传的修订版 .docx 文件", status=400, code="NO_FILE")
+                _fk, (fname, fbytes) = next(iter(files_dict.items()))
+                export_id_arg = str(fields.get("export_id") or "").strip() or None
+            else:
+                data = _json_body()
+                fname = str(data.get("filename") or "revised_report.docx").strip()
+                export_id_arg = str(data.get("export_id") or "").strip() or None
+                if not data.get("content_base64"):
+                    raise APIError("缺少 content_base64 或 multipart file", status=400, code="MISSING_CONTENT")
+                try:
+                    fbytes = base64.b64decode(data["content_base64"])
+                except Exception as exc:
+                    raise APIError(f"无效的 base64 文件内容: {exc}", status=400, code="INVALID_BASE64")
+            try:
+                res = docx_roundtrip.compute_roundtrip_diff(
+                    self.db,
+                    pid,
+                    fbytes,
+                    filename=fname,
+                    export_id=export_id_arg,
+                )
+            except ValueError as exc:
+                raise APIError(str(exc), status=400, code="INVALID_DOCX")
+            return _ok(res)
+
+        if sub == "/docx/roundtrip-apply" and method == "POST":
+            self._require_project(pid)
+            data = _json_body()
+            try:
+                res = docx_roundtrip.apply_roundtrip(self.db, pid, data)
+            except VersionConflictError as exc:
+                is_block = exc.entity_type == "block"
+                extra_payload: Dict[str, Any] = {
+                    "entity_type": exc.entity_type,
+                    "entity_id": exc.entity_id,
+                    "current_version": exc.current_version,
+                    "base_version": exc.base_version,
+                    "conflicts": [
+                        {
+                            "entity_type": exc.entity_type,
+                            "slot_key": exc.entity_id if not is_block else "",
+                            "block_id": exc.entity_id if is_block else "",
+                            "current_version": exc.current_version,
+                            "base_version": exc.base_version,
+                            "server_record": exc.server_record,
+                        }
+                    ],
+                }
+                if is_block:
+                    extra_payload["server_block"] = exc.server_record
+                else:
+                    extra_payload["server_slot"] = exc.server_record
+                raise APIError(
+                    f"外部 Word 回流冲突：{exc.entity_id} 已被其他成员更新至 v{exc.current_version}（提交基线 v{exc.base_version}）。",
+                    status=409,
+                    code="VERSION_CONFLICT",
+                    extra=extra_payload,
+                )
+            except ValueError as exc:
+                raise APIError(str(exc), status=400, code="ROUNDTRIP_APPLY_ERROR")
+            return _ok(res)
+
+        # ---- UNIVERSAL CUSTOMER EXCEL SEMANTIC INGEST (M4) ----
+        if sub == "/excel/preview-diff" and method == "POST":
+            self._require_project(pid)
+            ctype = headers.get("content-type", "")
+            target_scope_arg: Optional[Dict[str, Any]] = None
+            header_overrides_arg: Optional[Dict[str, str]] = None
+            table_name_arg: Optional[str] = None
+            sheet_name_arg: Optional[str] = None
+            if "multipart/form-data" in ctype.lower():
+                fields, files_dict = _parse_multipart(ctype, body)
+                if not files_dict:
+                    raise APIError("未检测到上传的 Excel (.xlsx) 文件", status=400, code="NO_FILE")
+                _fk, (fname, fbytes) = next(iter(files_dict.items()))
+                table_name_arg = str(fields.get("table_name") or "").strip() or None
+                sheet_name_arg = str(fields.get("sheet_name") or "").strip() or None
+                if fields.get("target_scope"):
+                    try:
+                        ts_val = json.loads(fields["target_scope"])
+                        if isinstance(ts_val, dict):
+                            target_scope_arg = ts_val
+                    except Exception:
+                        pass
+                if fields.get("header_overrides"):
+                    try:
+                        ho_val = json.loads(fields["header_overrides"])
+                        if isinstance(ho_val, dict):
+                            header_overrides_arg = ho_val
+                    except Exception:
+                        pass
+            else:
+                data = _json_body()
+                fname = str(data.get("filename") or "customer.xlsx").strip()
+                table_name_arg = str(data.get("table_name") or "").strip() or None
+                sheet_name_arg = str(data.get("sheet_name") or "").strip() or None
+                if isinstance(data.get("target_scope"), dict):
+                    target_scope_arg = data["target_scope"]
+                if isinstance(data.get("header_overrides"), dict):
+                    header_overrides_arg = data["header_overrides"]
+                if not data.get("content_base64"):
+                    raise APIError("缺少 content_base64 或 multipart file", status=400, code="MISSING_CONTENT")
+                try:
+                    fbytes = base64.b64decode(data["content_base64"])
+                except Exception as exc:
+                    raise APIError(f"无效的 base64 文件内容: {exc}", status=400, code="INVALID_BASE64")
+            try:
+                res = excel_ingest.preview_excel_diff(
+                    self.db,
+                    pid,
+                    fbytes,
+                    filename=fname,
+                    target_scope=target_scope_arg,
+                    header_overrides=header_overrides_arg,
+                    table_name=table_name_arg,
+                    sheet_name=sheet_name_arg,
+                    ai_engine=self.ai,
+                )
+            except ValueError as exc:
+                raise APIError(str(exc), status=400, code="INVALID_XLSX")
+            return _ok(res)
+
+        if sub == "/excel/commit-diff" and method == "POST":
+            self._require_project(pid)
+            data = _json_body()
+            try:
+                res = excel_ingest.commit_excel_diff(self.db, pid, data)
+            except VersionConflictError as exc:
+                raise APIError(
+                    f"Excel 提交冲突：参数「{exc.server_record.get('label') or exc.entity_id}」已被更新至 v{exc.current_version}（提交基线 v{exc.base_version}）。",
+                    status=409,
+                    code="VERSION_CONFLICT",
+                    extra={
+                        "entity_type": exc.entity_type,
+                        "entity_id": exc.entity_id,
+                        "current_version": exc.current_version,
+                        "base_version": exc.base_version,
+                        "server_slot": exc.server_record,
+                        "conflicts": [
+                            {
+                                "slot_key": exc.entity_id,
+                                "current_version": exc.current_version,
+                                "base_version": exc.base_version,
+                                "server_slot": exc.server_record,
+                            }
+                        ],
+                    },
+                )
+            except ValueError as exc:
+                raise APIError(str(exc), status=400, code="EXCEL_COMMIT_ERROR")
+            return _ok(res)
+
+        # ---- PRE-WRITE ARGUMENT SPINE (M3) ----
+        if sub == "/argument-spine" and method == "GET":
+            self._require_project(pid)
+            rec = self.db.get_argument_spine(pid)
+            return _ok(
+                {
+                    "argument_spine": rec,
+                    "spine": rec["spine"] if rec else None,
+                    "takeaways": rec["takeaways"] if rec else {},
+                }
+            )
+
+        if sub == "/argument-spine" and method == "POST":
+            proj = self._require_project(pid)
+            data = _json_body() if body else {}
+            force = bool(data.get("force", False))
+            preserved_human = False
+            if self.ai is not None and hasattr(self.ai, "generate_argument_spine"):
+                gen_res = self.ai.generate_argument_spine(pid, force=force)
+                preserved_human = bool((gen_res or {}).get("preserved_human_edit"))
+                rec = self.db.get_argument_spine(pid) or gen_res
+            else:
+                # Deterministic fallback when AIEngine mock or minimal engine has no generate_argument_spine
+                existing = self.db.get_argument_spine(pid)
+                if existing and existing.get("edited_by") == "human" and not force:
+                    rec = existing
+                    preserved_human = True
+                else:
+                    pack_id = str(proj.get("pack_id") or "edu-school")
+                    pack_data = self.db.load_pack(pack_id)
+                    chapters_plan: Dict[str, Any] = {}
+                    for ch in (pack_data.get("chapters") or []):
+                        cid_k = str(ch.get("id") or "")
+                        if cid_k:
+                            chapters_plan[cid_k] = {
+                                "must_elaborate": [f"结合核定口径深化《{ch.get('title') or cid_k}》量化论证与强条闭环"],
+                                "forbid_repeat": ["禁止重复抄写第1章项目概况与常规背景"],
+                            }
+                    fallback_spine = {
+                        "core_theses": [
+                            {"id": "T1", "thesis": f"{proj['name']}符合区域规划与公共服务/产业补短板需求，建设必要且规模合理。"},
+                            {"id": "T2", "thesis": "工程技术方案严格落实全文强制规范及绿建节能指标，参数口径全篇一致。"},
+                            {"id": "T3", "thesis": "投资估算与资金筹措闭环可行，关键风险与留白项均有明确前置管控措施。"},
+                        ],
+                        "chapters": chapters_plan,
+                        "terminology_locks": {"project_name": proj["name"], "pack_id": pack_id},
+                    }
+                    rec = self.db.upsert_argument_spine(
+                        pid,
+                        {
+                            "pack_id": pack_id,
+                            "model": "deterministic",
+                            "spine": fallback_spine,
+                            "edited_by": "ai",
+                            "status": "draft",
+                        },
+                        force=force,
+                    )
+            return _ok(
+                {
+                    "argument_spine": rec,
+                    "spine": (rec or {}).get("spine") if isinstance(rec, dict) else None,
+                    "takeaways": (rec or {}).get("takeaways") if isinstance(rec, dict) else {},
+                    "preserved_human_edit": preserved_human,
+                }
+            )
+
+        if sub == "/argument-spine" and method == "PATCH":
+            self._require_project(pid)
+            data = _json_body()
+            patch_data = dict(data)
+            patch_data["edited_by"] = "human"
+            patch_data.setdefault("status", "confirmed")
+            rec = self.db.upsert_argument_spine(pid, patch_data, force=True)
+            self.db.log_decision(
+                pid,
+                action="update_argument_spine",
+                entity_type="argument_spine",
+                entity_id=str(rec.get("id") or pid),
+                detail={"edited_by": "human", "version": rec.get("version")},
+                actor="human",
+            )
+            return _ok(
+                {
+                    "argument_spine": rec,
+                    "spine": rec.get("spine"),
+                    "takeaways": rec.get("takeaways") or {},
+                }
+            )
+
+        # ---- QUALITATIVE REQUIREMENTS LEDGER (M4) ----
+        if sub == "/requirements" and method == "GET":
+            self._require_project(pid)
+            status_f = str(query.get("status", [""])[0] or "").strip() or None
+            chapter_f = str(query.get("chapter_id", [""])[0] or "").strip() or None
+            priority_f = str(query.get("priority", [""])[0] or "").strip() or None
+            source_f = str(query.get("source_type", [""])[0] or "").strip() or None
+            reqs = self.db.list_requirements(
+                pid,
+                status=status_f,
+                chapter_id=chapter_f,
+                priority=priority_f,
+                source_type=source_f,
+            )
+            return _ok({"requirements": reqs})
+
+        if sub == "/requirements" and method == "POST":
+            self._require_project(pid)
+            data = _json_body()
+            try:
+                rec = self.db.create_requirement(pid, data)
+            except ValueError as exc:
+                raise APIError(str(exc), status=400, code="INVALID_REQUIREMENT")
+            return _ok({"requirement": rec})
+
+        m_req = re.match(r"^/requirements/([^/]+)$", sub)
+        if m_req and method == "PATCH":
+            self._require_project(pid)
+            rid = urllib.parse.unquote(m_req.group(1))
+            data = _json_body()
+            try:
+                updated = self.db.update_requirement(pid, rid, data)
+            except VersionConflictError as exc:
+                raise APIError(
+                    f"定性意见已更新至 v{exc.current_version}（提交基线 v{exc.base_version}），请刷新后重试。",
+                    status=409,
+                    code="VERSION_CONFLICT",
+                    extra={
+                        "entity_type": "requirement",
+                        "entity_id": rid,
+                        "current_version": exc.current_version,
+                        "base_version": exc.base_version,
+                        "server_requirement": exc.server_record,
+                    },
+                )
+            if not updated:
+                raise APIError(f"定性意见不存在: {rid}", status=404, code="REQUIREMENT_NOT_FOUND")
+            return _ok({"requirement": updated})
+
+        if m_req and method == "DELETE":
+            self._require_project(pid)
+            rid = urllib.parse.unquote(m_req.group(1))
+            if not self.db.delete_requirement(pid, rid):
+                raise APIError(f"定性意见不存在: {rid}", status=404, code="REQUIREMENT_NOT_FOUND")
+            return _ok({"deleted": True, "id": rid})
+
+        # ---- CONTROLLED UNMAPPED NOTES / OVERFLOW FACTS (M4) ----
+        if sub == "/unmapped-notes" and method == "GET":
+            self._require_project(pid)
+            status_f = str(query.get("status", [""])[0] or "").strip() or None
+            chapter_f = str(query.get("chapter_id", [""])[0] or "").strip() or None
+            notes = self.db.list_unmapped_notes(pid, status=status_f, chapter_id=chapter_f)
+            return _ok({"notes": notes, "unmapped_notes": notes})
+
+        if sub == "/unmapped-notes" and method == "POST":
+            self._require_project(pid)
+            data = _json_body()
+            try:
+                rec = self.db.create_unmapped_note(pid, data)
+            except ValueError as exc:
+                raise APIError(str(exc), status=400, code="INVALID_UNMAPPED_NOTE")
+            return _ok({"note": rec})
+
+        m_note = re.match(r"^/unmapped-notes/([^/]+)$", sub)
+        if m_note and method == "PATCH":
+            self._require_project(pid)
+            nid = urllib.parse.unquote(m_note.group(1))
+            data = _json_body()
+            updated = self.db.update_unmapped_note(pid, nid, data)
+            if not updated:
+                raise APIError(f"补充事实备忘不存在: {nid}", status=404, code="UNMAPPED_NOTE_NOT_FOUND")
+            return _ok({"note": updated})
+
+        if m_note and method == "DELETE":
+            self._require_project(pid)
+            nid = urllib.parse.unquote(m_note.group(1))
+            if not self.db.delete_unmapped_note(pid, nid):
+                raise APIError(f"补充事实备忘不存在: {nid}", status=404, code="UNMAPPED_NOTE_NOT_FOUND")
+            return _ok({"deleted": True, "id": nid})
 
         # ---- CHAPTERS & BLOCKS ----
         if sub == "/chapters" and method == "GET":

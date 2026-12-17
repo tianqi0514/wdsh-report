@@ -122,8 +122,8 @@
           <button class="export-menu-item" onclick="closeExportMenu();openExportModal()">
             <span class="export-menu-icon"><svg class="ui-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2.5 8h2.2l1.6-3.5 2.5 7 1.7-3.5h3"/></svg></span>
             <span class="export-menu-body">
-              <span class="export-menu-title">导出前质量体检 / 导入 Word 批注…</span>
-              <span class="export-menu-sub">查看待办体检概览与线下批注回读</span>
+              <span class="export-menu-title">导出前质量体检 / 导入修订版 Word (.docx)…</span>
+              <span class="export-menu-sub">体检概览与 WPS/Word 改字、改表数、批注三轨回流</span>
             </span>
           </button>
         </div>
@@ -149,6 +149,13 @@
             <span class="export-menu-body">
               <span class="export-menu-title">出网脱敏审计日志</span>
               <span class="export-menu-sub" id="more-sec-audit-sub">自动脱敏项目名/地块/投资额 · 点击核查记录</span>
+            </span>
+          </button>
+          <button class="export-menu-item" id="btn-more-argument-spine" onclick="closeMoreActionsMenu();openArgumentSpineModal()" title="查看与微调写前全篇论证脊梁（核心立论、各章必写与禁复读边界）">
+            <span class="export-menu-icon"><svg class="ui-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="5.5"/><path d="M10.2 5.8L7.2 7.2 5.8 10.2 8.8 8.8z"/></svg></span>
+            <span class="export-menu-body">
+              <span class="export-menu-title">🧭 全篇论证脊梁</span>
+              <span class="export-menu-sub">查看与人工锁定核心立论、各章分工及禁复读边界</span>
             </span>
           </button>
           <button class="export-menu-item" id="btn-snapshots" onclick="closeMoreActionsMenu();openSnapshotsModal()" title="查看项目版本快照、对比差异与一键安全回滚">
@@ -313,6 +320,8 @@
               <p class="view-sub">全部工程与投资参数联动顶部指标、正文参数芯片及报批附表；修改任意项 0.1s 自动重算全篇，锁定段仅生成修订建议卡</p>
             </div>
             <div class="view-actions">
+              <button class="btn btn-sm" id="btn-excel-semantic-import" onclick="triggerExcelSemanticImport()" title="智能导入任意客户 Excel 估算表/指标表：自动展合并格、隔离小计防双算、语义映射并试算影响半径">📊 语义导入 Excel</button>
+              <input type="file" id="excel-semantic-input" accept=".xlsx,.xls" style="display:none;" onchange="handleExcelSemanticSelected(this)" />
               <button class="btn btn-sm" onclick="openNextPendingDiff()">核对差异</button>
               <button class="btn btn-sm btn-slate" id="btn-recalc-all" onclick="triggerRecalc()">一键重算</button>
               <button class="btn btn-sm btn-dark" id="btn-freeze-all" onclick="freezeAllSlots()">锁定全部</button>
@@ -396,6 +405,7 @@
               <p class="view-sub">Wave 1（基础方案 ch02–ch05）→ Wave 2（评估测算 ch06–ch09）→ Wave 3（总纲收口 ch01/ch10），支持单章重跑与自动自愈升级</p>
             </div>
             <div class="view-actions">
+              <button class="btn btn-sm btn-slate" id="btn-argument-spine" onclick="openArgumentSpineModal()" title="查看或微调写前全篇论证脊梁，人工锁定后三波次写作将严格遵循">🧭 论证脊梁</button>
               <button class="btn btn-sm" onclick="fetchWaveStatus(true)">刷新状态</button>
               <button class="btn btn-sm btn-dark" id="btn-start-waves" onclick="startAllWaves()">启动三波次全篇生成</button>
             </div>
@@ -498,24 +508,27 @@
           <button type="button" class="audit-anchor-btn" data-audit-anchor="lint" onclick="scrollToAuditCard('audit-lint-card', 'lint')">硬伤 <span class="audit-anchor-cnt" id="acnt-lint">0</span></button>
           <button type="button" class="audit-anchor-btn" data-audit-anchor="interfaces" onclick="scrollToAuditCard('audit-interfaces-card', 'interfaces')">接口 <span class="audit-anchor-cnt" id="acnt-interfaces">0</span></button>
           <button type="button" class="audit-anchor-btn" data-audit-anchor="rubrics" onclick="scrollToAuditCard('audit-rubrics-card', 'rubrics')">清单</button>
-          <button type="button" class="audit-anchor-btn" data-audit-anchor="comments" onclick="scrollToAuditCard('audit-comments-card', 'comments')">批注 <span class="audit-anchor-cnt" id="acnt-comments">0</span></button>
+          <button type="button" class="audit-anchor-btn" data-audit-anchor="comments" onclick="scrollToAuditCard('audit-comments-card', 'comments')">意见 <span class="audit-anchor-cnt" id="acnt-comments">0</span></button>
           <button type="button" class="audit-anchor-btn" data-audit-anchor="quality" onclick="scrollToAuditCard('audit-quality-card', 'quality')">质量</button>
         </div>
 
         <div class="pad-pane audit-cards-stack" id="audit-cards-stack">
-          <!-- (0) OFFLINE WORD COMMENTS ROUND-TRIP -->
+          <!-- (0) QUALITATIVE REQUIREMENTS & WORD ROUND-TRIP LEDGER -->
           <div class="info-card audit-card" id="audit-comments-card">
             <h4 class="collapsible-head" onclick="toggleAuditSection('comments')">
-              <span><span class="audit-chev" id="achev-comments">▾</span> 离线 Word 批注回读</span>
-              <span style="display:inline-flex;gap:5px;align-items:center;" onclick="event.stopPropagation()">
-                <span class="pill neutral" id="comments-count-pill">0 条批注</span>
-                <button class="btn btn-xs btn-slate" id="btn-import-comments" onclick="triggerDocxCommentsImport()" title="上传线下批注过的 .docx，自动匹配章节段落并生成红绿建议卡">导入批注</button>
+              <span><span class="audit-chev" id="achev-comments">▾</span> 定性意见与批注台账</span>
+              <span style="display:inline-flex;gap:5px;align-items:center;flex-wrap:wrap;" onclick="event.stopPropagation()">
+                <span class="pill neutral" id="comments-count-pill">0 条待办</span>
+                <button class="btn btn-xs" id="btn-add-requirement" onclick="toggleAddRequirementForm()" title="手动登记甲方/专家评审定性意见，阻断级意见将纳入导出门禁">＋ 登记意见</button>
+                <button class="btn btn-xs btn-slate" id="btn-import-comments" onclick="triggerDocxCommentsImport()" title="上传外部修订版 .docx，自动检出正文改字、表内数值漂移与专家批注三轨回流">导入修订版 Word</button>
               </span>
             </h4>
             <input type="file" id="docx-comments-input" accept=".docx" style="display:none;" onchange="handleDocxCommentsSelected(this)" />
             <div id="audit-sec-comments" class="collapsible-body">
+              <div id="req-add-form" class="audit-inline-form" style="display:none;"></div>
+              <div id="requirements-list" class="rubric-list"></div>
               <div id="docx-comments-list" class="rubric-list">
-                <div class="empty-hint" style="padding:6px 4px;text-align:left;">导出 Word 线下审阅批注后，点右上角「导入批注」回读意见，自动生成红绿修订建议卡（不覆盖锁定段）。</div>
+                <div class="empty-hint" style="padding:6px 4px;text-align:left;">可点击「＋ 登记意见」记录定性评审要求，或点「导入修订版 Word」一键回流外部 WPS/Word 改字、表内改数与批注。</div>
               </div>
             </div>
           </div>
@@ -595,6 +608,23 @@
             </h4>
             <div id="audit-sec-interfaces" class="collapsible-body">
               <div id="interfaces-list-box" class="rubric-list"></div>
+            </div>
+          </div>
+
+          <!-- (f) UNMAPPED OVERFLOW FACTS MEMO (DEFAULT COLLAPSED) -->
+          <div class="info-card audit-card is-collapsed-card" id="audit-unmapped-card">
+            <h4 class="collapsible-head" onclick="toggleAuditSection('unmapped')">
+              <span><span class="audit-chev" id="achev-unmapped">▾</span> 补充事实备忘</span>
+              <span style="display:inline-flex;gap:5px;align-items:center;" onclick="event.stopPropagation()">
+                <span class="pill neutral" id="unmapped-count-pill">0 条</span>
+                <button class="btn btn-xs" id="btn-add-unmapped" onclick="toggleAddUnmappedForm()" title="记录不属于固定数值参数的重要特批限制或背景事实">＋ 记录事实</button>
+              </span>
+            </h4>
+            <div id="audit-sec-unmapped" class="collapsible-body collapsed">
+              <div id="unmapped-add-form" class="audit-inline-form" style="display:none;"></div>
+              <div id="unmapped-notes-list" class="rubric-list">
+                <div class="empty-hint" style="padding:6px 4px;text-align:left;">用于承接暂未入表的重要背景事实、特批条件或现场踏勘备忘，可一键插入对应章节参考。</div>
+              </div>
             </div>
           </div>
         </div>

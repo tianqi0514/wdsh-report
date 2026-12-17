@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import html as html_lib
 from html.parser import HTMLParser
 import io
@@ -25,7 +26,7 @@ from . import calc as calc_mod
 from . import charts as charts_mod
 from . import excel_exporter
 from . import verify as verify_mod
-from .db import WorkbenchDB, utc_now
+from .db import WorkbenchDB, make_id, utc_now
 
 _RAW_PLACEHOLDER_RE = re.compile(r"(XXXX|XXX|(?<![A-Za-z0-9])XX(?![A-Za-z0-9]))")
 
@@ -2195,6 +2196,17 @@ def build_report_docx(
     _add_table_figure_index_page(doc, std_tables, extra_index_tables, charts_list=charts_list)
 
     # ===== 10 CHAPTERS BODY (WITH EMBEDDED CIECC DETERMINISTIC SCHEDULES T1..T5) =====
+    export_id = make_id("exp")
+    exported_blocks_snap: List[Dict[str, Any]] = []
+    exported_tables_snap: List[Dict[str, Any]] = [
+        {
+            "table_id": "cover_summary",
+            "chapter_id": "cover",
+            "title": "项目要素封面摘要表",
+            "headers": ["项目要素", "当前生效唯一口径"],
+            "rows": cover_rows,
+        }
+    ]
     table_counter: Dict[int, int] = {}
     all_discussions: List[Dict[str, Any]] = db.list_discussions(project_id) if mode == "review" else []
     discussions_by_block: Dict[str, List[Dict[str, Any]]] = {}
@@ -2256,6 +2268,26 @@ def build_report_docx(
                     block_title=title_clean,
                 )
 
+                # Capture zero-intrusion export snapshot entry for anti-WPS external Word roundtrip
+                rendered_paras = [p.text.strip() for p in doc.paragraphs[para_start_idx:] if p.text.strip()]
+                rendered_text = "\n".join(rendered_paras)
+                m_sec = re.match(r"^\s*(\d+(?:\.\d+)+)", title_clean)
+                exported_blocks_snap.append(
+                    {
+                        "block_id": str(blk["id"]),
+                        "chapter_id": ch_id,
+                        "chapter_num": ch_num,
+                        "title": str(blk.get("title") or ""),
+                        "heading": title_clean,
+                        "section_no": m_sec.group(1) if m_sec else "",
+                        "locked": bool(blk.get("locked")),
+                        "version": int(blk.get("version") or 1),
+                        "text": rendered_text,
+                        "text_hash": hashlib.sha256(rendered_text.encode("utf-8")).hexdigest()[:16],
+                        "slot_keys": list(blk.get("slot_keys") or []),
+                    }
+                )
+
                 if mode == "review":
                     blk_discs = discussions_by_block.get(str(blk["id"])) or []
                     if blk_discs:
@@ -2274,6 +2306,16 @@ def build_report_docx(
         # Render deterministic schedules and embedded high-DPI PNG charts (C1 after T2, C2 after T3, C3 after T5)
         for sched in ch_schedules:
             _render_standard_schedule(doc, sched)
+            exported_tables_snap.append(
+                {
+                    "table_id": str(sched.get("id") or f"sched_{ch_id}"),
+                    "chapter_id": ch_id,
+                    "title": str(sched.get("title") or ""),
+                    "headers": list(sched.get("headers") or sched.get("columns") or []),
+                    "rows": [list(r) for r in (sched.get("rows") or [])],
+                    "slot_refs": list(sched.get("slot_refs") or []),
+                }
+            )
             if sched.get("id") == "T2" and "C1" in charts_by_id:
                 _render_chart_figure(doc, charts_by_id["C1"])
             elif sched.get("id") == "T3" and "C2" in charts_by_id:
@@ -2301,12 +2343,24 @@ def build_report_docx(
     doc.add_page_break()
     doc.add_heading("附表一：项目核心技术经济参数汇总表", level=1)
     slot_rows: List[List[str]] = []
+    slot_row_keys: List[str] = []
     for s in slots:
         src = f"{s.get('source_file', '')} {s.get('source_page', '')}".strip() or (s.get("formula") or "—")
         status_cn = {"confirmed": "已确认", "derived": "自动计算", "conflict": "待核差异", "missing": "待补充"}.get(s["status"], s["status"])
         unit_disp = calc_mod.clean_unit(s.get("unit")) or "—"
         slot_rows.append([s["group_name"], s["label"], _fmt_val(s), unit_disp, status_cn, src])
+        slot_row_keys.append(str(s["slot_key"]))
     _add_styled_table(doc, ["分组", "指标名称", "当前值", "单位", "状态", "来源 / 计算公式"], slot_rows)
+    exported_tables_snap.append(
+        {
+            "table_id": "appendix_slots",
+            "chapter_id": "appendix",
+            "title": "附表一：项目核心技术经济参数汇总表",
+            "headers": ["分组", "指标名称", "当前值", "单位", "状态", "来源 / 计算公式"],
+            "rows": slot_rows,
+            "row_slot_keys": slot_row_keys,
+        }
+    )
     doc.add_paragraph("")
 
     if sensitivity:
@@ -2351,6 +2405,14 @@ def build_report_docx(
     if mode == "review":
         _add_quality_audit_trail_appendix(doc, db, project_id, files)
 
+    # Zero-intrusion lightweight snapshot hint in standard core_properties.keywords (anti-WPS safe)
+    try:
+        existing_kw = (doc.core_properties.keywords or "").strip()
+        hint_tok = f"w1212_export_id={export_id}"
+        doc.core_properties.keywords = f"{existing_kw}; {hint_tok}".strip("; ") if existing_kw else hint_tok
+    except Exception:
+        pass
+
     buf = io.BytesIO()
     doc.save(buf)
     docx_bytes = buf.getvalue()
@@ -2359,6 +2421,37 @@ def build_report_docx(
     safe_proj = re.sub(r'[\\/:*?"<>|\s]+', "_", proj["name"])
     suffix = "_内部校审版" if mode == "review" else ""
     filename = f"{safe_proj}_可行性研究报告{suffix}.docx"
+
+    # Persist export snapshot into SQLite v2 export_snapshots for external Word roundtrip diffing
+    try:
+        slots_digest = {
+            str(s["slot_key"]): {
+                "slot_key": str(s["slot_key"]),
+                "label": str(s.get("label") or s["slot_key"]),
+                "value": s.get("value"),
+                "display": calc_mod.format_slot_display(s, str(s["slot_key"])),
+                "unit": calc_mod.clean_unit(s.get("unit")),
+                "status": str(s.get("status") or ""),
+                "version": int(s.get("version") or 1),
+            }
+            for s in slots
+        }
+        if hasattr(db, "create_export_snapshot"):
+            db.create_export_snapshot(
+                project_id,
+                {
+                    "export_id": export_id,
+                    "export_mode": mode,
+                    "state_snapshot_id": "",
+                    "filename": filename,
+                    "blocks": exported_blocks_snap,
+                    "tables": exported_tables_snap,
+                    "slots_digest": slots_digest,
+                },
+            )
+    except Exception:
+        pass
+
     return filename, docx_bytes
 
 

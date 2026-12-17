@@ -233,6 +233,7 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
     # =========================================================================
     _style_banner(ws1, 6, f"{proj['name']} — 项目参数总览（活公式底稿）", banner_sub)
     _write_table_headers(ws1, 4, ["参数分组", "指标名称", "当前数值", "单位", "类型", "来源 / 计算公式说明"])
+    ws1.cell(row=4, column=7, value="_semantic_key")
     ws1.freeze_panes = "A5"
 
     p_ref: Dict[str, str] = {}   # key -> "'01_项目参数总览'!$C$<row>"
@@ -261,6 +262,7 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
         ws1.cell(row=row_i, column=4, value=unit)
         ws1.cell(row=row_i, column=5, value="可编辑输入" if present else "待补充输入")
         ws1.cell(row=row_i, column=6, value=src_desc)
+        ws1.cell(row=row_i, column=7, value=key)
         _style_row(ws1, row_i, 6, kind=("input" if present else "missing"), right_cols={3}, center_cols={4, 5})
         p_ref[key] = _abs_sref(S1, "C", row_i)
         p_row[key] = row_i
@@ -285,6 +287,7 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
         ws1.cell(row=row_i, column=4, value=unit)
         ws1.cell(row=row_i, column=5, value="公式联动")
         ws1.cell(row=row_i, column=6, value=note)
+        ws1.cell(row=row_i, column=7, value=key)
         _style_row(ws1, row_i, 6, kind="subtotal", right_cols={3}, center_cols={4, 5})
         p_ref[key] = _abs_sref(S1, "C", row_i)
         p_row[key] = row_i
@@ -604,6 +607,7 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
     _style_banner(ws4, 7, f"{proj['name']} — 表 7-1 建设投资估算总表（活公式版）", "所有子项汇总、5% 基本预备费、总投资、占比及单方/单位规模造价均为动态 Excel 公式。")
     unit_scale_hdr = "亩均投资 (万元/亩)" if pack_id == "industrial-park" else ("床均投资 (万元/床)" if pack_id == "hospital" else "生均投资 (万元/人)")
     _write_table_headers(ws4, 4, ["序号", "工程或费用名称", "估算金额 (万元)", "占总投资比例", "单方造价 (元/m²)", unit_scale_hdr, "编制依据与口径说明"])
+    ws4.cell(row=4, column=8, value="_semantic_key")
     ws4.freeze_panes = "A5"
 
     tot_area_ref = p_ref["total_area"]
@@ -685,6 +689,9 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
         ws4.cell(row=sub_r, column=5, value=f"=IF({tot_area_ref}>0,C{sub_r}*10000/{tot_area_ref},0)").number_format = FMT_MONEY
         ws4.cell(row=sub_r, column=6, value=f"=IF({scale_ref}>0,C{sub_r}/{scale_ref},0)").number_format = FMT_MONEY
         ws4.cell(row=sub_r, column=7, value=g_note)
+        # Hidden semantic key for zero-latency roundtrip mapping on re-import
+        g_skey = next((k for k, ref in p_ref.items() if ref == base_ref), "")
+        ws4.cell(row=sub_r, column=8, value=g_skey)
         _style_row(ws4, sub_r, 7, kind="subtotal", right_cols={3, 4, 5, 6}, center_cols={1})
         r4 += 1
 
@@ -700,6 +707,7 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
             ws4.cell(row=r4, column=5, value=f"=IF({tot_area_ref}>0,C{r4}*10000/{tot_area_ref},0)").number_format = FMT_MONEY
             ws4.cell(row=r4, column=6, value=f"=IF({scale_ref}>0,C{r4}/{scale_ref},0)").number_format = FMT_MONEY
             ws4.cell(row=r4, column=7, value=c_note)
+            ws4.cell(row=r4, column=8, value=f"{g_skey}.{c_seq}" if g_skey else c_seq)
             _style_row(ws4, r4, 7, kind="data", right_cols={3, 4, 5, 6}, center_cols={1})
             r4 += 1
 
@@ -712,6 +720,7 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
     ws4.cell(row=t3_cont_row, column=5, value=f"=IF({tot_area_ref}>0,C{t3_cont_row}*10000/{tot_area_ref},0)").number_format = FMT_MONEY
     ws4.cell(row=t3_cont_row, column=6, value=f"=IF({scale_ref}>0,C{t3_cont_row}/{scale_ref},0)").number_format = FMT_MONEY
     ws4.cell(row=t3_cont_row, column=7, value="按前期各部分工程及费用之和 × 5% 计取")
+    ws4.cell(row=t3_cont_row, column=8, value="contingency_cost")
     _style_row(ws4, t3_cont_row, 7, kind="subtotal", right_cols={3, 4, 5, 6}, center_cols={1})
 
     # Total investment row
@@ -723,6 +732,7 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
     ws4.cell(row=t3_tot_row, column=5, value=f"=IF({tot_area_ref}>0,C{t3_tot_row}*10000/{tot_area_ref},0)").number_format = FMT_MONEY
     ws4.cell(row=t3_tot_row, column=6, value=f"=IF({scale_ref}>0,C{t3_tot_row}/{scale_ref},0)").number_format = FMT_MONEY
     ws4.cell(row=t3_tot_row, column=7, value="依据 CECA/GC 1-2015 汇总，与 Sheet 1 参数总览及全篇报告一致")
+    ws4.cell(row=t3_tot_row, column=8, value="total_investment")
     _style_row(ws4, t3_tot_row, 7, kind="total", right_cols={3, 4, 5, 6}, center_cols={1})
 
     t3_tot_ref = _abs_sref(S4, "C", t3_tot_row)
@@ -1487,9 +1497,11 @@ def build_financial_xlsx(db: WorkbenchDB, project_id: str) -> Tuple[str, bytes]:
 
     # Auto-fit column widths on all 7 base sheets
     _auto_fit_columns(ws1, overrides={1: 16, 2: 28, 3: 16, 4: 12, 5: 14, 6: 44})
+    ws1.column_dimensions["G"].hidden = True
     _auto_fit_columns(ws2, overrides={1: 8, 2: 26, 3: 10, 4: 16, 5: 24, 6: 22, 7: 30})
     _auto_fit_columns(ws3, overrides={1: 8, 2: 28, 3: 10, 4: 16, 5: 12, 6: 16, 7: 44})
     _auto_fit_columns(ws4, overrides={1: 8, 2: 32, 3: 18, 4: 14, 5: 16, 6: 16, 7: 42})
+    ws4.column_dimensions["H"].hidden = True
     _auto_fit_columns(ws5)
     _auto_fit_columns(ws6)
     _auto_fit_columns(ws7, overrides={1: 24, 2: 14, 3: 15, 4: 15, 5: 15, 6: 15, 7: 15})
