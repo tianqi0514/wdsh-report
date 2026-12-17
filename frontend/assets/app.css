@@ -4010,9 +4010,9 @@ body.in-iframe .toast { bottom: 56px; }
 }
 .rt-tab-btn:hover { background: #FFF; color: var(--ink); border-color: var(--tone-slate-bd); }
 .rt-tab-btn.active {
-  background: var(--tone-dark);
+  background: var(--tone-obsidian, #141515);
   color: #FFF;
-  border-color: var(--tone-dark);
+  border-color: var(--tone-obsidian, #141515);
 }
 .rt-tab-cnt {
   padding: 1px 6px;
@@ -4274,7 +4274,7 @@ body.in-iframe .toast { bottom: 56px; }
   flex-shrink: 0;
   padding: 4px 8px;
   border-radius: 7px;
-  background: var(--tone-dark);
+  background: var(--tone-obsidian, #141515);
   color: #FFF;
   font-size: 11.5px;
   font-weight: 700;

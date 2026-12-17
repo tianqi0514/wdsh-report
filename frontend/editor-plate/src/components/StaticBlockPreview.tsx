@@ -4,6 +4,7 @@ import { MessageSquare } from 'lucide-react';
 import {
   deserializeHtmlToPlate,
   escHtml,
+  formatSlotDisplayValue,
   NODE_TYPES,
   sanitizeCssColor,
   sanitizeCssFontFamily,
@@ -14,45 +15,6 @@ import {
 import { usePlateWorkbench } from '../context';
 import { BlockDiscussionsStrip } from './DiscussionPopover';
 import type { BlockRecord, SlotRecord } from '../types';
-
-function formatLiveSlot(
-  slot: SlotRecord | undefined,
-  fallbackText: string,
-  slotKey: string
-): { text: string; isMissing: boolean; tooltip: string } {
-  if (!slot) {
-    return {
-      text: fallbackText || slotKey,
-      isMissing: false,
-      tooltip: `${slotKey}（点击编辑参数或查看全链路溯源）`,
-    };
-  }
-  const isMissing =
-    slot.value === null ||
-    slot.value === undefined ||
-    String(slot.value).trim() === '' ||
-    slot.status === 'missing' ||
-    slot.status === 'waived';
-  const unitRaw = String(slot.unit || '').trim();
-  const unit = !unitRaw || unitRaw === '无' || unitRaw === '-' || unitRaw === '—' ? '' : unitRaw;
-  let text = '';
-  if (isMissing) {
-    text = `待补充(${slot.label || slotKey})`;
-  } else {
-    const valStr =
-      typeof slot.value === 'number'
-        ? Number.isInteger(slot.value)
-          ? slot.value.toLocaleString('en-US')
-          : Number(slot.value.toFixed(2)).toLocaleString('en-US')
-        : String(slot.value);
-    text = unit ? `${valStr} ${unit}` : valStr;
-  }
-  return {
-    text,
-    isMissing,
-    tooltip: `${slot.label || slotKey} · 来源：${slot.source_file || '自动核算'}（点击编辑参数或查看全链路溯源）`,
-  };
-}
 
 function renderKatexStatic(tex: string, displayMode: boolean): string {
   try {
@@ -196,7 +158,7 @@ export const StaticBlockPreview = React.memo(function StaticBlockPreview({
         const sk = String(node.slotKey || '');
         const slot = slotMap[sk];
         const isUpdated = changedSlotKeys.has(sk);
-        const { text, isMissing, tooltip } = formatLiveSlot(slot, String(node.fallbackText || ''), sk);
+        const { text, isMissing, tooltip } = formatSlotDisplayValue(slot, String(node.fallbackText || ''), sk);
         const cls = ['slot-chip', 'plate-slot-chip', isMissing ? 'missing' : '', isUpdated ? 'updated' : '']
           .filter(Boolean)
           .join(' ');

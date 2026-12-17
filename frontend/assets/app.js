@@ -11808,12 +11808,12 @@
     const takeaways = STATE.argumentSpineTakeaways || {};
     $('modal-title').textContent = '🧭 写前全篇论证脊梁（核心立论与各章分工边界）';
 
-    if (!spine || (!Array.isArray(spine.core_theses) && !spine.chapters)) {
+    if (!spine || (!Array.isArray(spine.core_theses) && !spine.chapter_contracts && !spine.chapters)) {
       $('modal-body').innerHTML = `
         <div class="info-card" style="padding:18px;text-align:center;">
           <div style="font-size:14px;font-weight:700;margin-bottom:6px;">尚未生成全篇论证脊梁</div>
           <div style="font-size:12.5px;color:var(--ink-2);line-height:1.6;margin-bottom:14px;">
-            系统将在写作前基于当前核定参数与强条，规划全篇 3–5 条核心立论（core theses）以及第 1–10 章的「必须深化」与「严禁重复」边界，避免各章互相复读概况。
+            系统将在写作前基于当前核定参数与强条，规划全篇 3–5 条核心立论以及第 1–10 章的「必须深化」与「严禁重复」边界，避免各章互相复读概况。
           </div>
           <button type="button" class="btn btn-dark" id="btn-spine-init-gen" onclick="regenerateArgumentSpine(true)">✨ 立即规划全篇论证脊梁</button>
         </div>`;
@@ -11823,12 +11823,30 @@
 
     const isHumanLocked = String(meta.edited_by || '').toLowerCase() === 'human';
     const theses = Array.isArray(spine.core_theses) ? spine.core_theses : [];
+    const termKeyLabels = {
+      domain: '适用领域',
+      industry: '行业口径',
+      school_stage: '办学学段',
+      project_type: '项目类型',
+      forbid_terms: '禁用串词',
+      preferred_terms: '标准术语',
+      locked_terms: '锁定术语',
+    };
     const terms = Array.isArray(spine.terminology_locks)
       ? spine.terminology_locks
       : (spine.terminology_locks && typeof spine.terminology_locks === 'object'
-        ? Object.entries(spine.terminology_locks).map(([k, v]) => `${resolveFriendlySlotLabel(k)}：${v}`)
+        ? Object.entries(spine.terminology_locks)
+          .map(([k, v]) => {
+            const valStr = Array.isArray(v) ? v.filter(Boolean).join('、') : String(v ?? '').trim();
+            if (!valStr) return '';
+            const kLabel = termKeyLabels[k] || (/[\u4e00-\u9fa5]/.test(k) ? k : resolveFriendlySlotLabel(k));
+            return `${kLabel}：${valStr}`;
+          })
+          .filter(Boolean)
         : []);
-    const chaptersMap = (spine.chapters && typeof spine.chapters === 'object') ? spine.chapters : {};
+    const chaptersMap = (spine.chapter_contracts && typeof spine.chapter_contracts === 'object')
+      ? spine.chapter_contracts
+      : ((spine.chapters && typeof spine.chapters === 'object') ? spine.chapters : {});
     const orderedChapterIds = (STATE.chapters && STATE.chapters.length)
       ? STATE.chapters.map((c) => c.id)
       : Object.keys(chaptersMap);
@@ -11851,15 +11869,21 @@
       const chSpec = chaptersMap[cid] || {};
       const mustList = Array.isArray(chSpec.must_elaborate) ? chSpec.must_elaborate : [];
       const forbidList = Array.isArray(chSpec.forbid_repeat) ? chSpec.forbid_repeat : [];
+      const thesisIds = Array.isArray(chSpec.thesis_ids) ? chSpec.thesis_ids : [];
       const chTake = takeaways[cid];
-      const takeList = Array.isArray(chTake) ? chTake : (typeof chTake === 'string' && chTake.trim() ? [chTake.trim()] : []);
+      const takeList = Array.isArray(chTake)
+        ? chTake
+        : (chTake && typeof chTake === 'object'
+          ? (Array.isArray(chTake.bullets) ? chTake.bullets : (Array.isArray(chTake.takeaways) ? chTake.takeaways : (chTake.summary ? [chTake.summary] : [])))
+          : (typeof chTake === 'string' && chTake.trim() ? [chTake.trim()] : []));
       if (!mustList.length && !forbidList.length && !takeList.length) return '';
       const chTitle = resolveChapterFriendlyTitle(cid);
       return `
         <details class="spine-ch-acc" ${idx < 2 ? 'open' : ''}>
           <summary class="spine-ch-summary">
             <span>${escHtml(chTitle)}</span>
-            <span style="display:inline-flex;gap:5px;align-items:center;">
+            <span style="display:inline-flex;gap:5px;align-items:center;flex-wrap:wrap;">
+              ${thesisIds.length ? `<span class="pill neutral">${escHtml(thesisIds.join(' / '))}</span>` : ''}
               <span class="pill ok">必须深化 ${mustList.length}</span>
               <span class="pill neutral">严禁重复 ${forbidList.length}</span>
             </span>

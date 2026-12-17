@@ -1,44 +1,7 @@
 import React from 'react';
 import { PlateElement, createPlatePlugin } from 'platejs/react';
-import { NODE_TYPES } from '../htmlCodec';
+import { formatSlotDisplayValue, NODE_TYPES } from '../htmlCodec';
 import { usePlateWorkbench } from '../context';
-import type { SlotRecord } from '../types';
-
-function formatSlotLiveValue(slot: SlotRecord | undefined, fallbackText: string, slotKey: string): {
-  text: string;
-  isMissing: boolean;
-  tooltip: string;
-} {
-  if (!slot) {
-    return {
-      text: fallbackText || slotKey,
-      isMissing: false,
-      tooltip: `${slotKey}（点击编辑参数或查看全链路溯源）`,
-    };
-  }
-  const isMissing =
-    slot.value === null ||
-    slot.value === undefined ||
-    String(slot.value).trim() === '' ||
-    slot.status === 'missing' ||
-    slot.status === 'waived';
-  const unitRaw = String(slot.unit || '').trim();
-  const unit = !unitRaw || unitRaw === '无' || unitRaw === '-' || unitRaw === '—' ? '' : unitRaw;
-  let text = '';
-  if (isMissing) {
-    text = `待补充(${slot.label || slotKey})`;
-  } else {
-    const valStr =
-      typeof slot.value === 'number'
-        ? Number.isInteger(slot.value)
-          ? slot.value.toLocaleString('en-US')
-          : Number(slot.value.toFixed(2)).toLocaleString('en-US')
-        : String(slot.value);
-    text = unit ? `${valStr} ${unit}` : valStr;
-  }
-  const tooltip = `${slot.label || slotKey} · 来源：${slot.source_file || '自动核算'}（点击编辑参数或查看全链路溯源）`;
-  return { text, isMissing, tooltip };
-}
 
 export function SlotChipElement(props: any) {
   const { element, children } = props;
@@ -47,7 +10,7 @@ export function SlotChipElement(props: any) {
   const slotLocked = Boolean(element.slotLocked);
   const slot = slotMap[slotKey];
   const isUpdated = changedSlotKeys.has(slotKey);
-  const { text, isMissing, tooltip } = formatSlotLiveValue(slot, String(element.fallbackText || ''), slotKey);
+  const { text, isMissing, tooltip } = formatSlotDisplayValue(slot, String(element.fallbackText || ''), slotKey);
 
   const cls = [
     'slot-chip',

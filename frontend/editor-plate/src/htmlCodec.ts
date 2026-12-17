@@ -161,17 +161,76 @@ export function parseHtmlInert(raw: string): Element | null {
   }
 }
 
+export function formatSlotDisplayValue(
+  slot: SlotRecord | undefined,
+  fallbackText: string,
+  slotKey: string
+): { text: string; isMissing: boolean; tooltip: string } {
+  if (!slot) {
+    return {
+      text: cleanInlineText(fallbackText || slotKey),
+      isMissing: false,
+      tooltip: `${slotKey}（点击编辑参数或查看全链路溯源）`,
+    };
+  }
+  const isMissing =
+    slot.value === null ||
+    slot.value === undefined ||
+    String(slot.value).trim() === '' ||
+    slot.status === 'missing' ||
+    slot.status === 'waived';
+  const unitRaw = String(slot.unit || '').trim();
+  const unitLow = unitRaw.toLowerCase();
+  const unit =
+    !unitRaw ||
+    unitRaw === '无' ||
+    unitRaw === '-' ||
+    unitRaw === '—' ||
+    unitRaw === '–' ||
+    unitRaw === '/' ||
+    unitRaw === '无量纲' ||
+    unitLow === 'none' ||
+    unitLow === 'null' ||
+    unitLow === 'n/a'
+      ? ''
+      : unitRaw;
+
+  let text = '';
+  if (isMissing) {
+    text = `待补充(${slot.label || slotKey})`;
+  } else {
+    const effKey = String(slotKey || slot.slot_key || '').trim().toLowerCase();
+    let rawVal: number | string = slot.value as any;
+    if (unit === '%' && !effKey.endsWith('_pct')) {
+      const numVal =
+        typeof rawVal === 'number'
+          ? rawVal
+          : typeof rawVal === 'string' && /^-?\d+(?:\.\d+)?$/.test(rawVal.trim())
+            ? Number(rawVal.trim())
+            : NaN;
+      if (Number.isFinite(numVal) && Math.abs(numVal) > 0 && Math.abs(numVal) < 1) {
+        rawVal = Math.round(numVal * 10000) / 100;
+      }
+    }
+    const valStr =
+      typeof rawVal === 'number'
+        ? Number.isInteger(rawVal)
+          ? rawVal.toLocaleString('en-US')
+          : Number(rawVal.toFixed(2)).toLocaleString('en-US')
+        : String(rawVal);
+    text = unit && !valStr.endsWith(unit) ? `${valStr} ${unit}` : valStr;
+  }
+
+  return {
+    text,
+    isMissing,
+    tooltip: `${slot.label || slotKey} · 来源：${slot.source_file || '自动核算'}（点击编辑参数或查看全链路溯源）`,
+  };
+}
+
 function formatSlotDisplay(slotKey: string, fallbackText: string, slotMap?: Record<string, SlotRecord>): string {
   const s = slotMap && slotMap[slotKey];
-  if (!s) return cleanInlineText(fallbackText || slotKey);
-  const isMissing = s.value === null || s.value === undefined || s.value === '' || s.status === 'missing';
-  if (isMissing) return `待补充(${s.label || slotKey})`;
-  const unit = String(s.unit || '').trim();
-  const cleanUnit = (!unit || unit === '无' || unit === '-' || unit === '—') ? '' : unit;
-  const valStr = typeof s.value === 'number'
-    ? (Number.isInteger(s.value) ? s.value.toLocaleString('en-US') : Number(s.value.toFixed(2)).toLocaleString('en-US'))
-    : String(s.value);
-  return cleanUnit ? `${valStr} ${cleanUnit}` : valStr;
+  return formatSlotDisplayValue(s, fallbackText, slotKey).text;
 }
 
 /* ==================== HTML -> PLATE AST DESERIALIZER ==================== */
