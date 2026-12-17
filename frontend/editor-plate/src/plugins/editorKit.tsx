@@ -3,7 +3,10 @@ import {
   ParagraphPlugin,
   BlockPlaceholderPlugin,
   createPlatePlugin,
+  useEditorRef,
+  useEditorSelection,
   useElement,
+  useFocused,
   usePluginOption,
 } from 'platejs/react';
 import { ExitBreakPlugin, TrailingBlockPlugin, NodeIdPlugin } from 'platejs';
@@ -130,16 +133,74 @@ const TodoItemNodePlugin = createPlatePlugin({
   },
 });
 
+const COPILOT_ALLOWED_BLOCK_TYPES = new Set(['p', 'h2', 'h3', 'h4', 'blockquote', 'lic']);
+const COPILOT_TABLE_NODE_TYPES = new Set(['table', 'tr', 'td', 'th']);
+
+function isSelectionInTable(ed: any, atPath?: number[]): boolean {
+  try {
+    const opts: any = {
+      match: (n: any) => Boolean(n && COPILOT_TABLE_NODE_TYPES.has(String(n.type || ''))),
+    };
+    if (atPath) opts.at = atPath;
+    return Boolean(ed?.api?.above?.(opts));
+  } catch {
+    return false;
+  }
+}
+
+function isSelectionCollapsed(sel: any): boolean {
+  if (!sel || !sel.anchor || !sel.focus) return false;
+  const ap = sel.anchor.path;
+  const fp = sel.focus.path;
+  if (!Array.isArray(ap) || !Array.isArray(fp) || ap.length !== fp.length) return false;
+  if (sel.anchor.offset !== sel.focus.offset) return false;
+  for (let i = 0; i < ap.length; i += 1) {
+    if (ap[i] !== fp[i]) return false;
+  }
+  return true;
+}
+
+function pathsEqual(a: number[] | undefined, b: number[] | undefined): boolean {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 /**
  * Official GhostText component for CopilotPlugin (@platejs/ai@53.5.8).
- * Displays live DeepSeek Flash continuation in subtle gray inline text; press Tab to accept!
- * Uses useElement().id to match CopilotPlugin's suggestionNodeId (per-block node ID).
+ * Strictly guards against:
+ *  - undefined === undefined ID matching in nested table cells / multi-leaf blocks
+ *  - Rendering inside <td>/<th>/<table> or blurred editors
+ *  - Rendering on any block other than the single collapsed cursor block
  */
 export function CopilotGhostText() {
-  const element = useElement();
-  const isSuggested = usePluginOption(CopilotPlugin as any, 'isSuggested', element?.id);
+  const editor = useEditorRef() as any;
+  const element = useElement() as any;
+  const focused = useFocused();
+  const selection = useEditorSelection();
+  const suggestionNodeId = usePluginOption(CopilotPlugin as any, 'suggestionNodeId');
   const suggestionText = usePluginOption(CopilotPlugin as any, 'suggestionText');
-  if (!isSuggested || !suggestionText || suggestionText === '0') return null;
+
+  if (!focused) return null;
+  if (!suggestionText || suggestionText === '0') return null;
+  if (!suggestionNodeId || typeof suggestionNodeId !== 'string') return null;
+  if (!element?.id || element.id !== suggestionNodeId) return null;
+  if (!COPILOT_ALLOWED_BLOCK_TYPES.has(String(element.type || ''))) return null;
+  if (!isSelectionCollapsed(selection)) return null;
+
+  try {
+    const elemPath = editor?.api?.findPath?.(element);
+    if (!Array.isArray(elemPath)) return null;
+    if (isSelectionInTable(editor, elemPath)) return null;
+    const curBlock = editor?.api?.block?.();
+    if (!curBlock || !curBlock[0] || curBlock[0].id !== element.id || !pathsEqual(curBlock[1], elemPath)) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
 
   return (
     <span className="plate-ghost-text" contentEditable={false} data-editor-chrome="1">
@@ -372,30 +433,42 @@ export function buildFull34KitPlugins(opts: BuildEditorPluginsOptions): any[] {
               api?.copilot?.reject?.();
               return;
             }
+            if (isSelectionInTable(editor)) {
+              api?.copilot?.reject?.();
+              return;
+            }
             const curBlock = editor?.api?.block?.();
-            const targetId = curBlock && curBlock[0] ? curBlock[0].id : undefined;
+            const targetId = curBlock && curBlock[0] && typeof curBlock[0].id === 'string' ? curBlock[0].id : '';
+            if (!targetId || !COPILOT_ALLOWED_BLOCK_TYPES.has(String(curBlock[0].type || ''))) {
+              api?.copilot?.reject?.();
+              return;
+            }
             api?.copilot?.setBlockSuggestion?.({ id: targetId, text: cleaned });
           },
         },
         autoTriggerQuery: ({ editor: ed }: any) => {
           if (lockedRef.current || isComposingRef.current) return false;
           if (ed.getOptions?.({ key: 'copilot' })?.suggestionText) return false;
-          if (!ed?.selection) return false;
+          if (!ed?.selection || !isSelectionCollapsed(ed.selection)) return false;
           if (ed.api?.isExpanded?.()) return false;
           if (!ed.api?.isAt?.({ end: true })) return false;
+          if (isSelectionInTable(ed)) return false;
           const blockAbove = ed.api?.block?.();
-          if (!blockAbove || !blockAbove[0]) return false;
+          if (!blockAbove || !blockAbove[0] || typeof blockAbove[0].id !== 'string' || !blockAbove[0].id) return false;
+          if (!COPILOT_ALLOWED_BLOCK_TYPES.has(String(blockAbove[0].type || ''))) return false;
           const text = String(ed.api?.string?.(blockAbove[1]) || '').trim();
           return text.length >= 6;
         },
         triggerQuery: ({ editor: ed }: any) => {
           if (lockedRef.current || isComposingRef.current) return false;
           if (ed.getOptions?.({ key: 'copilot' })?.suggestionText) return false;
-          if (!ed?.selection) return false;
+          if (!ed?.selection || !isSelectionCollapsed(ed.selection)) return false;
           if (ed.api?.isExpanded?.()) return false;
           if (!ed.api?.isAt?.({ end: true })) return false;
+          if (isSelectionInTable(ed)) return false;
           const blockAbove = ed.api?.block?.();
-          if (!blockAbove || !blockAbove[0]) return false;
+          if (!blockAbove || !blockAbove[0] || typeof blockAbove[0].id !== 'string' || !blockAbove[0].id) return false;
+          if (!COPILOT_ALLOWED_BLOCK_TYPES.has(String(blockAbove[0].type || ''))) return false;
           const text = String(ed.api?.string?.(blockAbove[1]) || '').trim();
           return text.length >= 6;
         },

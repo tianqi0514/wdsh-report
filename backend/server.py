@@ -3015,6 +3015,80 @@ class WorkbenchApp:
             )
             return _ok({"block": blk, "audit_entry": audit_entry})
 
+        m_blk_cite = re.match(r"^/blocks/([^/]+)/suggest-citation$", sub)
+        if m_blk_cite and method == "POST":
+            self._require_project(pid)
+            bid = urllib.parse.unquote(m_blk_cite.group(1))
+            existing = self.db.get_block(pid, bid)
+            if not existing:
+                raise APIError(f"正文块不存在: {bid}", status=404, code="BLOCK_NOT_FOUND")
+            data = _json_body()
+            ref_id = str(data.get("ref_id") or "").strip()
+            label = str(data.get("label") or "").strip()
+            clause_id = str(data.get("clause_id") or "").strip()
+            raw_cite_html = str(data.get("citation_html") or "").strip()
+
+            if raw_cite_html:
+                pill_html = sanitize_block_html(raw_cite_html).strip()
+            elif ref_id or label:
+                disp = label or ref_id
+                if clause_id and clause_id not in disp:
+                    disp = f"{disp} §{clause_id}"
+                pill_html = (
+                    f'<span class="cite-pill" data-ref-id="{html_lib.escape(ref_id or disp)}">'
+                    f"{html_lib.escape(disp)}</span>"
+                )
+            else:
+                raise APIError("缺少 ref_id、label 或 citation_html 参数", status=400, code="MISSING_CITATION")
+
+            orig_html = str(existing.get("html_content") or "")
+            # Cleanly insert citation pill before closing </p> (or wrap in <p> if block has no trailing </p>)
+            if re.search(r"</p>\s*$", orig_html, flags=re.IGNORECASE):
+                proposed_html = re.sub(r"</p>\s*$", f" {pill_html}</p>", orig_html, count=1, flags=re.IGNORECASE)
+            elif orig_html.strip():
+                proposed_html = f"{orig_html}\n<p>补充依据：{pill_html}</p>"
+            else:
+                proposed_html = f"<p>依据：{pill_html}</p>"
+
+            orig_plain = re.sub(r"<[^>]+>", "", orig_html).strip()
+            prop_plain = re.sub(r"<[^>]+>", "", proposed_html).strip()
+            is_locked = bool(existing.get("locked"))
+            cite_lbl = label or ref_id or re.sub(r"<[^>]+>", "", pill_html).strip()
+            sug_obj = {
+                "id": make_id("sug_cite"),
+                "source": "citation_insert",
+                "verdict": "citation_patch",
+                "title": f"插入规范引文建议：{cite_lbl[:40]}",
+                "reason": (
+                    f"本段已人工定稿锁定（🔒 V7 保护），引文「{cite_lbl}」已转为段顶红绿建议卡，未直接改写原文。"
+                    if is_locked
+                    else f"建议在段落中补充规范引文「{cite_lbl}」，请审阅后点击接受写入正文。"
+                ),
+                "old_excerpt": orig_plain[:200],
+                "new_excerpt": prop_plain[:240],
+                "proposed_html": proposed_html,
+                "changed_slots": list(existing.get("slot_keys") or []),
+                "created_at": utc_now(),
+            }
+            self.db.set_block_suggestion(pid, bid, sug_obj)
+            self.db.log_decision(
+                pid,
+                "suggest_citation",
+                "block",
+                bid,
+                {"ref_id": ref_id, "label": cite_lbl, "clause_id": clause_id, "locked_protected": is_locked},
+                actor="human",
+            )
+            return _ok(
+                {
+                    "ok": True,
+                    "locked_protected": is_locked,
+                    "suggestion": sug_obj,
+                    "block_id": bid,
+                    "chapter_id": existing["chapter_id"],
+                }
+            )
+
         m_blk_sug = re.match(r"^/blocks/([^/]+)/suggestion/(accept|dismiss)$", sub)
         if m_blk_sug and method == "POST":
             self._require_project(pid)
@@ -4012,6 +4086,64 @@ class WorkbenchApp:
                     "messages": self.db.list_chat_messages(pid),
                 }
             )
+
+        if sub == "/ai/chat/apply-suggestion" and method == "POST":
+            self._require_project(pid)
+            data = _json_body()
+            bid = str(data.get("block_id") or data.get("selected_block_id") or "").strip() or None
+            cid = str(data.get("chapter_id") or "").strip() or None
+            msg_id = data.get("message_id")
+            draft_text = str(data.get("draft_text") or "").strip()
+            if self.ai is not None and hasattr(self.ai, "apply_copilot_suggestion"):
+                res = self.ai.apply_copilot_suggestion(
+                    pid,
+                    block_id=bid,
+                    chapter_id=cid,
+                    message_id=msg_id,
+                    draft_text=draft_text,
+                )
+            else:
+                # Deterministic fallback for minimal mock/fallback AI engines
+                target_blk = self.db.get_block(pid, bid) if bid else None
+                if not target_blk and cid:
+                    cblks = self.db.get_chapter_blocks(pid, cid)
+                    target_blk = cblks[0] if cblks else None
+                if not target_blk:
+                    raise APIError("未找到目标正文段落", status=404, code="BLOCK_NOT_FOUND")
+                eff_draft = draft_text
+                if not eff_draft and msg_id is not None:
+                    for m in reversed(self.db.list_chat_messages(pid)):
+                        if str(m.get("id")) == str(msg_id):
+                            eff_draft = str(m.get("content") or "").strip()
+                            break
+                if not eff_draft:
+                    raise APIError("缺少 draft_text 或有效 message_id", status=400, code="MISSING_DRAFT")
+                orig_h = str(target_blk.get("html_content") or "")
+                prop_h = sanitize_block_html(f"<p>{html_lib.escape(eff_draft)}</p>")
+                sug_obj = {
+                    "id": make_id("sug_cop"),
+                    "source": "copilot_chat",
+                    "verdict": "copilot_patch",
+                    "title": "AI 副驾修订建议卡",
+                    "reason": "来自 AI 副驾修订方案（审阅后一键采纳）",
+                    "old_excerpt": re.sub(r"<[^>]+>", "", orig_h)[:180],
+                    "new_excerpt": eff_draft[:220],
+                    "proposed_html": prop_h,
+                    "changed_slots": list(target_blk.get("slot_keys") or []),
+                    "created_at": utc_now(),
+                }
+                self.db.set_block_suggestion(pid, target_blk["id"], sug_obj)
+                res = {
+                    "ok": True,
+                    "block_id": target_blk["id"],
+                    "chapter_id": target_blk["chapter_id"],
+                    "locked_protected": bool(target_blk.get("locked")),
+                    "suggestion": sug_obj,
+                    "message": f"✓ 已为「{target_blk.get('title') or target_blk['id']}」生成段顶修订建议卡。",
+                }
+            if not res.get("ok"):
+                raise APIError(str(res.get("message") or "生成副驾修订建议卡失败"), status=400, code="APPLY_SUGGESTION_FAILED")
+            return _ok(res)
 
         if sub == "/ai/slash" and method == "POST":
             self._require_project(pid)

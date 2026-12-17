@@ -713,7 +713,7 @@ export function FixedToolbar() {
               const rect = e.currentTarget.getBoundingClientRect();
               callbacks.onSlashTrigger?.(activeBlockId || '', rect);
             }}
-            title="呼出 13 条工程快捷命令"
+            title="呼出 14 条工程快捷命令"
           >
             <Slash size={12} />
           </button>

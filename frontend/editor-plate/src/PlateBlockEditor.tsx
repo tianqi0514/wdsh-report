@@ -398,8 +398,15 @@ export function PlateBlockEditor({
         if (!editor.selection) return;
         if (editor.api?.isExpanded?.()) return;
         if (!editor.api?.isAt?.({ end: true })) return;
+        const inTable = Boolean(
+          editor.api?.above?.({
+            match: (n: any) => n?.type === 'table' || n?.type === 'tr' || n?.type === 'td' || n?.type === 'th',
+          })
+        );
+        if (inTable) return;
         const blockAbove = editor.api?.block?.();
-        if (!blockAbove || !blockAbove[0]) return;
+        if (!blockAbove || !blockAbove[0] || typeof blockAbove[0].id !== 'string' || !blockAbove[0].id) return;
+        if (!['p', 'h2', 'h3', 'h4', 'blockquote', 'lic'].includes(String(blockAbove[0].type || ''))) return;
         const text = String(editor.api?.string?.(blockAbove[1]) || '').trim();
         if (text.length < 6) return;
         const copOpts = editor.getOptions?.({ key: 'copilot' }) || {};
@@ -1134,6 +1141,10 @@ export function PlateBlockEditor({
           }}
           onBlur={() => {
             if (editor.selection) lastSelectionRef.current = editor.selection;
+            clearCopilotTimer();
+            try {
+              editor.api?.copilot?.reject?.();
+            } catch (_) {}
             if (blurTimerRef.current !== null) window.clearTimeout(blurTimerRef.current);
             blurTimerRef.current = window.setTimeout(() => {
               blurTimerRef.current = null;
@@ -1229,7 +1240,7 @@ export function PlateBlockEditor({
               setFloatRect(null);
               callbacks.onSlashTrigger?.(block.id, rect);
             }}
-            title="呼出 13 条快捷命令"
+            title="呼出 14 条快捷命令"
           >
             <Slash size={12} />
           </button>

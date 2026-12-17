@@ -1247,6 +1247,75 @@
   line-height: 1.65;
   white-space: pre-wrap;
 }
+.plate-ai-sel-note {
+  color: #3d5a68;
+  font-weight: 600;
+}
+.plate-ai-fidelity-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 5px 9px;
+  border-radius: 7px;
+  background: rgba(31, 91, 66, 0.08);
+  border: 1px solid rgba(31, 91, 66, 0.24);
+  color: #164a34;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.plate-word-diff-box {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(248, 250, 252, 0.94);
+  border: 1px solid rgba(20, 21, 21, 0.10);
+}
+.plate-word-diff-head {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #4b5563;
+  margin-bottom: 5px;
+}
+.plate-word-diff-body {
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: #1c1e20;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.plate-word-del {
+  background: rgba(239, 68, 68, 0.15);
+  color: #991b1b;
+  text-decoration: line-through;
+  padding: 0 2px;
+  border-radius: 3px;
+}
+.plate-word-ins {
+  background: rgba(34, 197, 94, 0.18);
+  color: #14532d;
+  text-decoration: none;
+  font-weight: 600;
+  padding: 0 2px;
+  border-radius: 3px;
+}
+.plate-ai-preview-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 6px 0;
+  font-size: 11.5px;
+  background: #fff;
+}
+.plate-ai-preview-table th,
+.plate-ai-preview-table td {
+  border: 1px solid rgba(20, 21, 21, 0.16);
+  padding: 4px 7px;
+  text-align: left;
+}
+.plate-ai-preview-table th {
+  background: rgba(100, 134, 149, 0.10);
+  font-weight: 600;
+}
 .plate-ai-actions {
   display: flex;
   align-items: center;

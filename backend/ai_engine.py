@@ -103,10 +103,19 @@ FALLBACK_PROMPTS: Dict[str, str] = {
         "5. 对存在问题的块给出具体可落地的红绿修订补强 HTML 建议（保留 slot-chip 与 cite-pill 标签）。"
     ),
     "copilot": (
-        "你是 1212zz-可研智写工作台的 AI 副驾助手，熟悉发改 304 号文与政府投资中小学可研编制规范。\n"
-        "回答原则：简明专业、直接引用当前项目的真实槽位与已采纳依据；若缺少数据，明确告知缺口并建议补充资料或使用 `/` 命令（如 `/查依据`、`/审校`、`/重算`、`/提资单`），绝不编造参数。"
+        "你是 1212zz-可研智写工作台的只读顾问副驾，熟悉发改 304 号文与政府投资中小学可研编制规范。\n"
+        "回答原则：简明专业、直接引用当前项目的真实参数与已采纳依据；若缺少数据，明确告知缺口并建议补充资料或使用 `/` 命令（如 `/查依据`、`/审校`、`/重算`、`/扩写`、`/提资单`），绝不编造参数。\n"
+        "严格禁止在回复中出现 `blk_chXX_X` 等内部技术编号；严禁谎称「已写入正文」或追问「是否让我直接写入某块」；若给出了修订文本，请提示用户点击回复下方的「＋ 转为段顶修订建议卡」按钮审阅并一键采纳。"
     ),
 }
+
+COPILOT_ROLE_GUARD_RULE = (
+    "\n\n【AI 副驾角色边界与防幻觉红线】\n"
+    "1. 你是可研智写工作台的只读顾问副驾，负责依据当前项目核定参数与现行规范提供咨询、核查与修订草稿；\n"
+    "2. 严禁在回复中出现 `blk_ch01_1`、`blk_chXX_X` 等任何系统内部技术编号，指代段落时一律使用中文小节标题（如「1.1 项目概况与规模投资」）；\n"
+    "3. 严禁谎称「已直接写入正文/已更新文档」，也严禁反问「是否需要我直接把上述文本写入某块」；\n"
+    "4. 若你在回复中给出了具体改写、补强或替换草稿，请在末尾提示用户点击回复下方的「＋ 转为段顶修订建议卡」按钮审阅差异并一键采纳。"
+)
 
 OFFICIAL_PROSE_HYGIENE_RULE = (
     "\n\n【政府投资可研正式公文语言红线】\n"
@@ -2929,6 +2938,8 @@ class AIEngine:
             base_prompt = self._assets_cache.get(key_map.get(role, "writer_prompt"), FALLBACK_PROMPTS.get(role, ""))
             if role == "writer":
                 return base_prompt + OFFICIAL_PROSE_HYGIENE_RULE
+            if role == "copilot":
+                return base_prompt + COPILOT_ROLE_GUARD_RULE
             return base_prompt
 
         display_name = self._get_pack_display_name(pack_id, pack)
@@ -3011,8 +3022,9 @@ class AIEngine:
                 + audit_json_override
             )
         return (
-            f"你是 1212zz-可研智写工作台的 AI 副驾助手，熟悉 {outline_std} 与【{display_name}】编制规范。\n"
-            "回答原则：简明专业、直接引用当前项目的真实槽位与已采纳依据；若缺少数据，明确告知缺口并建议补充资料或使用 `/` 命令（如 `/查依据`、`/审校`、`/重算`、`/提资单`），绝不编造参数。"
+            f"你是 1212zz-可研智写工作台的只读顾问副驾，熟悉 {outline_std} 与【{display_name}】编制规范。\n"
+            "回答原则：简明专业、直接引用当前项目的真实参数与已采纳依据；若缺少数据，明确告知缺口并建议补充资料或使用 `/` 命令（如 `/查依据`、`/审校`、`/重算`、`/扩写`、`/提资单`），绝不编造参数。"
+            + COPILOT_ROLE_GUARD_RULE
         )
 
     def _safe_load_pack(self, project_id: str, pack_id: Optional[str] = None) -> Dict[str, Any]:
@@ -3976,20 +3988,38 @@ class AIEngine:
             except Exception:
                 vitals_line = ""
 
+        chapter_display = ""
+        if chapter_id:
+            ch_meta_list = (pack or {}).get("chapters") if isinstance(pack, dict) else []
+            matched_ch = next(
+                (c for c in (ch_meta_list or []) if isinstance(c, dict) and str(c.get("id") or "") == str(chapter_id)),
+                None,
+            )
+            if matched_ch:
+                c_num = matched_ch.get("num")
+                c_title = str(matched_ch.get("title") or "").strip()
+                chapter_display = f"第{c_num}章 {c_title}".strip() if c_num else (c_title or str(chapter_id))
+            else:
+                m_cn = re.match(r"^ch0?(\d+)$", str(chapter_id), flags=re.IGNORECASE)
+                chapter_display = f"第{m_cn.group(1)}章" if m_cn else str(chapter_id)
+
         chapter_ctx = ""
         selected_block_ctx = ""
+        selected_block_obj: Optional[Dict[str, Any]] = None
         if chapter_id and hasattr(self.db, "get_chapter_blocks"):
             blocks = self.db.get_chapter_blocks(project_id, chapter_id) or []
             lines = []
             for b in blocks[:12]:
                 snippet = _strip_html(b.get("html_content") or "")[:240]
-                lines.append(
-                    f"- [{b.get('id')}] {b.get('title')} (stage={b.get('stage')}, locked={b.get('locked')}): {snippet}"
-                )
+                st_cn = "已就绪" if str(b.get("stage") or "") == "ready" else "待完善"
+                lk_cn = "已人工锁定" if b.get("locked") else "未锁定"
+                b_title = str(b.get("title") or "未命名段落").strip()
+                lines.append(f"- {b_title}（状态：{st_cn}，{lk_cn}）：{snippet}")
                 if selected_block_id and b.get("id") == selected_block_id:
+                    selected_block_obj = b
+                    sec_label = f"{chapter_display} · {b_title}" if chapter_display else b_title
                     selected_block_ctx = (
-                        f"当前选中块 [{b.get('id')}] {b.get('title')} "
-                        f"(stage={b.get('stage')}, locked={b.get('locked')}):\n"
+                        f"当前选中段落：{sec_label}（状态：{st_cn}，{lk_cn}）：\n"
                         f"{_strip_html(b.get('html_content') or '')[:1200]}"
                     )
             chapter_ctx = "\n".join(lines)
@@ -4000,23 +4030,23 @@ class AIEngine:
         pending_ifaces = [i for i in interfaces if i.get("status") != "signed"]
 
         context_str = (
-            f"【当前项目】{(proj or {}).get('name', project_id)} | 行业包：{display_name} ({pack_id}) | 地点：{(proj or {}).get('location', '未注明')}\n"
+            f"【当前项目】{(proj or {}).get('name', project_id)} | 行业包：{display_name} | 地点：{(proj or {}).get('location', '未注明')}\n"
             + vitals_line
             + f"【已确认/派生核心参数（共{len(confirmed)}项）】\n"
             + "\n".join(
                 f"- {s.get('label')}({s.get('slot_key')}): {s.get('value')}{_clean_unit(s.get('unit'))} [来源:{s.get('source_file') or s.get('formula') or '待核'}]"
                 for s in confirmed[:36]
             )
-            + f"\n【缺失待补槽位（共{len(missing)}项）】\n"
+            + f"\n【缺失待补参数（共{len(missing)}项）】\n"
             + (", ".join(f"{s.get('label')}({s.get('slot_key')})" for s in missing[:20]) or "无")
             + f"\n【已采纳规范政策（共{len(adopted_refs)}项）】\n"
             + "\n".join(f"- [{r.get('id')}] {r.get('code')} 《{r.get('title')}》({r.get('status')})" for r in adopted_refs[:24])
             + f"\n【未解决机检硬伤】{len(open_lints)} 项；【待签认跨专业接口单】{len(pending_ifaces)} 项\n"
         )
         if chapter_ctx:
-            context_str += f"\n【当前章节 {chapter_id} 块摘要】\n{chapter_ctx}\n"
+            context_str += f"\n【当前章节（{chapter_display or '当前章节'}）段落摘要】\n{chapter_ctx}\n"
         if selected_block_ctx:
-            context_str += f"\n【用户选中正文块】\n{selected_block_ctx}\n"
+            context_str += f"\n【用户当前选中段落】\n{selected_block_ctx}\n"
 
         # v0.6.0 / v0.8.0: Ground Copilot in StandardsGraphEngine verbatim clauses + hot-imported project JSONL packs
         graph = self._get_standards_graph()
@@ -4068,8 +4098,241 @@ class AIEngine:
             "adopted_refs": adopted_refs,
             "open_lints": open_lints,
             "pending_ifaces": pending_ifaces,
+            "selected_block": selected_block_obj,
+            "chapter_display": chapter_display,
             "context_str": context_str,
             "suggested_actions": suggested_actions,
+        }
+
+    def _get_copilot_history_messages(
+        self,
+        project_id: str,
+        current_text: str,
+        limit: int = 6,
+    ) -> List[Dict[str, str]]:
+        """Load recent multi-turn copilot history (up to 6 messages, <=800 chars each), deduplicating trailing user turn."""
+        if not hasattr(self.db, "list_chat_messages"):
+            return []
+        try:
+            raw_msgs = self.db.list_chat_messages(project_id) or []
+        except Exception:
+            return []
+        cleaned: List[Dict[str, str]] = []
+        for m in raw_msgs:
+            if not isinstance(m, dict):
+                continue
+            role = str(m.get("role") or "").strip().lower()
+            if role not in {"user", "assistant"}:
+                continue
+            content = str(m.get("content") or "").strip()
+            if not content:
+                continue
+            # Scrub any legacy raw internal block IDs from older history so model does not mimic them
+            content = re.sub(r"\bblk_ch\d+_\d+\b", "当前段落", content)
+            cleaned.append({"role": role, "content": content[:800]})
+
+        cur_norm = re.sub(r"\bblk_ch\d+_\d+\b", "当前段落", (current_text or "").strip())[:800]
+        if cleaned and cleaned[-1]["role"] == "user" and cleaned[-1]["content"] == cur_norm:
+            cleaned.pop()
+        return cleaned[-max(0, int(limit)):] if limit > 0 else []
+
+    @staticmethod
+    def _attach_copilot_apply_action(
+        actions: List[Dict[str, Any]],
+        reply_text: str,
+        block_id: Optional[str],
+        chapter_id: Optional[str],
+    ) -> List[Dict[str, Any]]:
+        """Attach real writeback action button when reply provides revision/drafting guidance for an active block."""
+        out = list(actions or [])
+        bid = str(block_id or "").strip()
+        if not bid:
+            return out
+        txt = (reply_text or "").strip()
+        if not txt:
+            return out
+        has_draft_signal = bool(
+            re.search(
+                r"(?:改写|修订|修改建议|建议修改|替换为|调整为|优化后|建议改为|参考表述|草稿|补充如下|建议卡|扩写|润色|段落文本|修改版|重写)",
+                txt,
+            )
+            or len(txt) >= 120
+        )
+        if has_draft_signal:
+            apply_act = {
+                "type": "apply_copilot_suggestion",
+                "label": "＋ 转为段顶修订建议卡",
+                "block_id": bid,
+                "chapter_id": str(chapter_id or ""),
+            }
+            out = [a for a in out if a.get("type") != "apply_copilot_suggestion"]
+            out.insert(0, apply_act)
+        return out
+
+    def apply_copilot_suggestion(
+        self,
+        project_id: str,
+        block_id: Optional[str] = None,
+        chapter_id: Optional[str] = None,
+        message_id: Optional[Any] = None,
+        draft_text: str = "",
+    ) -> Dict[str, Any]:
+        """Synthesize a copilot revision draft into complete chip/table-safe HTML and mount as a PatchSuggestion card."""
+        blk = self._resolve_target_block(project_id, chapter_id, block_id)
+        if not blk:
+            return {
+                "ok": False,
+                "message": "未找到目标正文段落，请先在编辑器中选中要修订的段落。",
+                "block_id": str(block_id or ""),
+                "chapter_id": str(chapter_id or ""),
+                "suggestion": None,
+            }
+
+        resolved_draft = (draft_text or "").strip()
+        if not resolved_draft and message_id is not None and hasattr(self.db, "list_chat_messages"):
+            msgs = self.db.list_chat_messages(project_id) or []
+            for m in reversed(msgs):
+                if str(m.get("id")) == str(message_id):
+                    resolved_draft = str(m.get("content") or "").strip()
+                    break
+            if not resolved_draft:
+                for m in reversed(msgs):
+                    if str(m.get("role") or "").lower() == "assistant" and str(m.get("content") or "").strip():
+                        resolved_draft = str(m.get("content") or "").strip()
+                        break
+
+        if not resolved_draft:
+            return {
+                "ok": False,
+                "message": "缺少可转为修订建议卡的副驾草稿内容。",
+                "block_id": blk["id"],
+                "chapter_id": blk.get("chapter_id") or "",
+                "suggestion": None,
+            }
+
+        orig_html = str(blk.get("html_content") or "")
+        orig_plain = _strip_html(orig_html)
+        gctx = self._build_plate_grounding_context(
+            project_id, block_id=blk["id"], chapter_id=blk.get("chapter_id"), compact=False
+        )
+        pack_id = gctx["pack_id"]
+        orig_meta = self._extract_orig_chips_cites_tables(orig_html)
+        chips_hint = "\n".join(f"- {sp}" for _, _, sp in orig_meta["chips"][:30]) or "（无）"
+        cites_hint = "\n".join(f"- {sp}" for _, _, sp in orig_meta["cites"][:20]) or "（无）"
+
+        used_model = "deterministic"
+        raw_synthesized = ""
+        if self._has_deepseek_key():
+            prompt = (
+                "请将【AI 副驾修订方案】精准整合到【目标段落原文 HTML】中，输出完整、可直接用于报批稿的块级 HTML。\n"
+                "硬性约束：\n"
+                "1. 仅输出规范 HTML（`<p>`、`<ul>`/`<li>`、`<table>`、`<strong>`），严禁输出 Markdown 符号（`##`/`**`）、寒暄解释或 ``` 代码块；\n"
+                "2. 必须完整保留原文中所有 `<span class=\"slot-chip\" data-slot-key=\"...\">...</span>` 参数芯片、`<span class=\"cite-pill\" data-ref-id=\"...\">...</span>` 规范引文胶囊以及既有 `<table>...</table>` 表格；\n"
+                "3. 所有数值必须与下方已核定参数一致，严禁编造缺失参数或输出 XXXX，严禁输出任何英文思考过程或内部编号。\n\n"
+                f"【目标段落标题】{blk.get('title') or ''}\n"
+                f"【目标段落原文 HTML】\n{orig_html[:5000]}\n\n"
+                f"【原文已有参数芯片（须保留）】\n{chips_hint}\n\n"
+                f"【原文已有规范引文（须保留）】\n{cites_hint}\n\n"
+                f"【项目已核定参数】\n{gctx['slot_lines']}\n\n"
+                f"【已采纳规范依据】\n{gctx['ref_lines']}\n\n"
+                f"【AI 副驾修订方案】\n{resolved_draft[:4000]}"
+            )
+            try:
+                raw_synthesized, used_model = self._call_deepseek(
+                    [
+                        {"role": "system", "content": self._get_pack_system_prompt("writer", pack_id, gctx["pack"])},
+                        {"role": "user", "content": prompt},
+                    ],
+                    model=self.fast_model,
+                    temperature=0.15,
+                    max_tokens=4096,
+                    reasoning_effort="low",
+                    project_id=project_id,
+                )
+            except Exception as exc:
+                err_msg = self._redact(str(exc))[:220]
+                return {
+                    "ok": False,
+                    "model": "error",
+                    "llm_error": err_msg,
+                    "block_id": blk["id"],
+                    "chapter_id": blk.get("chapter_id") or "",
+                    "suggestion": None,
+                    "message": f"生成副驾修订建议卡失败：{err_msg}",
+                }
+        else:
+            # Deterministic offline synthesis so offline/unit-test flows still produce chip/table-safe suggestion cards
+            raw_synthesized = resolved_draft
+
+        try:
+            final_html, fidelity_counts = self._restore_chips_and_tables_fidelity(
+                raw_synthesized,
+                orig_html,
+                gctx,
+                user_prompt=resolved_draft,
+                preserve_tables=True,
+            )
+        except LLMContentError as exc:
+            return {
+                "ok": False,
+                "model": used_model,
+                "llm_error": str(exc),
+                "block_id": blk["id"],
+                "chapter_id": blk.get("chapter_id") or "",
+                "suggestion": None,
+                "message": str(exc),
+            }
+
+        if not _strip_html(final_html):
+            return {
+                "ok": False,
+                "model": used_model,
+                "block_id": blk["id"],
+                "chapter_id": blk.get("chapter_id") or "",
+                "suggestion": None,
+                "message": "未能合成有效正文修订内容，请重试。",
+            }
+
+        is_locked = bool(blk.get("locked"))
+        suggestion = {
+            "id": f"sug-cop-{uuid.uuid4().hex[:8]}",
+            "source": "copilot_chat",
+            "verdict": "copilot_patch",
+            "title": "AI 副驾修订建议卡",
+            "reason": (
+                f"来自 AI 副驾修订方案（{'已锁定段 V7 保护，未覆写原文' if is_locked else '请审阅后点击接受写入正文'}）"
+            ),
+            "old_excerpt": _trim_on_sentence(orig_plain, 180),
+            "new_excerpt": _trim_on_sentence(_strip_html(final_html), 220),
+            "proposed_html": final_html,
+            "changed_slots": list(blk.get("slot_keys") or []),
+            "model": used_model,
+            "created_at": _now_iso(),
+        }
+        self.db.set_block_suggestion(project_id, blk["id"], suggestion)
+        self._safe_log_decision(
+            project_id,
+            "copilot_apply_suggestion",
+            "block",
+            str(blk["id"]),
+            {
+                "model": used_model,
+                "locked_protected": is_locked,
+                "slot_chips": fidelity_counts["slot_chips"],
+                "cite_pills": fidelity_counts["cite_pills"],
+                "tables": fidelity_counts["tables"],
+            },
+            actor="ai",
+        )
+        return {
+            "ok": True,
+            "block_id": blk["id"],
+            "chapter_id": blk.get("chapter_id") or "",
+            "locked_protected": is_locked,
+            "model": used_model,
+            "fidelity": fidelity_counts,
+            "suggestion": suggestion,
+            "message": f"✓ 已为「{blk.get('title') or '当前段落'}」生成段顶修订建议卡，请审阅后点「接受」写入正文。",
         }
 
     def _extract_reply_citations(
@@ -4118,7 +4381,7 @@ class AIEngine:
         text = (message or "").strip()
         if not text:
             return {
-                "reply": "请输入问题或输入 `/` 唤起 13 条快捷命令（例如 `/查依据`、`/审校`、`/重算`、`/提资单`）。",
+                "reply": "请输入问题或输入 `/` 唤起 14 条快捷命令（例如 `/查依据`、`/审校`、`/重算`、`/扩写`、`/提资单`）。",
                 "model": "deterministic",
                 "actions": [],
                 "slash_result": None,
@@ -4151,14 +4414,19 @@ class AIEngine:
 
         if self._has_deepseek_key():
             try:
+                history_msgs = self._get_copilot_history_messages(project_id, text, limit=6)
+                llm_msgs: List[Dict[str, str]] = [
+                    {"role": "system", "content": self._get_pack_system_prompt("copilot", pack_id, pack)},
+                ]
+                llm_msgs.extend(history_msgs)
+                llm_msgs.append(
+                    {
+                        "role": "user",
+                        "content": f"{cctx['context_str'][:12000]}\n\n【用户问题】\n{text}",
+                    }
+                )
                 reply, used_model = self._call_deepseek(
-                    [
-                        {"role": "system", "content": self._get_pack_system_prompt("copilot", pack_id, pack)},
-                        {
-                            "role": "user",
-                            "content": f"{cctx['context_str'][:12000]}\n\n【用户问题】\n{text}",
-                        },
-                    ],
+                    llm_msgs,
                     model=self.fast_model,
                     temperature=0.2,
                     expect_json=False,
@@ -4166,10 +4434,13 @@ class AIEngine:
                     reasoning_effort="low",
                     project_id=project_id,
                 )
+                eff_actions = self._attach_copilot_apply_action(
+                    suggested_actions, reply, selected_block_id, chapter_id
+                )
                 return {
                     "reply": reply,
                     "model": used_model,
-                    "actions": suggested_actions,
+                    "actions": eff_actions,
                     "slash_result": None,
                 }
             except Exception as exc:
@@ -4182,12 +4453,12 @@ class AIEngine:
             f"{fallback_note}"
             f"当前项目「{(proj or {}).get('name', project_id)}」共有 {len(cctx['confirmed'])} 项已确认/派生参数、"
             f"{len(cctx['missing'])} 项缺失待补槽位、{len(cctx['open_lints'])} 项待处理硬伤、{len(cctx['pending_ifaces'])} 项待签认接口单。\n"
-            f"您可以使用 `/查依据`、`/查出处`、`/重算`、`/审校`、`/提资单`、`/接口单` 直接执行工作台操作。"
+            f"您可以使用 `/查依据`、`/查出处`、`/重算`、`/审校`、`/扩写`、`/提资单`、`/接口单` 直接执行工作台操作。"
         )
         return {
             "reply": summary_reply,
             "model": "deterministic",
-            "actions": suggested_actions,
+            "actions": self._attach_copilot_apply_action(suggested_actions, summary_reply, selected_block_id, chapter_id),
             "slash_result": None,
         }
 
@@ -4206,7 +4477,7 @@ class AIEngine:
         text = (message or "").strip()
 
         if not text:
-            reply = "请输入问题或输入 `/` 唤起 13 条快捷命令（例如 `/查依据`、`/审校`、`/重算`、`/提资单`）。"
+            reply = "请输入问题或输入 `/` 唤起 14 条快捷命令（例如 `/查依据`、`/审校`、`/重算`、`/扩写`、`/提资单`）。"
             yield {"type": "meta", "model": "deterministic", "chapter_id": chapter_id, "block_id": block_id}
             yield {"type": "delta", "text": reply}
             yield {
@@ -4292,15 +4563,20 @@ class AIEngine:
             "Content-Type": "application/json",
             "Accept": "text/event-stream",
         }
+        stream_history = self._get_copilot_history_messages(project_id, text, limit=6)
+        stream_messages: List[Dict[str, str]] = [
+            {"role": "system", "content": self._get_pack_system_prompt("copilot", pack_id, pack)},
+        ]
+        stream_messages.extend(stream_history)
+        stream_messages.append(
+            {
+                "role": "user",
+                "content": f"{cctx['context_str'][:12000]}\n\n【用户问题】\n{text}",
+            }
+        )
         payload: Dict[str, Any] = {
             "model": target_model,
-            "messages": [
-                {"role": "system", "content": self._get_pack_system_prompt("copilot", pack_id, pack)},
-                {
-                    "role": "user",
-                    "content": f"{cctx['context_str'][:12000]}\n\n【用户问题】\n{text}",
-                },
-            ],
+            "messages": stream_messages,
             "temperature": 0.2,
             "max_tokens": 4096,
             "stream": True,
@@ -4408,6 +4684,9 @@ class AIEngine:
 
             elapsed_ms = int((time.monotonic() - t0) * 1000)
             citations = self._extract_reply_citations(full_reply, cctx["adopted_refs"], cctx["confirmed"])
+            eff_actions = self._attach_copilot_apply_action(
+                suggested_actions, full_reply, block_id, chapter_id
+            )
             self._safe_log_decision(
                 project_id,
                 "copilot_stream",
@@ -4422,7 +4701,7 @@ class AIEngine:
                 "model": target_model,
                 "elapsed_ms": elapsed_ms,
                 "citations": citations,
-                "actions": suggested_actions,
+                "actions": eff_actions,
             }
         except Exception as exc:
             err_msg = self._redact(str(exc))[:200]
@@ -4431,7 +4710,7 @@ class AIEngine:
             yield {"type": "error", "message": f"流式对话中断：{err_msg}"}
 
     # ------------------------------------------------------------------
-    # Method 4: All 13 Slash Commands
+    # Method 4: All 14 Slash Commands
     # ------------------------------------------------------------------
 
     def run_slash_command(
@@ -4442,7 +4721,7 @@ class AIEngine:
         chapter_id: Optional[str] = None,
         block_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Execute any of the 13 `/` commands with real DB / calc / verify / AI actions."""
+        """Execute any of the 14 `/` commands with real DB / calc / verify / AI actions."""
         raw_cmd = (cmd or "").strip()
         arg = (arg or "").strip()
         if raw_cmd and any(ch.isspace() for ch in raw_cmd):
@@ -4464,6 +4743,7 @@ class AIEngine:
             "/留白": self._cmd_mark_blank,
             "/精简": self._cmd_condense_block,
             "/展开": self._cmd_expand_block,
+            "/扩写": self._cmd_elaborate_block,
             "/锁定": self._cmd_lock_block,
             "/审校": self._cmd_run_lint,
             "/提资单": self._cmd_data_request,
@@ -4475,7 +4755,7 @@ class AIEngine:
             return {
                 "cmd": raw_cmd,
                 "ok": False,
-                "message": f"未识别命令 `{raw_cmd}`。支持 13 条命令：" + "、".join(handlers.keys()),
+                "message": f"未识别命令 `{raw_cmd}`。支持 14 条命令：" + "、".join(handlers.keys()),
                 "action": None,
                 "actions": [],
                 "data": {"supported_commands": list(handlers.keys())},
@@ -4997,6 +5277,7 @@ class AIEngine:
         }
 
     def _cmd_condense_block(self, project_id: str, arg: str, chapter_id: Optional[str], block_id: Optional[str]) -> Dict[str, Any]:
+        """Lossless executive summary collapse view (NEVER modifies html_content and NEVER mounts destructive suggestion)."""
         blk = self._resolve_target_block(project_id, chapter_id, block_id)
         if not blk:
             return {"ok": False, "message": "未找到可精简的正文块。", "reply": "未找到可精简的正文块。", "action": None, "data": {}}
@@ -5006,83 +5287,94 @@ class AIEngine:
         if not orig_plain:
             return {"ok": False, "message": "当前正文块内容为空，无需精简。", "reply": "当前正文块内容为空，无需精简。", "action": None, "data": {}}
 
-        if not self._has_deepseek_key():
-            err_msg = "未配置 DeepSeek API Key，无法执行 AI 精简"
-            return {
-                "ok": False,
-                "model": "unconfigured",
-                "llm_error": err_msg,
-                "message": f"AI 调用失败：{err_msg}",
-                "reply": f"AI 调用失败：{err_msg}",
-                "action": None,
-                "data": {"block_id": blk["id"], "llm_error": err_msg},
-            }
-
-        try:
-            prompt = (
-                "请将以下政府投资可研正文段精简为高密度核心要点（控制在原文 40%-55% 长度），"
-                "必须完整保留所有 `<span class=\"slot-chip\" ...>...</span>` 参数芯片和 "
-                "`<span class=\"cite-pill\" ...>...</span>` 引文胶囊 HTML 标签，严禁修改任何数字或新增未提供的事实。\n"
-                f"补充要求：{arg or '保留结论、关键指标与规范依据'}\n\n"
-                f"原文 HTML：\n{orig_html}\n\n"
-                "请只输出精简后的纯 HTML 片段（使用 `<p>` / `<ul>`），不要 Markdown 代码块。"
-            )
-            pack_id_c = self._get_pack_id(project_id)
-            pack_c = self._safe_load_pack(project_id)
-            resp, used_model = self._call_deepseek(
-                [
-                    {"role": "system", "content": self._get_pack_system_prompt("writer", pack_id_c, pack_c)},
-                    {"role": "user", "content": prompt},
-                ],
-                model=self.fast_model,
-                temperature=0.2,
-                max_tokens=2048,
-                reasoning_effort="low",
-                project_id=project_id,
-            )
-            condensed_html = re.sub(r"^```(?:html)?\s*|\s*```$", "", resp.strip(), flags=re.IGNORECASE)
-            if not _strip_html(condensed_html):
-                raise RuntimeError("模型返回空白精简内容")
-        except Exception as exc:
-            err_msg = self._redact(str(exc))[:220]
-            return {
-                "ok": False,
-                "model": "error",
-                "llm_error": err_msg,
-                "message": f"AI 调用失败：{err_msg}",
-                "reply": f"AI 调用失败：{err_msg}",
-                "action": None,
-                "data": {"block_id": blk["id"], "llm_error": err_msg},
-            }
-
-        suggestion = {
-            "id": f"sug-{uuid.uuid4().hex[:8]}",
-            "reason": f"/精简 建议{('：' + arg) if arg else ''}",
-            "old_excerpt": orig_plain[:180],
-            "new_excerpt": _strip_html(condensed_html)[:180],
-            "proposed_html": condensed_html,
-            "changed_slots": blk.get("slot_keys") or [],
-            "verdict": "condense",
-            "created_at": _now_iso(),
-        }
-
+        existing_summary = str(blk.get("raw_summary_html") or "").strip()
         is_locked = bool(blk.get("locked"))
-        if is_locked:
-            # V7 hard rule: NEVER touch locked block's html_content — only emit suggestion card!
-            self.db.set_block_suggestion(project_id, blk["id"], suggestion)
-            msg = f"🔒 块「{blk.get('title')}」处于人工锁定态，已严格遵守 V7 保护锁，生成红绿精简建议卡供您确认接受。"
-        else:
-            self.db.upsert_block(
-                project_id,
-                {
-                    **blk,
-                    "raw_summary_html": condensed_html,
-                    "is_collapsed": 1,
-                },
-            )
-            self.db.set_block_suggestion(project_id, blk["id"], suggestion)
-            msg = f"✨ 已为块「{blk.get('title')}」生成精简摘要视图及红绿修订建议卡（使用模型：{used_model}）。"
 
+        # Millisecond lossless collapse when raw_summary_html already exists and no custom focus arg is given
+        if existing_summary and _strip_html(existing_summary) and not arg:
+            self.db.upsert_block(project_id, {**blk, "is_collapsed": 1})
+            msg = f"已无损收起「{blk.get('title')}」为精简摘要视图（完整正文与表格完好保留，输入 `/展开` 可秒级恢复）。"
+            return {
+                "ok": True,
+                "model": "deterministic",
+                "message": msg,
+                "reply": msg,
+                "action": {
+                    "type": "refresh_block",
+                    "block_id": blk["id"],
+                    "chapter_id": blk.get("chapter_id"),
+                    "label": "已收起为摘要视图",
+                    "cmd": "/展开",
+                },
+                "data": {
+                    "block_id": blk["id"],
+                    "summary_html": existing_summary,
+                    "is_collapsed": True,
+                    "reused_summary": True,
+                    "suggestion": None,
+                    "locked_protected": is_locked,
+                },
+            }
+
+        # Generate summary into raw_summary_html ONLY (html_content untouched, no destructive suggestion card!)
+        used_model = "deterministic"
+        if self._has_deepseek_key():
+            try:
+                gctx = self._build_plate_grounding_context(
+                    project_id, block_id=blk["id"], chapter_id=blk.get("chapter_id"), compact=True
+                )
+                prompt = (
+                    "请将以下政府投资可研正文段凝练为给领导审阅的精简摘要（控制在原文 30%-45% 长度，1-2 段），"
+                    "必须完整保留关键 `<span class=\"slot-chip\" ...>...</span>` 参数芯片和 "
+                    "`<span class=\"cite-pill\" ...>...</span>` 引文胶囊 HTML 标签，严禁修改任何数字或新增未提供的事实。\n"
+                    f"补充要求：{arg or '保留核心结论、关键工程指标与规范依据'}\n\n"
+                    f"原文 HTML：\n{orig_html[:5000]}\n\n"
+                    "请只输出精简摘要的纯 HTML 片段（使用 `<p>` / `<ul>`），不要 Markdown 代码块。"
+                )
+                pack_id_c = gctx["pack_id"]
+                pack_c = gctx["pack"]
+                resp, used_model = self._call_deepseek(
+                    [
+                        {"role": "system", "content": self._get_pack_system_prompt("writer", pack_id_c, pack_c)},
+                        {"role": "user", "content": prompt},
+                    ],
+                    model=self.fast_model,
+                    temperature=0.2,
+                    max_tokens=1536,
+                    reasoning_effort="low",
+                    project_id=project_id,
+                )
+                condensed_html, _ = self._restore_chips_and_tables_fidelity(
+                    resp, orig_html, gctx, user_prompt=arg, preserve_tables=False
+                )
+                if not _strip_html(condensed_html):
+                    raise RuntimeError("模型返回空白精简摘要")
+            except Exception as exc:
+                err_msg = self._redact(str(exc))[:220]
+                return {
+                    "ok": False,
+                    "model": "error",
+                    "llm_error": err_msg,
+                    "message": f"AI 生成精简摘要失败：{err_msg}",
+                    "reply": f"AI 生成精简摘要失败：{err_msg}",
+                    "action": None,
+                    "data": {"block_id": blk["id"], "llm_error": err_msg},
+                }
+        else:
+            # Deterministic offline summary preserving leading core sentence(s) without touching html_content
+            summary_snip = _trim_on_sentence(orig_plain, 160)
+            condensed_html = f"<p><strong>【精简摘要】</strong>{html_lib.escape(summary_snip)}</p>"
+
+        # Lossless collapse: store raw_summary_html + is_collapsed=1 ONLY; html_content & lock state stay 100% intact!
+        self.db.upsert_block(
+            project_id,
+            {
+                **blk,
+                "raw_summary_html": condensed_html,
+                "is_collapsed": 1,
+            },
+        )
+        msg = f"✨ 已为「{blk.get('title')}」无损收起为领导精简摘要视图（原文与表格完整保留，输入 `/展开` 秒级恢复）。"
         return {
             "ok": True,
             "model": used_model,
@@ -5092,30 +5384,64 @@ class AIEngine:
                 "type": "refresh_block",
                 "block_id": blk["id"],
                 "chapter_id": blk.get("chapter_id"),
-                "label": "刷新已精简段落",
+                "label": "刷新精简摘要视图",
                 "cmd": "/展开",
             },
             "data": {
                 "block_id": blk["id"],
                 "summary_html": condensed_html,
-                "suggestion": suggestion,
+                "is_collapsed": True,
+                "reused_summary": False,
+                "suggestion": None,
                 "locked_protected": is_locked,
             },
         }
 
     def _cmd_expand_block(self, project_id: str, arg: str, chapter_id: Optional[str], block_id: Optional[str]) -> Dict[str, Any]:
+        """Millisecond lossless view expansion (sets is_collapsed=0, zero LLM calls, 100% preserves html_content & tables)."""
         blk = self._resolve_target_block(project_id, chapter_id, block_id)
         if not blk:
             return {"ok": False, "message": "未找到可展开的正文块。", "reply": "未找到可展开的正文块。", "action": None, "data": {}}
 
+        is_locked = bool(blk.get("locked"))
+        if blk.get("is_collapsed"):
+            self.db.upsert_block(project_id, {**blk, "is_collapsed": 0})
+        msg = f"已秒级无损展开「{blk.get('title')}」完整正文与详表（如需 AI 补强论证，请使用 `/扩写`）。"
+        return {
+            "ok": True,
+            "model": "deterministic",
+            "message": msg,
+            "reply": msg,
+            "action": {
+                "type": "refresh_block",
+                "block_id": blk["id"],
+                "chapter_id": blk.get("chapter_id"),
+                "label": "已展开完整正文",
+                "cmd": "/精简",
+            },
+            "data": {
+                "block_id": blk["id"],
+                "is_collapsed": False,
+                "suggestion": None,
+                "locked_protected": is_locked,
+            },
+        }
+
+    def _cmd_elaborate_block(self, project_id: str, arg: str, chapter_id: Optional[str], block_id: Optional[str]) -> Dict[str, Any]:
+        """Dedicated `/扩写` AI elaboration command: preserves all slot-chips, cite-pills & tables, mounts safe PatchSuggestion."""
+        blk = self._resolve_target_block(project_id, chapter_id, block_id)
+        if not blk:
+            return {"ok": False, "message": "未找到可扩写的正文块。", "reply": "未找到可扩写的正文块。", "action": None, "data": {}}
+
         orig_html = str(blk.get("html_content") or "")
         orig_plain = _strip_html(orig_html)
-        slots = self.db.list_slots(project_id) if hasattr(self.db, "list_slots") else []
-        confirmed = [s for s in slots if s.get("value") is not None]
-        refs = [r for r in (self.db.list_refs(project_id) if hasattr(self.db, "list_refs") else []) if r.get("adopted")]
+        gctx = self._build_plate_grounding_context(
+            project_id, block_id=blk["id"], chapter_id=blk.get("chapter_id"), compact=False
+        )
+        orig_meta = self._extract_orig_chips_cites_tables(orig_html)
 
         if not self._has_deepseek_key():
-            err_msg = "未配置 DeepSeek API Key，无法执行 AI 展开"
+            err_msg = "未配置 DeepSeek API Key，无法执行 AI 扩写"
             return {
                 "ok": False,
                 "model": "unconfigured",
@@ -5127,25 +5453,23 @@ class AIEngine:
             }
 
         try:
-            slot_lines = "\n".join(
-                f"- {s['slot_key']} ({s.get('label')}): {s['value']}{_clean_unit(s.get('unit'))}"
-                for s in confirmed[:25]
-            )
-            ref_lines = "\n".join(
-                f"- [{r['id']}] {r.get('code')} 《{r.get('title')}》"
-                for r in refs[:12]
-            )
+            chips_hint = "\n".join(f"- {sp}" for _, _, sp in orig_meta["chips"][:30]) or "（无）"
+            cites_hint = "\n".join(f"- {sp}" for _, _, sp in orig_meta["cites"][:20]) or "（无）"
             prompt = (
-                "请基于以下已确认项目参数与已采纳规范，对目标正文块进行专业可研论证展开（增加技术方案比选、指标对标或合规论述）。\n"
-                "硬性约束：只能引用下方已确认参数（用 `<span class=\"slot-chip\" data-slot-key=\"...\">...</span>` 封装）与现行规范（用 `<span class=\"cite-pill\" data-ref-id=\"...\">...</span>` 封装）；严禁编造缺失参数，严禁输出 XXXX。\n"
-                f"展开方向：{arg or '补充技术合规论证与工程指标分析'}\n\n"
-                f"【已确认参数】\n{slot_lines}\n\n"
-                f"【已采纳规范】\n{ref_lines}\n\n"
-                f"【原文 HTML】\n{orig_html}\n\n"
-                "请只输出展开后的 HTML 片段（`<p>` 标签），不要 Markdown 代码块。"
+                "请基于以下已确认项目参数与已采纳规范，对目标正文块进行专业可研论证扩写补强（增加技术方案比选、指标对标或合规论述）。\n"
+                "硬性约束：\n"
+                "1. 只能引用下方已确认参数（用 `<span class=\"slot-chip\" data-slot-key=\"...\">...</span>` 封装）与现行规范（用 `<span class=\"cite-pill\" data-ref-id=\"...\">...</span>` 封装）；严禁编造缺失参数，严禁输出 XXXX；\n"
+                "2. 必须完整保留原文中所有的 `slot-chip`、`cite-pill` 以及既有 `<table>...</table>` 表格，绝不得删除原有表格；\n"
+                "3. 只输出规范 HTML 片段（`<p>`、`<ul>`、`<table>`），不要 Markdown 代码块或英文思考过程。\n"
+                f"扩写方向：{arg or '补充技术合规论证与工程指标分析'}\n\n"
+                f"【原文已有参数芯片（必须保留）】\n{chips_hint}\n\n"
+                f"【原文已有规范引文（必须保留）】\n{cites_hint}\n\n"
+                f"【项目已确认参数】\n{gctx['slot_lines']}\n\n"
+                f"【已采纳规范】\n{gctx['ref_lines']}\n\n"
+                f"【原文 HTML】\n{orig_html[:5000]}"
             )
-            pack_id_e = self._get_pack_id(project_id)
-            pack_e = self._safe_load_pack(project_id)
+            pack_id_e = gctx["pack_id"]
+            pack_e = gctx["pack"]
             resp, used_model = self._call_deepseek(
                 [
                     {"role": "system", "content": self._get_pack_system_prompt("writer", pack_id_e, pack_e)},
@@ -5157,29 +5481,34 @@ class AIEngine:
                 reasoning_effort="low",
                 project_id=project_id,
             )
-            expanded_html = re.sub(r"^```(?:html)?\s*|\s*```$", "", resp.strip(), flags=re.IGNORECASE)
+            expanded_html, fidelity_counts = self._restore_chips_and_tables_fidelity(
+                resp, orig_html, gctx, user_prompt=arg, preserve_tables=True
+            )
             if not _strip_html(expanded_html):
-                raise RuntimeError("模型返回空白展开内容")
+                raise RuntimeError("模型返回空白扩写内容")
         except Exception as exc:
             err_msg = self._redact(str(exc))[:220]
             return {
                 "ok": False,
                 "model": "error",
                 "llm_error": err_msg,
-                "message": f"AI 调用失败：{err_msg}",
-                "reply": f"AI 调用失败：{err_msg}",
+                "message": f"AI 扩写失败：{err_msg}",
+                "reply": f"AI 扩写失败：{err_msg}",
                 "action": None,
                 "data": {"block_id": blk["id"], "llm_error": err_msg},
             }
 
         suggestion = {
             "id": f"sug-{uuid.uuid4().hex[:8]}",
-            "reason": f"/展开 论证补强建议{('：' + arg) if arg else ''}",
+            "source": "slash_elaborate",
+            "title": "AI 扩写补强建议卡",
+            "reason": f"/扩写 论证补强建议{('：' + arg) if arg else ''}",
             "old_excerpt": orig_plain[:180],
             "new_excerpt": _strip_html(expanded_html)[:220],
             "proposed_html": expanded_html,
             "changed_slots": blk.get("slot_keys") or [],
             "verdict": "expand",
+            "model": used_model,
             "created_at": _now_iso(),
         }
 
@@ -5189,9 +5518,9 @@ class AIEngine:
         self.db.set_block_suggestion(project_id, blk["id"], suggestion)
 
         msg = (
-            f"🔒 块「{blk.get('title')}」已锁定，已以红绿建议卡形式提供展开补强（不覆盖人工原稿）。"
+            f"🔒 块「{blk.get('title')}」已锁定，已严格遵守 V7 保护锁以红绿建议卡形式提供扩写补强（完整保留芯片与表格）。"
             if is_locked
-            else f"✨ 已为块「{blk.get('title')}」生成专业展开补强建议卡（模型：{used_model}），请点击接受或忽略。"
+            else f"✨ 已为「{blk.get('title')}」生成专业扩写补强建议卡（保留芯片与表格，模型：{used_model}），请审阅后点「接受」写入正文。"
         )
         return {
             "ok": True,
@@ -5202,12 +5531,13 @@ class AIEngine:
                 "type": "refresh_block",
                 "block_id": blk["id"],
                 "chapter_id": blk.get("chapter_id"),
-                "label": "刷新已展开段落",
-                "cmd": "/精简",
+                "label": "查看扩写建议卡",
+                "cmd": "/扩写",
             },
             "data": {
                 "block_id": blk["id"],
                 "suggestion": suggestion,
+                "fidelity": fidelity_counts,
                 "locked_protected": is_locked,
             },
         }
@@ -5765,6 +6095,293 @@ class AIEngine:
             cleaned = re.sub(r'data-ref-id="([^"]+)"', _canon_rw_ref, cleaned)
         return cleaned
 
+    @staticmethod
+    def _extract_orig_chips_cites_tables(orig_html: str) -> Dict[str, Any]:
+        """Extract original slot-chip, cite-pill, and <table> elements from block HTML."""
+        src = str(orig_html or "")
+        chips: List[Tuple[str, str, str]] = []
+        seen_chip_keys: set = set()
+        for m in re.finditer(r"<span\b([^>]*)>(.*?)</span>", src, flags=re.IGNORECASE | re.DOTALL):
+            attrs, inner = m.group(1), m.group(2)
+            if re.search(r'class\s*=\s*["\'][^"\']*\bslot-chip\b', attrs, flags=re.IGNORECASE):
+                mk = re.search(r'data-slot-key\s*=\s*["\']([^"\']+)["\']', attrs, flags=re.IGNORECASE)
+                if mk:
+                    sk = mk.group(1).strip()
+                    inner_txt = _strip_html(inner).strip()
+                    if sk and inner_txt:
+                        span_html = f'<span class="slot-chip" data-slot-key="{html_lib.escape(sk)}">{html_lib.escape(inner_txt)}</span>'
+                        if (sk, inner_txt) not in seen_chip_keys:
+                            seen_chip_keys.add((sk, inner_txt))
+                            chips.append((sk, inner_txt, span_html))
+        cites: List[Tuple[str, str, str]] = []
+        seen_cite_keys: set = set()
+        for m in re.finditer(r"<span\b([^>]*)>(.*?)</span>", src, flags=re.IGNORECASE | re.DOTALL):
+            attrs, inner = m.group(1), m.group(2)
+            if re.search(r'class\s*=\s*["\'][^"\']*\bcite-pill\b', attrs, flags=re.IGNORECASE):
+                mr = re.search(r'data-ref-id\s*=\s*["\']([^"\']+)["\']', attrs, flags=re.IGNORECASE)
+                if mr:
+                    rid = mr.group(1).strip()
+                    inner_txt = _strip_html(inner).strip()
+                    if rid and inner_txt:
+                        span_html = f'<span class="cite-pill" data-ref-id="{html_lib.escape(rid)}">{html_lib.escape(inner_txt)}</span>'
+                        if (rid, inner_txt) not in seen_cite_keys:
+                            seen_cite_keys.add((rid, inner_txt))
+                            cites.append((rid, inner_txt, span_html))
+        tables = re.findall(r"<table\b[^>]*>.*?</table>", src, flags=re.IGNORECASE | re.DOTALL)
+        return {"chips": chips, "cites": cites, "tables": tables}
+
+    @staticmethod
+    def _coerce_markdown_to_clean_html(raw_text: str) -> str:
+        """Convert Markdown or plain text (possibly containing inline HTML spans/tables) into clean block HTML."""
+        s = re.sub(r"^```(?:html|markdown|md)?\s*|\s*```$", "", (raw_text or "").strip(), flags=re.IGNORECASE)
+        if not s:
+            return ""
+        # Protect existing HTML tags while converting inline **bold** in bare text nodes
+        tag_split_re = re.compile(
+            r'(<span\b[^>]*class=["\'][^"\']*(?:slot-chip|cite-pill|blank-inline)[^"\']*["\'][^>]*>.*?</span>|<[^>]+>)',
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+
+        def _inline_md_to_html(frag: str) -> str:
+            parts = tag_split_re.split(frag)
+            out_p: List[str] = []
+            for idx, part in enumerate(parts):
+                if idx % 2 == 1 or not part:
+                    out_p.append(part)
+                    continue
+                t = re.sub(r"\*\*([^\*\n]+?)\*\*", r"<strong>\1</strong>", part)
+                t = re.sub(r"`([^`\n]+?)`", r"\1", t)
+                out_p.append(t)
+            return "".join(out_p)
+
+        has_block_html = bool(re.search(r"<(?:p|ul|ol|li|table|h[1-6]|div|blockquote)\b", s, flags=re.IGNORECASE))
+        if has_block_html:
+            # Strip raw markdown heading hashes accidentally emitted inside <p>
+            s = re.sub(r"(<p\b[^>]*>\s*)#{1,6}\s+", r"\1", s, flags=re.IGNORECASE)
+            return _inline_md_to_html(s)
+
+        lines = s.splitlines()
+        blocks: List[str] = []
+        list_buf: List[str] = []
+        para_buf: List[str] = []
+
+        def _flush_list() -> None:
+            if list_buf:
+                blocks.append("<ul>" + "".join(f"<li>{_inline_md_to_html(it)}</li>" for it in list_buf) + "</ul>")
+                list_buf.clear()
+
+        def _flush_para() -> None:
+            if para_buf:
+                joined = "".join(para_buf).strip()
+                if joined:
+                    blocks.append(f"<p>{_inline_md_to_html(joined)}</p>")
+                para_buf.clear()
+
+        for raw_ln in lines:
+            ln = raw_ln.strip()
+            if not ln:
+                _flush_list()
+                _flush_para()
+                continue
+            m_hdr = re.match(r"^#{1,6}\s+(.+)$", ln)
+            if m_hdr:
+                _flush_list()
+                _flush_para()
+                blocks.append(f"<p><strong>{_inline_md_to_html(m_hdr.group(1).strip())}</strong></p>")
+                continue
+            m_li = re.match(r"^(?:[-*•]|\d+[.)])\s+(.+)$", ln)
+            if m_li:
+                _flush_para()
+                list_buf.append(m_li.group(1).strip())
+                continue
+            _flush_list()
+            para_buf.append(ln)
+        _flush_list()
+        _flush_para()
+        return "\n".join(blocks)
+
+    @staticmethod
+    def _build_chip_surface_pattern(inner_txt: str) -> Optional[re.Pattern]:
+        """Build a conservative regex matching a stripped slot-chip's surface text (with/without commas & spaces)."""
+        txt = (inner_txt or "").strip()
+        if not txt or len(txt) < 2:
+            return None
+        # Numeric + unit form e.g. "27,428 m²" / "22,652.79 万元" / "24 班" / "5 %"
+        m_nu = re.match(r"^([-+]?\d{1,3}(?:,\d{3})*(?:\.\d+)?|[-+]?\d+(?:\.\d+)?)\s*(.+)?$", txt)
+        if m_nu:
+            raw_num = m_nu.group(1)
+            raw_unit = (m_nu.group(2) or "").strip()
+            plain_num = raw_num.replace(",", "")
+            num_variants = list(dict.fromkeys([raw_num, plain_num]))
+            # Also match trimmed trailing zeros like 22652.70 -> 22652.7
+            if "." in plain_num:
+                trimmed = plain_num.rstrip("0").rstrip(".")
+                if trimmed and trimmed not in num_variants:
+                    num_variants.append(trimmed)
+                trimmed_c = raw_num.rstrip("0").rstrip(".")
+                if trimmed_c and trimmed_c not in num_variants:
+                    num_variants.append(trimmed_c)
+            num_alt = "|".join(re.escape(v) for v in sorted(num_variants, key=len, reverse=True))
+            if raw_unit:
+                if raw_unit in {"m²", "㎡", "平方米"}:
+                    u_pat = r"(?:m²|㎡|平方米)"
+                elif raw_unit in {"%", "％"}:
+                    u_pat = r"[%％]"
+                elif raw_unit in {"m²/人", "㎡/人", "m²/生", "㎡/生"}:
+                    u_pat = r"(?:m²|㎡|平方米)/(?:人|生)"
+                elif raw_unit in {"m²/床", "㎡/床"}:
+                    u_pat = r"(?:m²|㎡|平方米)/床"
+                else:
+                    u_pat = re.escape(raw_unit).replace(r"\ ", r"\s*")
+                return re.compile(rf"(?<![\d.,A-Za-z])(?:{num_alt})\s*{u_pat}(?![A-Za-z0-9/])")
+            # Dimensionless number: require at least 3 chars (e.g. 0.85, 1.15) to avoid matching single digits
+            if len(plain_num) >= 3:
+                return re.compile(rf"(?<![\d.,A-Za-z])(?:{num_alt})(?![\d.A-Za-z])")
+            return None
+        # Non-numeric string slot (e.g. "重点设防类（乙类）", "绿建三星")
+        if len(txt) >= 3:
+            pat_s = re.escape(txt).replace(r"\ ", r"\s*")
+            return re.compile(pat_s)
+        return None
+
+    def _restore_chips_and_tables_fidelity(
+        self,
+        candidate_raw: str,
+        orig_html: str,
+        ctx: Dict[str, Any],
+        *,
+        user_prompt: str = "",
+        preserve_tables: bool = True,
+    ) -> Tuple[str, Dict[str, int]]:
+        """Normalize HTML, guard CoT leak, and deterministically restore stripped slot-chips, cite-pills & <table>s."""
+        html_str = self._coerce_markdown_to_clean_html(candidate_raw)
+        if not html_str:
+            return "", {"slot_chips": 0, "cite_pills": 0, "tables": 0}
+
+        # Build canonical _postprocess_block_html context
+        forb_repl = ctx.get("forbidden_replacements") if isinstance(ctx.get("forbidden_replacements"), dict) else {}
+        pp_ctx = {
+            "forbidden_terms": list(ctx.get("forbidden_terms") or forb_repl.keys()),
+            "forbidden_replacements": forb_repl,
+            "superseded_map": ctx.get("superseded_map") or {},
+            "pack_id": str(ctx.get("pack_id") or "edu-school"),
+            "ref_lookup": ctx.get("ref_lookup") or {},
+        }
+        html_str = self._postprocess_block_html(html_str, pp_ctx)
+
+        orig_meta = self._extract_orig_chips_cites_tables(orig_html)
+
+        # Canonicalize malformed cite-pill data-ref-id using original block label->ref_id map as well
+        orig_label_to_rid: Dict[str, str] = {}
+        for rid, lbl, _ in orig_meta["cites"]:
+            orig_label_to_rid[re.sub(r"\s+", "", lbl).lower()] = rid
+        for r in (ctx.get("adopted_refs") or []):
+            rid_r = str(r.get("id") or "").strip()
+            code_r = str(r.get("code") or "").strip()
+            if rid_r and code_r:
+                orig_label_to_rid.setdefault(re.sub(r"\s+", "", code_r).lower(), rid_r)
+
+        if orig_label_to_rid:
+            def _fix_cite_rid(m: re.Match) -> str:
+                raw_rid = m.group(1).strip()
+                norm_k = re.sub(r"\s+", "", raw_rid).lower()
+                if norm_k in orig_label_to_rid:
+                    return f'data-ref-id="{html_lib.escape(orig_label_to_rid[norm_k])}"'
+                return m.group(0)
+            html_str = re.sub(r'data-ref-id="([^"]+)"', _fix_cite_rid, html_str)
+
+        # Pass 1: auto-wrap confirmed numeric slots via existing SSOT wrapper
+        confirmed_slots = ctx.get("confirmed") or []
+        if confirmed_slots:
+            html_str, _ = _auto_wrap_confirmed_slot_chips(html_str, confirmed_slots)
+
+        # Pass 2: restore any original block slot-chips still missing (covers string slots & exact original chips)
+        protected_split_re = re.compile(
+            r'(<span\b[^>]*class=["\'][^"\']*(?:slot-chip|cite-pill|blank-inline)[^"\']*["\'][^>]*>.*?</span>|<[^>]+>)',
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+
+        def _wrap_in_bare_nodes(cur_html: str, pattern: re.Pattern, replacement_html: str) -> str:
+            parts = protected_split_re.split(cur_html)
+            changed = False
+            for idx in range(0, len(parts), 2):
+                seg = parts[idx]
+                if not seg:
+                    continue
+                new_seg, n_sub = pattern.subn(lambda _m: replacement_html, seg, count=1)
+                if n_sub > 0:
+                    parts[idx] = new_seg
+                    changed = True
+                    break
+            return "".join(parts) if changed else cur_html
+
+        present_slot_keys = set(re.findall(r'data-slot-key=["\']([^"\']+)["\']', html_str, flags=re.IGNORECASE))
+        for sk, inner_txt, span_html in orig_meta["chips"]:
+            if sk in present_slot_keys:
+                continue
+            pat = self._build_chip_surface_pattern(inner_txt)
+            if pat is None:
+                continue
+            updated = _wrap_in_bare_nodes(html_str, pat, span_html)
+            if updated != html_str:
+                html_str = updated
+                present_slot_keys.add(sk)
+
+        # Pass 3: restore any original block cite-pills (and adopted standard codes) stripped to bare text
+        present_ref_ids = set(re.findall(r'data-ref-id=["\']([^"\']+)["\']', html_str, flags=re.IGNORECASE))
+        cite_candidates: List[Tuple[str, str]] = [(rid, lbl) for rid, lbl, _ in orig_meta["cites"]]
+        for r in (ctx.get("adopted_refs") or []):
+            rid_r = str(r.get("id") or "").strip()
+            code_r = str(r.get("code") or "").strip()
+            if rid_r and code_r and len(code_r) >= 4:
+                cite_candidates.append((rid_r, code_r))
+
+        for rid, lbl in cite_candidates:
+            if rid in present_ref_ids or not lbl:
+                continue
+            # Match full label or leading standard code (strip §clause suffix for base match)
+            base_code = re.split(r"\s*§", lbl, maxsplit=1)[0].strip()
+            candidates_txt = [lbl] if lbl == base_code else [lbl, base_code]
+            for c_txt in candidates_txt:
+                if len(c_txt) < 4:
+                    continue
+                pat_c = re.compile(re.escape(c_txt).replace(r"\ ", r"\s*"), flags=re.IGNORECASE)
+                parts = protected_split_re.split(html_str)
+                replaced_cite = False
+                for idx in range(0, len(parts), 2):
+                    seg = parts[idx]
+                    if not seg:
+                        continue
+                    m_hit = pat_c.search(seg)
+                    if m_hit:
+                        matched_str = m_hit.group(0)
+                        pill = f'<span class="cite-pill" data-ref-id="{html_lib.escape(rid)}">{html_lib.escape(matched_str)}</span>'
+                        parts[idx] = seg[:m_hit.start()] + pill + seg[m_hit.end():]
+                        replaced_cite = True
+                        break
+                if replaced_cite:
+                    html_str = "".join(parts)
+                    present_ref_ids.add(rid)
+                    break
+
+        # Pass 4: preserve original <table> elements unless user explicitly asked to delete/remove tables
+        if preserve_tables and orig_meta["tables"] and "<table" not in html_str.lower():
+            asks_delete_table = bool(
+                re.search(
+                    r"(?:删除|删掉|移除|去掉|去除|取消)\s*(?:本|原|该|上述|所有|全部)?\s*(?:表格|表|附表)",
+                    user_prompt or "",
+                )
+            )
+            if not asks_delete_table:
+                html_str = html_str.rstrip() + "\n" + "\n".join(orig_meta["tables"])
+
+        counts = {
+            "slot_chips": len(re.findall(r'<span\b[^>]*class=["\'][^"\']*\bslot-chip\b', html_str, flags=re.IGNORECASE)),
+            "cite_pills": len(re.findall(r'<span\b[^>]*class=["\'][^"\']*\bcite-pill\b', html_str, flags=re.IGNORECASE)),
+            "tables": len(re.findall(r"<table\b", html_str, flags=re.IGNORECASE)),
+        }
+        return html_str, counts
+
     def rewrite_block(
         self,
         project_id: str,
@@ -6227,7 +6844,7 @@ class AIEngine:
         adopted_refs = [r for r in refs if r.get("adopted")] or refs[:12]
         ref_cap = 6 if compact else 18
         ref_lines = "\n".join(
-            f"- {r.get('code')} 《{r.get('title')}》"
+            f"- [{r.get('id')}] {r.get('code')} 《{r.get('title')}》"
             for r in adopted_refs[:ref_cap]
         ) or "（暂无已采纳规范）"
 
@@ -6367,24 +6984,42 @@ class AIEngine:
                 "table": "请依据项目已确认参数核校并更新目标表格单元格内容。",
             }.get(tool_name, "请优化当前可研正文。")
 
-        block_context = (
-            block_md.strip()
-            or _strip_html(block_html)
-            or (_strip_html(str(blk.get("html_content") or "")) if blk else "")
+        # Prefer complete block_html (preserves <span class="slot-chip">, <span class="cite-pill">, <table>);
+        # fall back to block_md ONLY when block_html is empty!
+        source_block_html = block_html.strip() or (str(blk.get("html_content") or "").strip() if blk else "")
+        orig_meta = self._extract_orig_chips_cites_tables(source_block_html)
+        block_context_html = (source_block_html or block_md.strip())[:6000]
+        block_context_plain = (
+            _strip_html(source_block_html)
+            or block_md.strip()
         )[:3200]
         proj_name = str(gctx["proj"].get("name") or project_id)
         pack_id = gctx["pack_id"]
         graph_sec = f"\n【权威标准条文图谱】\n{gctx['graph_digest']}" if gctx["graph_digest"] else ""
         vitals_sec = f"\n【项目关键指标摘要】{gctx['vitals_line']}" if gctx["vitals_line"] else ""
+        orig_chips_sec = (
+            "\n【当前段落已有参数芯片（必须原样保留 HTML 标签）】\n"
+            + "\n".join(f"- {span}" for _, _, span in orig_meta["chips"][:30])
+            if orig_meta["chips"]
+            else ""
+        )
+        orig_cites_sec = (
+            "\n【当前段落已有规范引文胶囊（必须原样保留 HTML 标签及 data-ref-id）】\n"
+            + "\n".join(f"- {span}" for _, _, span in orig_meta["cites"][:20])
+            if orig_meta["cites"]
+            else ""
+        )
 
         grounding_header = (
             f"【项目】{proj_name}（行业包：{pack_id}，当前章节：{cid}"
-            + (f"，段落：{blk.get('title', block_id)}" if blk else "")
+            + (f"，段落：{blk.get('title', '')}" if blk else "")
             + "）"
             + vitals_sec
-            + f"\n【项目已核定参数（严禁篡改）】\n{gctx['slot_lines']}"
+            + f"\n【项目已核定参数（严禁篡改，正文引用请用 <span class=\"slot-chip\" data-slot-key=\"键\">值 单位</span> 封装）】\n{gctx['slot_lines']}"
             + f"\n【缺失待补参数（严禁编造或写 XXXX）】\n{gctx['missing_lines']}"
-            + f"\n【已采纳规范依据】\n{gctx['ref_lines']}"
+            + f"\n【已采纳规范依据（引用请用 <span class=\"cite-pill\" data-ref-id=\"依据ID\">标准号</span> 封装）】\n{gctx['ref_lines']}"
+            + orig_chips_sec
+            + orig_cites_sec
             + graph_sec
         )
 
@@ -6396,7 +7031,7 @@ class AIEngine:
                     "status": "streaming",
                     "comment": {
                         "blockId": block_id or "",
-                        "content": _trim_on_sentence(selected_text or block_context, 80),
+                        "content": _trim_on_sentence(selected_text or block_context_plain, 80),
                         "comment": "正在依据项目核定参数与强制性条文图谱生成专业审校批注…",
                     },
                 },
@@ -6404,7 +7039,7 @@ class AIEngine:
             use_model = self.strong_model if body.get("deepReview") else self.fast_model
             comment_prompt = (
                 f"{grounding_header}\n\n"
-                f"【待审校段落内容】\n{block_context or '（当前段落为空）'}\n"
+                f"【待审校段落内容】\n{block_context_plain or '（当前段落为空）'}\n"
                 + (f"\n【重点划词片段】\n{selected_text[:600]}\n" if selected_text else "")
                 + f"\n【用户审校要求】\n{user_prompt}\n\n"
                 "请以资深总工程师视角提出 1 条精准、可落地的可研审校批注，必须引用真实参数或已采纳标准号，严禁杜撰。\n"
@@ -6424,7 +7059,7 @@ class AIEngine:
                 )
                 raw_parsed = _extract_json_blob(resp or "")
                 parsed = raw_parsed if isinstance(raw_parsed, dict) else {}
-                quote_content = str(parsed.get("content") or selected_text or _trim_on_sentence(block_context, 60)).strip()[:140]
+                quote_content = str(parsed.get("content") or selected_text or _trim_on_sentence(block_context_plain, 60)).strip()[:140]
                 review_comment = str(parsed.get("comment") or _strip_html(resp or "")).strip()[:500]
                 if not review_comment:
                     raise RuntimeError("模型未返回有效批注内容")
@@ -6454,18 +7089,19 @@ class AIEngine:
 
         # ---- Branch 2: table ----
         if tool_name == "table":
-            src_html = block_html or (str(blk.get("html_content") or "") if blk else "")
+            src_html = source_block_html
             tbl_match = re.search(r"<table\b[^>]*>.*?</table>", src_html, flags=re.IGNORECASE | re.DOTALL)
-            tbl_html_ctx = tbl_match.group(0)[:2400] if tbl_match else ""
-            cells_desc = json.dumps(cells[:24], ensure_ascii=False) if isinstance(cells, list) and cells else block_context[:1600]
+            tbl_html_ctx = tbl_match.group(0)[:4000] if tbl_match else ""
+            cells_desc = json.dumps(cells[:24], ensure_ascii=False) if isinstance(cells, list) and cells else block_context_html[:2400]
             table_prompt = (
                 f"{grounding_header}\n\n"
-                + (f"【当前段落 HTML 表格】\n{tbl_html_ctx}\n\n" if tbl_html_ctx else "")
+                + (f"【当前段落 HTML 表格（须原样保留单元格内的 slot-chip 与 cite-pill HTML 标签）】\n{tbl_html_ctx}\n\n" if tbl_html_ctx else "")
                 + f"【目标表格 / 单元格上下文】\n{cells_desc}\n\n"
                 + f"【用户表格更新指令】\n{user_prompt}\n\n"
-                "请基于已确认参数更新目标单元格内容或输出完整更新后的 HTML 表格，严禁编造缺失数值。\n"
-                "只返回严格 JSON：{\"cellUpdates\": [{\"id\": \"cell-0-1\", \"row\": 0, \"col\": 1, \"content\": \"更新后的纯文本内容\"}], "
-                "\"tableHtml\": \"<table>...更新后的完整安全HTML表格（可选）...</table>\"}"
+                "请基于已确认参数更新目标单元格内容并输出完整更新后的安全 HTML 表格，严禁编造缺失数值。\n"
+                "重要：tableHtml 中必须保留并正确使用 `<span class=\"slot-chip\" data-slot-key=\"...\">...</span>` 和 `<span class=\"cite-pill\" data-ref-id=\"...\">...</span>` 标签。\n"
+                "只返回严格 JSON：{\"cellUpdates\": [{\"id\": \"cell-0-1\", \"row\": 0, \"col\": 1, \"content\": \"更新后的内容\"}], "
+                "\"tableHtml\": \"<table>...更新后的完整安全HTML表格（保留slot-chip）...</table>\"}"
             )
             try:
                 resp, used_model = self._call_deepseek(
@@ -6475,7 +7111,7 @@ class AIEngine:
                     ],
                     model=self.fast_model,
                     temperature=0.1,
-                    max_tokens=1536,
+                    max_tokens=2560,
                     expect_json=True,
                     project_id=project_id,
                 )
@@ -6486,12 +7122,12 @@ class AIEngine:
                 if raw_table_html and "<table" in raw_table_html.lower():
                     clean_table_html = re.sub(r"<script\b[^>]*>.*?</script>", "", raw_table_html, flags=re.IGNORECASE | re.DOTALL)
                     clean_table_html = re.sub(r"\s+on[a-z]+\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+)", "", clean_table_html, flags=re.IGNORECASE)
-                    clean_table_html = self._sanitize_generated_html(
+                    clean_table_html, _tbl_counts = self._restore_chips_and_tables_fidelity(
                         clean_table_html,
-                        list(gctx["forbidden_replacements"].keys()),
-                        gctx["superseded_map"],
-                        pack_id=pack_id,
-                        forbidden_replacements=gctx["forbidden_replacements"],
+                        tbl_html_ctx or src_html,
+                        gctx,
+                        user_prompt=user_prompt,
+                        preserve_tables=False,
                     )
 
                 updates = parsed.get("cellUpdates")
@@ -6595,34 +7231,41 @@ class AIEngine:
                 yield {"type": "error", "errorText": self._redact(f"AI 表格更新失败：{exc}")[:220]}
             return
 
-        # ---- Branch 3: generate / edit (real DeepSeek token-by-token streaming) ----
+        # ---- Branch 3: generate / edit (real DeepSeek token-by-token streaming with HTML chip & table fidelity) ----
         if tool_name == "edit":
+            sel_rule = (
+                "4. 【划词局部改写硬要求】当前提供了【用户划词片段】，你必须仅改写该选定片段，其余段落、参数芯片、规范引文与表格须逐字原样保留，并返回完整的整块 HTML，严禁省略或删除未选中的段落与表格！\n"
+                if selected_text
+                else ""
+            )
             task_directive = (
-                "你是政府投资可行性研究报告总工程师编辑助手。请直接输出改写后的正文（支持简洁 Markdown 段落/加粗/列表），"
-                "不要输出寒暄、解释或 ``` 代码块包裹。\n"
+                "你是政府投资可行性研究报告总工程师编辑助手。请直接输出改写后的规范 HTML 片段（使用 `<p>`、`<ul>`/`<li>`、`<table>`、`<strong>`），"
+                "严禁输出原始 Markdown 符号（如 `##`、`**`）、寒暄、解释或 ``` 代码块包裹。\n"
                 "硬性约束：\n"
-                "1. 严格保持所有已确认参数数值一致，严禁编造缺失参数或输出 XXXX；\n"
-                "2. 如涉及规范引用，仅使用下方已采纳规范与条文图谱中的真实标准号与条款；\n"
-                "3. 优先围绕【用户划词片段】或【当前段落正文】按指令精准改写，保持可研报告正式公文语气。"
+                "1. 严禁剥离或改写原文中的 `<span class=\"slot-chip\" data-slot-key=\"...\">...</span>` 参数芯片、`<span class=\"cite-pill\" data-ref-id=\"...\">...</span>` 规范引文胶囊与既有 `<table>...</table>` 表格；\n"
+                "2. 严格保持所有已确认参数数值一致，严禁编造缺失参数或输出 XXXX；\n"
+                "3. 如新增规范引用，必须使用下方已采纳规范中的真实依据 ID 封装为 `<span class=\"cite-pill\" data-ref-id=\"依据ID\">标准号</span>`；\n"
+                + sel_rule
+                + "5. 保持可研报告正式公文语气，严禁输出任何英文思考过程或内部系统术语。"
             )
             prompt_body = (
                 f"{grounding_header}\n\n"
-                f"【当前段落正文】\n{block_context or '（空段落）'}\n"
-                + (f"\n【用户划词片段（优先改写范围）】\n{selected_text[:1200]}\n" if selected_text else "")
+                f"【当前段落完整 HTML（须保留其中全部 slot-chip / cite-pill / table）】\n{block_context_html or '（空段落）'}\n"
+                + (f"\n【用户划词片段（仅改写此片段，其余内容原样保留并返回完整块 HTML）】\n{selected_text[:1200]}\n" if selected_text else "")
                 + f"\n【编辑指令】\n{user_prompt}"
             )
         else:
             task_directive = (
-                "你是政府投资可行性研究报告撰写专家。请直接输出待插入或续写的专业可研正文（支持简洁 Markdown 段落/小标题/列表/表格），"
-                "不要输出寒暄、开场白或 ``` 代码块包裹。\n"
+                "你是政府投资可行性研究报告撰写专家。请直接输出待插入或续写的规范 HTML 片段（使用 `<p>`、`<ul>`/`<li>`、`<table>`、`<strong>`），"
+                "严禁输出原始 Markdown 符号（如 `##`、`**`）、寒暄、开场白或 ``` 代码块包裹。\n"
                 "硬性约束：\n"
-                "1. 所有数字必须严格来自【项目已核定参数】，严禁编造【缺失待补参数】或写 XXXX；\n"
-                "2. 仅引用【已采纳规范依据】与【权威标准条文图谱】中的现行有效标准号；\n"
-                "3. 逻辑严密、紧扣当前章节定位，可直接用于中咨/发改委报批稿；严禁输出任何系统内部开发用语（如 calc.py、LLM、槽位、真相源等）。"
+                "1. 所有数字必须严格来自【项目已核定参数】并使用 `<span class=\"slot-chip\" data-slot-key=\"槽位键\">数值 单位</span>` 封装，严禁编造【缺失待补参数】或写 XXXX；\n"
+                "2. 仅引用【已采纳规范依据】与【权威标准条文图谱】中的现行有效标准号，并使用 `<span class=\"cite-pill\" data-ref-id=\"依据ID\">标准号</span>` 封装；\n"
+                "3. 逻辑严密、紧扣当前章节定位，可直接用于中咨/发改委报批稿；严禁输出任何英文思考过程或系统内部开发用语（如 calc.py、LLM、槽位、真相源等）。"
             )
             prompt_body = (
                 f"{grounding_header}\n\n"
-                f"【当前段落上下文】\n{block_context or '（新段落起点）'}\n"
+                f"【当前段落上下文 HTML】\n{block_context_html or '（新段落起点）'}\n"
                 + (f"\n【选中参考文本】\n{selected_text[:1200]}\n" if selected_text else "")
                 + f"\n【写作指令】\n{user_prompt}"
             )
@@ -6645,7 +7288,7 @@ class AIEngine:
             llm_messages,
             model=self.fast_model,
             temperature=0.2,
-            max_tokens=2048,
+            max_tokens=4096,
             reasoning_effort="low",
             project_id=project_id,
         ):
@@ -6665,32 +7308,46 @@ class AIEngine:
         if stream_failed:
             return
 
-        full_text = _sanitize_official_prose("".join(collected).strip())
-        if not full_text:
+        raw_collected = "".join(collected).strip()
+        if not raw_collected:
             yield {"type": "error", "errorText": "模型未返回有效文本内容，请重试。"}
             return
 
-        # Strict V7 invariant: if block is locked=1 for edit OR generate, attach non-destructive PatchSuggestion!
+        try:
+            final_html, fidelity_counts = self._restore_chips_and_tables_fidelity(
+                raw_collected,
+                source_block_html,
+                gctx,
+                user_prompt=user_prompt,
+                preserve_tables=(tool_name == "edit"),
+            )
+        except LLMContentError as exc:
+            yield {"type": "error", "errorText": str(exc)}
+            return
+
+        if not _strip_html(final_html):
+            yield {"type": "error", "errorText": "模型未返回有效文本内容，请重试。"}
+            return
+
+        # Emit normalized HTML with restored slot-chips, cite-pills & tables for frontend lossless preview/accept
+        yield {
+            "type": "data-normalizedHtml",
+            "data": {
+                "html": final_html,
+                "slot_chips": fidelity_counts["slot_chips"],
+                "cite_pills": fidelity_counts["cite_pills"],
+                "tables": fidelity_counts["tables"],
+            },
+        }
+
+        # Strict V7 invariant: if block is locked=1 for edit OR generate, attach non-destructive PatchSuggestion using fidelity-restored final_html!
         if is_locked and tool_name in {"edit", "generate"} and blk and block_id:
             orig_blk_html = str(blk.get("html_content") or "")
             orig_plain = _strip_html(orig_blk_html)
-            # Convert plain/markdown paragraphs into clean HTML for PatchSuggestion preview
-            paras = [p.strip() for p in re.split(r"\n{2,}", full_text) if p.strip()]
-            gen_html = "\n".join(
-                p if p.startswith("<") else f"<p>{html_lib.escape(p)}</p>"
-                for p in paras
-            )
-            gen_html = self._sanitize_generated_html(
-                gen_html,
-                list(gctx["forbidden_replacements"].keys()),
-                gctx["superseded_map"],
-                pack_id=pack_id,
-                forbidden_replacements=gctx["forbidden_replacements"],
-            )
             proposed_html = (
-                ((orig_blk_html + "\n" + gen_html) if orig_blk_html else gen_html)
+                ((orig_blk_html + "\n" + final_html) if orig_blk_html else final_html)
                 if tool_name == "generate"
-                else gen_html
+                else final_html
             )
             act_cn = "续写生成" if tool_name == "generate" else "改写"
             suggestion = {
@@ -6724,7 +7381,10 @@ class AIEngine:
             str(block_id or cid),
             {
                 "model": self.fast_model,
-                "chars": len(full_text),
+                "chars": len(final_html),
+                "slot_chips": fidelity_counts["slot_chips"],
+                "cite_pills": fidelity_counts["cite_pills"],
+                "tables": fidelity_counts["tables"],
                 "locked_protected": bool(is_locked and tool_name in {"edit", "generate"}),
                 "elapsed_ms": int((time.monotonic() - t0) * 1000),
             },

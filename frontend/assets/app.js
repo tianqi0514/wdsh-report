@@ -207,16 +207,94 @@
     return `${fmt} ${u}`;
   }
 
-  function formatMarkdownLite(text) {
+  function resolveFriendlyBlockRef(blockId) {
+    const id = String(blockId || '').trim();
+    if (!id) return '当前段落';
+    const b = Array.isArray(STATE.blocks) ? STATE.blocks.find((x) => x.id === id) : null;
+    if (b && b.title) return `「${b.title}」`;
+    return '当前段落';
+  }
+
+  function scrubInternalBlockIds(text) {
     if (!text) return '';
-    let s = escHtml(text);
+    let out = String(text);
+    // Strip redundant parenthetical raw IDs like "1.1 项目概况（blk_ch01_1）"
+    out = out.replace(/(\S)\s*[（(]\s*[`\[]?blk_ch\d+_\d+[`\]]?\s*[）)]/gi, '$1');
+    // Replace any remaining standalone raw block IDs with friendly Chinese title
+    out = out.replace(/[`\[]?\b(blk_ch\d+_\d+)\b[`\]]?/gi, (_, id) => resolveFriendlyBlockRef(id));
+    return out;
+  }
+
+  function formatInlineMarkdownLite(raw) {
+    let s = escHtml(raw);
     s = s.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
     s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
-    s = s.replace(/^### (.+)$/gm, '<h5>$1</h5>');
-    s = s.replace(/^## (.+)$/gm, '<h5>$1</h5>');
-    s = s.replace(/^[•\-*] (.+)$/gm, '• $1');
-    s = s.replace(/\n/g, '<br/>');
     return s;
+  }
+
+  function parseMdTableRow(line) {
+    const trimmed = String(line || '').trim();
+    const stripped = trimmed.replace(/^\|/, '').replace(/\|$/, '');
+    return stripped.split('|').map((c) => c.trim());
+  }
+
+  function isMdTableSepLine(line) {
+    const trimmed = String(line || '').trim();
+    if (!trimmed.includes('|') || !trimmed.includes('-')) return false;
+    const cells = parseMdTableRow(trimmed);
+    return cells.length >= 2 && cells.every((c) => /^:?-{2,}:?$/.test(c));
+  }
+
+  function formatMarkdownLite(text) {
+    if (!text) return '';
+    const cleaned = scrubInternalBlockIds(String(text)).replace(/\r\n/g, '\n');
+    const lines = cleaned.split('\n');
+    const out = [];
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      if (line.includes('|') && i + 1 < lines.length && isMdTableSepLine(lines[i + 1])) {
+        const headers = parseMdTableRow(line);
+        i += 2;
+        const bodyRows = [];
+        while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
+          bodyRows.push(parseMdTableRow(lines[i]));
+          i += 1;
+        }
+        const theadHtml = `<thead><tr>${headers.map((h) => `<th>${formatInlineMarkdownLite(h)}</th>`).join('')}</tr></thead>`;
+        const tbodyHtml = bodyRows.length
+          ? `<tbody>${bodyRows.map((row) => {
+              const cols = headers.map((_, ci) => `<td>${formatInlineMarkdownLite(row[ci] ?? '')}</td>`).join('');
+              return `<tr>${cols}</tr>`;
+            }).join('')}</tbody>`
+          : '';
+        out.push(`<div class="chat-md-table-wrap"><table class="chat-md-table">${theadHtml}${tbodyHtml}</table></div>`);
+        continue;
+      }
+      const trimmed = line.trim();
+      if (/^###\s+(.+)$/.test(trimmed)) {
+        out.push(`<h5>${formatInlineMarkdownLite(trimmed.replace(/^###\s+/, ''))}</h5>`);
+      } else if (/^##\s+(.+)$/.test(trimmed)) {
+        out.push(`<h5>${formatInlineMarkdownLite(trimmed.replace(/^##\s+/, ''))}</h5>`);
+      } else if (/^[•\-*]\s+(.+)$/.test(trimmed)) {
+        out.push(`• ${formatInlineMarkdownLite(trimmed.replace(/^[•\-*]\s+/, ''))}`);
+      } else {
+        out.push(formatInlineMarkdownLite(line));
+      }
+      i += 1;
+    }
+    let html = '';
+    for (let idx = 0; idx < out.length; idx++) {
+      const cur = out[idx];
+      if (idx > 0) {
+        const prev = out[idx - 1];
+        const prevBlock = prev.startsWith('<div class="chat-md-table-wrap">') || prev.startsWith('<h5>');
+        const curBlock = cur.startsWith('<div class="chat-md-table-wrap">') || cur.startsWith('<h5>');
+        if (!prevBlock && !curBlock) html += '<br/>';
+      }
+      html += cur;
+    }
+    return html;
   }
 
   function toast(msg, duration = 2600) {
@@ -1713,6 +1791,8 @@
 
     STATE.activeChapterId = null;
     STATE.activeBlockId = null;
+    STATE.chatMessages = [];
+    renderChatStream();
     STATE.stdLens = 'all';
     STATE.stageFilter = 'all';
     STATE.webSearchBanner = null;
@@ -1829,7 +1909,7 @@
       const ifaceData = va(2);
       if (ifaceData) STATE.interfaces = ifaceData.interfaces || [];
       const chatData = va(3);
-      if (chatData) STATE.chatMessages = chatData.messages || [];
+      if (chatData && !STATE.chatMessages.length) STATE.chatMessages = chatData.messages || [];
       const chartsData = va(4);
       if (chartsData && Array.isArray(chartsData.charts)) {
         STATE.standardCharts = chartsData.charts;
@@ -2157,8 +2237,11 @@
     if (!opts.skipFlush && STATE.activeChapterId) {
       await flushPlateDirtyBeforeNav();
     }
-    if (STATE.activeChapterId && STATE.activeChapterId !== chapterId) {
+    const prevChapterId = STATE.activeChapterId;
+    const isChapterChange = Boolean(prevChapterId && prevChapterId !== chapterId);
+    if (isChapterChange) {
       releaseBlockPresence(STATE.presenceProjectId, STATE.presenceBlockId);
+      STATE.activeBlockId = null;
     }
     STATE.activeChapterId = chapterId;
     if (!opts.skipViewSwitch && STATE.view !== 'editor') {
@@ -2184,6 +2267,23 @@
       renderEditor();
       applyPresenceLocksList(Array.isArray(data.active_locks) ? data.active_locks : []);
       updateContextPill();
+      if (isChapterChange && STATE.chatMessages.some((m) => m.role === 'user' || m.role === 'assistant')) {
+        const chNum = STATE.activeChapter && STATE.activeChapter.num ? `第${STATE.activeChapter.num}章 ` : '';
+        const chTitle = (STATE.activeChapter && STATE.activeChapter.title) || chapterId;
+        const dividerLabel = `已切换至 ${chNum}${chTitle}`;
+        const lastMsg = STATE.chatMessages[STATE.chatMessages.length - 1];
+        if (lastMsg && lastMsg.role === 'divider') {
+          lastMsg.chapter_id = chapterId;
+          lastMsg.label = dividerLabel;
+        } else {
+          STATE.chatMessages.push({
+            role: 'divider',
+            chapter_id: chapterId,
+            label: dividerLabel,
+          });
+        }
+        renderChatStream();
+      }
       if (!STATE.refGraphChapterId || STATE.view !== 'refs') {
         STATE.refGraphChapterId = chapterId;
       }
@@ -5555,7 +5655,7 @@
               <button class="lock-badge ${b.locked ? 'locked is-locked' : ''}" onclick="event.stopPropagation();toggleBlockLock('${escAttr(b.id)}')" title="${escAttr(lockTooltip)}">
                 ${b.locked ? '🔒 人工已锁定' : '🔓 可自动更新'}
               </button>
-              <button class="btn btn-xs" id="btn-collapse-${escAttr(b.id)}" onclick="event.stopPropagation();toggleBlockCollapse('${escAttr(b.id)}')" title="切换 AI 精炼摘要 / 完整详表">
+              <button class="btn btn-xs" id="btn-collapse-${escAttr(b.id)}" onclick="event.stopPropagation();toggleBlockCollapse('${escAttr(b.id)}')" title="无损切换领导摘要视图 / 完整详表（保留原稿与表格）">
                 ${b.is_collapsed ? '/展开' : '/精简'}
               </button>
               ${!b.locked ? `<button class="btn btn-xs ${STATE.confirmDeleteKey === 'blk:' + b.id ? 'btn-del-confirm' : ''}" onclick="event.stopPropagation();deleteBlockItem('${escAttr(b.id)}','${escJsArg(b.title || b.id)}')" title="删除此未锁定段落">${STATE.confirmDeleteKey === 'blk:' + b.id ? '确认删?' : '🗑'}</button>` : ''}
@@ -5940,16 +6040,18 @@
         return;
       }
 
+      const patchBody = {
+        is_collapsed: nextCollapsed,
+        locked: block.locked,
+      };
+      if (typeof block.version === 'number') patchBody.base_version = block.version;
       const res = await apiFetch(projApi(`blocks/${encodeURIComponent(blockId)}`), {
         method: 'PATCH',
-        body: {
-          is_collapsed: nextCollapsed,
-          locked: block.locked,
-        },
+        body: patchBody,
       });
       if (res && res.block) replaceLocalBlock(res.block);
       renderEditor();
-      toast(nextCollapsed ? '已执行 /精简：切换精炼摘要' : '已执行 /展开：显示完整正文');
+      toast(nextCollapsed ? '已执行 /精简：无损切换领导摘要视图' : '已执行 /展开：恢复完整正文与详表');
     } catch (err) {
       toast(`切换折叠失败：${err.message}`, 3500);
     } finally {
@@ -6510,8 +6612,8 @@
       return `
         <button type="button" class="slot-picker-item" onclick="insertSlotChipIntoActiveBlock('${escJsArg(s.slot_key)}')">
           <span class="slot-picker-item-left">
-            <span class="slot-picker-item-label">${escHtml(s.label || s.slot_key)}${s.locked ? ' 🔒' : ''}</span>
-            <span class="slot-picker-item-key">${escHtml(s.slot_key)}</span>
+            <span class="slot-picker-item-label">${escHtml(s.label || resolveFriendlySlotLabel(s.slot_key))}${s.locked ? ' 🔒' : ''}</span>
+            <span class="slot-picker-item-key">${escHtml(s.category || s.source_file || '项目基准参数')}</span>
           </span>
           <span class="slot-picker-item-val">${escHtml(valStr)} ＋</span>
         </button>`;
@@ -6535,6 +6637,29 @@
       return false;
     }
     if (targetBlk.locked) {
+      if (slotKey) {
+        try {
+          const slashRes = await apiFetch(projApi('ai/slash'), {
+            method: 'POST',
+            body: {
+              cmd: '/插参数',
+              arg: slotKey,
+              chapter_id: STATE.activeChapterId,
+              block_id: targetBlk.id,
+            },
+          });
+          const actObj = (slashRes && slashRes.action && typeof slashRes.action === 'object') ? slashRes.action : null;
+          if (slashRes && (slashRes.locked || (actObj && actObj.type === 'refresh_block'))) {
+            STATE.revisionMode = true;
+            $('btn-rev-mode')?.classList.add('active');
+            const destCh = (actObj && actObj.chapter_id) || STATE.activeChapterId;
+            await loadChapter(destCh, { skipViewSwitch: true });
+            await jumpToPatchCard(destCh, (actObj && actObj.block_id) || targetBlk.id);
+            toast(slashRes.message || '🔒 当前段落已人工锁定（V7 保护），已在段顶生成参数芯片修订建议卡', 4200);
+            return true;
+          }
+        } catch (_) {}
+      }
       toast('🔒 当前段落已人工锁定（V7 保护），请先点击段头「🔒 人工已锁定」解锁后再插入参数芯片', 4200);
       return false;
     }
@@ -6560,9 +6685,11 @@
     try {
       const nextHtml = `${targetBlk.html_content || ''}<p>【关联参数】${escHtml((s && s.label) || slotKey || '核心指标')}：${finalChip}</p>`;
       const nextSlots = slotKey ? Array.from(new Set([...(targetBlk.slot_keys || []), slotKey])) : (targetBlk.slot_keys || []);
+      const patchBody = { html_content: nextHtml, slot_keys: nextSlots };
+      if (typeof targetBlk.version === 'number') patchBody.base_version = targetBlk.version;
       const patchRes = await apiFetch(projApi(`blocks/${encodeURIComponent(targetBlk.id)}`), {
         method: 'PATCH',
-        body: { html_content: nextHtml, slot_keys: nextSlots },
+        body: patchBody,
       });
       if (patchRes && patchRes.block) {
         replaceLocalBlock(patchRes.block);
@@ -8168,6 +8295,25 @@
 
     const targetBlock = STATE.blocks.find((b) => b.id === STATE.activeBlockId) || STATE.blocks[0];
     try {
+      if (targetBlock && targetBlock.locked) {
+        const sugRes = await apiFetch(projApi(`blocks/${encodeURIComponent(targetBlock.id)}/suggest-citation`), {
+          method: 'POST',
+          body: {
+            ref_id: matchedRef ? matchedRef.id : '',
+            label,
+            clause_id: clauseNo || '',
+            citation_html: pillHtml,
+            snippet,
+          },
+        });
+        STATE.revisionMode = true;
+        $('btn-rev-mode')?.classList.add('active');
+        const destCh = (sugRes && sugRes.chapter_id) || STATE.activeChapterId;
+        await loadChapter(destCh, { skipViewSwitch: true });
+        await jumpToPatchCard(destCh, (sugRes && sugRes.block_id) || targetBlock.id);
+        toast((sugRes && sugRes.message) || `🔒 当前段落已人工锁定，已为「${label}」生成段顶修订建议卡`, 4200);
+        return;
+      }
       if (
         targetBlock &&
         !targetBlock.is_collapsed &&
@@ -8199,6 +8345,7 @@
           locked: Boolean(targetBlock.locked),
         };
         if (targetBlock.is_collapsed) patchBody.is_collapsed = false;
+        if (typeof targetBlock.version === 'number') patchBody.base_version = targetBlock.version;
         const res = await apiFetch(projApi(`blocks/${encodeURIComponent(targetBlock.id)}`), {
           method: 'PATCH',
           body: patchBody,
@@ -8800,6 +8947,26 @@
 
     const targetBlock = STATE.blocks.find((b) => b.id === STATE.activeBlockId) || STATE.blocks[0];
     try {
+      if (targetBlock && targetBlock.locked) {
+        const refLabel = r.code || r.title || '规范依据';
+        const sugRes = await apiFetch(projApi(`blocks/${encodeURIComponent(targetBlock.id)}/suggest-citation`), {
+          method: 'POST',
+          body: {
+            ref_id: r.id || '',
+            label: refLabel,
+            clause_id: (firstClause && (firstClause.clause_no || firstClause.id)) || '',
+            citation_html: pillHtml,
+            snippet,
+          },
+        });
+        STATE.revisionMode = true;
+        $('btn-rev-mode')?.classList.add('active');
+        const destCh = (sugRes && sugRes.chapter_id) || STATE.activeChapterId;
+        await loadChapter(destCh, { skipViewSwitch: true });
+        await jumpToPatchCard(destCh, (sugRes && sugRes.block_id) || targetBlock.id);
+        toast((sugRes && sugRes.message) || `🔒 当前段落已人工锁定，已为「${refLabel}」生成段顶修订建议卡`, 4200);
+        return;
+      }
       if (
         targetBlock &&
         !targetBlock.is_collapsed &&
@@ -8829,6 +8996,7 @@
           locked: Boolean(targetBlock.locked),
         };
         if (targetBlock.is_collapsed) patchBody.is_collapsed = false;
+        if (typeof targetBlock.version === 'number') patchBody.base_version = targetBlock.version;
         const res = await apiFetch(projApi(`blocks/${encodeURIComponent(targetBlock.id)}`), {
           method: 'PATCH',
           body: patchBody,
@@ -9128,7 +9296,7 @@
             return `<span class="cite-pill" onclick="inspectRef('${escJsArg(c)}')">${escHtml(c)}</span>`;
           }
           if (c && c.slot_key) {
-            return `<span class="slot-chip" style="font-size:11.5px;padding:0 6px;" onclick="inspectSlot('${escJsArg(c.slot_key)}')">${escHtml(c.label || c.slot_key)}</span>`;
+            return `<span class="slot-chip" style="font-size:11.5px;padding:0 6px;" onclick="inspectSlot('${escJsArg(c.slot_key)}')">${escHtml(c.label || resolveFriendlySlotLabel(c.slot_key))}</span>`;
           }
           const refKey = (c && (c.ref_id || c.id || c.code || c.title)) || '';
           const label = (c && (c.code || c.label || c.title || c.ref_id)) || '';
@@ -9143,28 +9311,78 @@
     const packId = String((STATE.project && STATE.project.pack_id) || 'edu-school');
     const isHosp = packId.includes('hospital') || packId.includes('med');
     const isPark = packId.includes('industrial') || packId.includes('park');
+    const isResearch = packId.includes('research') || packId.includes('lab');
     const refSearchEl = $('ref-search');
     if (refSearchEl) {
       refSearchEl.placeholder = isPark
         ? '本地规范检索：输入标准号、条款号或关键词（如 专项债、DSCR、7%行政用地红线、GB 55037、工业厂房）...'
         : (isHosp
           ? '本地规范检索：输入标准号、条款号或关键词（如 GB 51039、建标 110-2021、洁净手术部、床均面积、抗震乙类）...'
-          : '本地规范检索：输入标准号、条款号或关键词（如 GB 50099、绿建三星、1309号、人防9%、抗震744号）...');
+          : (isResearch
+            ? '本地规范检索：输入标准号、条款号或关键词（如 建标191-2018、科研用房、高校重点实验室、生物安全、绿建三星）...'
+            : '本地规范检索：输入标准号、条款号或关键词（如 GB 50099、绿建三星、1309号、人防9%、抗震744号）...'));
     }
     if (!box) return;
     const domainChip = isPark
       ? { cmd: '/查依据 专项债 DSCR 7%', label: '/查依据 专项债/7%红线' }
       : (isHosp
         ? { cmd: '/查依据 GB 51039 床均', label: '/查依据 医院强条' }
-        : { cmd: '/查依据 地源热泵 30% 补助', label: '/查依据 新能源补助' });
+        : (isResearch
+          ? { cmd: '/查依据 建标191-2018 科研用房', label: '/查依据 高校科研指标' }
+          : { cmd: '/查依据 地源热泵 30% 补助', label: '/查依据 新能源补助' }));
     box.innerHTML = `
       <button class="qchip" onclick="runSlashFromUi('/比差异')">/比差异</button>
-      <button class="qchip" onclick="runSlashFromUi('/审校')">/审校 V1-V10</button>
+      <button class="qchip" onclick="runSlashFromUi('/审校')">/审校 V1-V11</button>
       <button class="qchip" onclick="runSlashFromUi('${escJsArg(domainChip.cmd)}')">${escHtml(domainChip.label)}</button>
       <button class="qchip" onclick="runSlashFromUi('/重算')">/重算</button>`;
   }
 
-  function executeCopilotAction(msgIdx, actIdx) {
+  async function applyCopilotSuggestionFromChat(msgIdx, opts = {}) {
+    const msg = STATE.chatMessages[msgIdx];
+    if (!msg || !String(msg.content || '').trim()) {
+      toast('未找到可转为修订建议的 AI 回答内容');
+      return;
+    }
+    const targetBlockId = opts.blockId || STATE.activeBlockId || (STATE.blocks[0] && STATE.blocks[0].id) || '';
+    const targetChapterId = opts.chapterId || STATE.activeChapterId || '';
+    if (!targetBlockId) {
+      toast('请先在正文中点击选择一个目标段落，再生成段顶修订建议卡', 3600);
+      return;
+    }
+    const btn = opts.btnEl || null;
+    const origHtml = btn ? btn.innerHTML : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spinner"></span> 生成建议卡中…';
+    }
+    try {
+      const payload = {
+        block_id: targetBlockId,
+        chapter_id: targetChapterId,
+        draft_text: String(msg.content || ''),
+      };
+      if (msg.id) payload.message_id = msg.id;
+      const res = await apiFetch(projApi('ai/chat/apply-suggestion'), {
+        method: 'POST',
+        body: payload,
+      });
+      STATE.revisionMode = true;
+      $('btn-rev-mode')?.classList.add('active');
+      const destCh = (res && res.chapter_id) || targetChapterId || STATE.activeChapterId;
+      const destBlk = (res && res.block_id) || targetBlockId;
+      await loadChapter(destCh, { skipViewSwitch: true });
+      await jumpToPatchCard(destCh, destBlk);
+      if (btn) btn.innerHTML = '✓ 已生成建议卡';
+      toast((res && res.message) || '✓ 已在段顶生成修订建议卡，请审阅后点「接受」写入正文', 4200);
+    } catch (err) {
+      if (btn) btn.innerHTML = origHtml || '＋ 转为段顶修订建议卡';
+      toast(`转为段顶修订建议卡失败：${err.message}`, 4000);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function executeCopilotAction(msgIdx, actIdx, btnEl = null) {
     const msg = STATE.chatMessages[msgIdx];
     const rawActions = (msg && msg.meta && Array.isArray(msg.meta.actions)) ? msg.meta.actions : [];
     const filtered = rawActions.filter((act) => {
@@ -9183,6 +9401,55 @@
     const cmd = String(act.cmd || '').trim();
     const arg = String(act.arg || '').trim();
     const lbl = String(act.label || '').trim();
+    if (typ === 'apply_copilot_suggestion') {
+      applyCopilotSuggestionFromChat(msgIdx, {
+        blockId: act.block_id || '',
+        chapterId: act.chapter_id || '',
+        btnEl,
+      });
+      return;
+    }
+    if (typ === 'refresh_block') {
+      STATE.revisionMode = true;
+      $('btn-rev-mode')?.classList.add('active');
+      const destCh = act.chapter_id || STATE.activeChapterId;
+      const destBlk = act.block_id || STATE.activeBlockId;
+      loadChapter(destCh, { skipViewSwitch: true }).then(() => jumpToPatchCard(destCh, destBlk));
+      return;
+    }
+    if (typ === 'refresh_chapter') {
+      const destCh = act.chapter_id || STATE.activeChapterId;
+      Promise.all([
+        refreshChaptersSummary(),
+        loadChapter(destCh, { skipViewSwitch: true }),
+      ]);
+      return;
+    }
+    if (typ === 'refresh_all') {
+      triggerRecalc();
+      return;
+    }
+    if (typ === 'open_tab') {
+      const tab = String(act.tab || '').trim();
+      if (tab === 'refs' || tab === 'params' || tab === 'progress' || tab === 'editor') {
+        switchView(tab);
+      } else {
+        switchRightTab(tab || 'audit');
+        if (act.section === 'interfaces') {
+          setTimeout(() => $('audit-interfaces-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 80);
+        }
+      }
+      return;
+    }
+    if (typ === 'open_export') {
+      if (act.kind === 'data-request') openDataRequestModal();
+      else openExportModal();
+      return;
+    }
+    if (typ === 'open_diff_modal' || typ === 'open_diff') {
+      openNextPendingDiff();
+      return;
+    }
     if (typ === 'open_slot_picker') {
       openSlotPickerPopover();
       return;
@@ -9193,10 +9460,6 @@
     }
     if (typ === 'open_view' || typ === 'switch_view') {
       switchView(act.view || 'params');
-      return;
-    }
-    if (typ === 'open_diff') {
-      openNextPendingDiff();
       return;
     }
     if (typ === 'open_audit') {
@@ -9211,7 +9474,11 @@
       jumpToBlock(act.chapter_id || '', act.block_id || '');
       return;
     }
-    if (typ === 'inspect_slot' && act.slot_key) {
+    if (typ === 'focus_blank') {
+      jumpToNextPending();
+      return;
+    }
+    if ((typ === 'focus_slot' || typ === 'inspect_slot') && act.slot_key) {
       inspectSlot(act.slot_key);
       return;
     }
@@ -9237,13 +9504,16 @@
         <div class="ai-msg">
           <div class="ai-msg-head"><span class="ai-star">✦</span><span>1212zz AI 副驾 · 实时流式输出</span></div>
           <div class="ai-body">
-            已加载当前项目工程参数、提资文件差异与三源依据库。您可以直接提问体验<strong>实时流式回答</strong>，或输入 <code>/</code> 呼出 <strong>13 条工程快捷命令</strong>（如 <code>/查依据</code>、<code>/比差异</code>、<code>/重算</code>、<code>/审校</code>）。
+            已加载当前项目工程参数、提资文件差异与三源依据库。您可以直接提问体验<strong>实时流式回答</strong>，或输入 <code>/</code> 呼出 <strong>14 条工程快捷命令</strong>（如 <code>/查依据</code>、<code>/扩写</code>、<code>/比差异</code>、<code>/重算</code>、<code>/审校</code>）。
           </div>
         </div>`;
       return;
     }
 
     stream.innerHTML = STATE.chatMessages.map((m, msgIdx) => {
+      if (m.role === 'divider') {
+        return `<div class="chat-ch-divider" data-chapter-id="${escAttr(m.chapter_id || '')}"><span>📍 ${escHtml(m.label || '已切换章节')}</span></div>`;
+      }
       if (m.role === 'user') {
         return `
           <div class="u-msg-wrap">
@@ -9265,12 +9535,24 @@
         if (typeof act === 'string') return Boolean(act.trim());
         return Boolean(act && typeof act === 'object' && String(act.label || '').trim());
       });
-      const actionsHtml = actions.length ? `
-        <div class="quick-chips" style="margin-top:4px;">
-          ${actions.map((act, actIdx) => {
-            const lbl = typeof act === 'string' ? act : String(act.label || '').trim();
-            return `<button class="qchip" onclick="executeCopilotAction(${msgIdx}, ${actIdx})">${escHtml(lbl)}</button>`;
-          }).join('')}
+      const hasApplyAction = actions.some((act) => act && typeof act === 'object' && act.type === 'apply_copilot_suggestion');
+      const rawContentStr = String(m.content || '').trim();
+      const canOfferFallbackApply = !hasApplyAction
+        && meta.model !== 'slash'
+        && !meta.aborted
+        && rawContentStr.length >= 30
+        && !rawContentStr.startsWith('调用 AI 副驾失败');
+      const actionBtns = actions.map((act, actIdx) => {
+        const lbl = typeof act === 'string' ? act : String(act.label || '').trim();
+        const isApply = act && typeof act === 'object' && act.type === 'apply_copilot_suggestion';
+        return `<button type="button" class="qchip${isApply ? ' qchip-apply-sug' : ''}" onclick="executeCopilotAction(${msgIdx}, ${actIdx}, this)">${escHtml(lbl)}</button>`;
+      });
+      if (canOfferFallbackApply) {
+        actionBtns.push(`<button type="button" class="qchip qchip-apply-sug" onclick="applyCopilotSuggestionFromChat(${msgIdx}, { btnEl: this })">＋ 转为段顶修订建议卡</button>`);
+      }
+      const actionsHtml = actionBtns.length ? `
+        <div class="quick-chips" style="margin-top:6px;">
+          ${actionBtns.join('')}
         </div>` : '';
       return `
         <div class="ai-msg">
@@ -9292,6 +9574,16 @@
   }
 
   function handleChatKeydown(ev) {
+    const inp = $('chat-input');
+    const rawVal = String((inp && inp.value) || '').trimStart();
+    // [v1.0.3 P0] When user typed `/cmd arg`, Enter MUST submit the full command + argument, NEVER truncate to picked.cmd!
+    const hasSlashArg = rawVal.startsWith('/') && /\s+\S/.test(rawVal);
+    if (ev.key === 'Enter' && !ev.shiftKey && hasSlashArg) {
+      ev.preventDefault();
+      closeSlashMenu();
+      sendChat();
+      return;
+    }
     const sm = $('slash-menu');
     if (sm && sm.classList.contains('open') && STATE.slashFilteredCmds.length) {
       if (ev.key === 'ArrowDown') {
@@ -9401,6 +9693,7 @@
     let replyText = '';
     let citations = [];
     let streamActions = [];
+    let streamMessageId = null;
     let elapsedMs = null;
     let hasDelta = false;
     let receivedDone = false;
@@ -9459,6 +9752,7 @@
         if (evt.elapsed_ms !== undefined && evt.elapsed_ms !== null) elapsedMs = evt.elapsed_ms;
         if (Array.isArray(evt.citations)) citations = evt.citations;
         if (Array.isArray(evt.actions)) streamActions = evt.actions;
+        if (evt.message_id || evt.id) streamMessageId = evt.message_id || evt.id;
       } else if (etype === 'error') {
         streamError = evt.message || '流式对话发生异常';
       }
@@ -9522,6 +9816,7 @@
         ? `${replyText}\n\n⚠ 流式传输中断：${streamError}`
         : (replyText || '已完成处理。');
       STATE.chatMessages.push({
+        id: streamMessageId || undefined,
         role: 'assistant',
         content: finalText,
         meta: {
@@ -12795,20 +13090,21 @@
     }, 80);
   }
 
-  /* ==================== 13 SLASH COMMANDS (EDITOR + COPILOT) ==================== */
+  /* ==================== 14 SLASH COMMANDS (EDITOR + COPILOT) ==================== */
 
   const SLASH_COMMANDS = [
     { grp: '一、取证与查依据', cmd: '/查依据', desc: '检索三源规范/政策/红头文件并插入引文' },
-    { grp: '一、取证与查依据', cmd: '/核现行', desc: '扫描废止旧标准（V10）并一键升现行 GB 55xxx' },
+    { grp: '一、取证与查依据', cmd: '/核现行', desc: '扫描废止旧标准（V10）并打开审校台一键升级现行 GB 55xxx' },
     { grp: '一、取证与查依据', cmd: '/查出处', desc: '查看当前参数与结论的客户原件页码及摘录' },
     { grp: '二、控口径与算账', cmd: '/插参数', desc: '展开参数对照条或插入蓝色联动参数芯片' },
     { grp: '二、控口径与算账', cmd: '/比差异', desc: '打开提资文件抽取清单与历史差异裁决台' },
     { grp: '二、控口径与算账', cmd: '/重算', desc: '0.1s 自动重算全篇指标与投资' },
     { grp: '三、写作、留白与锁定', cmd: '/留白', desc: '定位待补资料留白卡（诚实留白防编造）' },
-    { grp: '三、写作、留白与锁定', cmd: '/精简', desc: '将当前段落收起为给领导看的精炼摘要' },
-    { grp: '三、写作、留白与锁定', cmd: '/展开', desc: '展开当前段落完整详表与技术论证' },
+    { grp: '三、写作、留白与锁定', cmd: '/精简', desc: '无损收起当前段落为领导摘要视图（保留原表）' },
+    { grp: '三、写作、留白与锁定', cmd: '/展开', desc: '秒级无损展开当前段落完整正文与详表' },
+    { grp: '三、写作、留白与锁定', cmd: '/扩写', desc: 'AI 扩写补强当前段落并生成段顶建议卡（保留表格与芯片）' },
     { grp: '三、写作、留白与锁定', cmd: '/锁定', desc: '锁定/解锁当前人工润色段（防 AI 覆盖）' },
-    { grp: '四、审校、提资与协同', cmd: '/审校', desc: '触发 V1–V10 机检并打开统一审校台' },
+    { grp: '四、审校、提资与协同', cmd: '/审校', desc: '触发 V1–V11 机检并打开统一审校台' },
     { grp: '四、审校、提资与协同', cmd: '/提资单', desc: '生成并导出发给甲方的补充提资与确认单' },
     { grp: '四、审校、提资与协同', cmd: '/接口单', desc: '查看与签认跨专业接口条件单' },
   ];
@@ -12878,10 +13174,11 @@
   }
 
   function handleChatSlash(inp) {
-    const v = inp.value.trim();
-    if (v.startsWith('/')) {
+    const v = String(inp.value || '').trimStart();
+    // [v1.0.3 P0] Close slash palette as soon as whitespace follows the command so arguments are never swallowed!
+    if (v.startsWith('/') && !/\s/.test(v)) {
       const r = inp.getBoundingClientRect();
-      renderSlashMenu(v.split(/\s+/)[0], r.left - 10, r.top - 380);
+      renderSlashMenu(v, r.left - 10, r.top - 380);
     } else {
       closeSlashMenu();
     }
@@ -12957,8 +13254,14 @@
           openSlotPickerPopover();
           break;
         }
-        if (backendRes && backendRes.locked) {
-          toast(backendRes.message || '🔒 当前段落已人工锁定（V7 保护），请先解锁后再插入参数芯片', 4200);
+        if (backendRes && (backendRes.locked || (actObj && actObj.type === 'refresh_block'))) {
+          STATE.revisionMode = true;
+          $('btn-rev-mode')?.classList.add('active');
+          const destCh = (actObj && actObj.chapter_id) || STATE.activeChapterId;
+          const destBlk = (actObj && actObj.block_id) || STATE.activeBlockId;
+          await loadChapter(destCh, { skipViewSwitch: true });
+          await jumpToPatchCard(destCh, destBlk);
+          toast(backendRes.message || '🔒 当前段落已人工锁定（V7 保护），已在段顶生成参数芯片修订建议卡', 4200);
           break;
         }
         const chipHtml = actObj && actObj.html;
@@ -13012,10 +13315,10 @@
         break;
       case '/精简':
         if (backendRes && backendRes.ok === false) {
-          toast(backendRes.llm_error || backendRes.message || 'AI 精简失败', 4000);
+          toast(backendRes.llm_error || backendRes.message || '摘要视图切换失败', 4000);
         } else if (backendRes && backendRes.ok) {
-          await loadChapter(STATE.activeChapterId, { skipViewSwitch: true });
-          toast(backendRes.message || '✓ 已执行 /精简');
+          await loadChapter((actObj && actObj.chapter_id) || STATE.activeChapterId, { skipViewSwitch: true });
+          toast(backendRes.message || '✓ 已无损收起为领导摘要视图（原稿与表格已保留）');
         } else if (STATE.activeBlockId) {
           await toggleBlockCollapse(STATE.activeBlockId, true);
         } else if (STATE.blocks.length) {
@@ -13024,14 +13327,29 @@
         break;
       case '/展开':
         if (backendRes && backendRes.ok === false) {
-          toast(backendRes.llm_error || backendRes.message || 'AI 展开失败', 4000);
+          toast(backendRes.llm_error || backendRes.message || '展开正文失败', 4000);
         } else if (backendRes && backendRes.ok) {
-          await loadChapter(STATE.activeChapterId, { skipViewSwitch: true });
-          toast(backendRes.message || '✓ 已执行 /展开');
+          await loadChapter((actObj && actObj.chapter_id) || STATE.activeChapterId, { skipViewSwitch: true });
+          toast(backendRes.message || '✓ 已无损展开完整正文与详表');
         } else if (STATE.activeBlockId) {
           await toggleBlockCollapse(STATE.activeBlockId, false);
         } else if (STATE.blocks.length) {
           await toggleBlockCollapse(STATE.blocks[0].id, false);
+        }
+        break;
+      case '/扩写':
+        if (backendRes && backendRes.ok === false) {
+          toast(backendRes.llm_error || backendRes.message || 'AI 扩写失败', 4000);
+        } else if (backendRes && backendRes.ok) {
+          STATE.revisionMode = true;
+          $('btn-rev-mode')?.classList.add('active');
+          const destCh = (actObj && actObj.chapter_id) || STATE.activeChapterId;
+          const destBlk = (actObj && actObj.block_id) || STATE.activeBlockId;
+          await loadChapter(destCh, { skipViewSwitch: true });
+          await jumpToPatchCard(destCh, destBlk);
+          toast(backendRes.message || '✓ 已生成 AI 扩写补强修订建议卡（保留原表格与参数芯片）', 4200);
+        } else {
+          toast('AI 扩写服务暂不可用，请稍后重试', 3500);
         }
         break;
       case '/锁定':
@@ -13055,7 +13373,7 @@
           renderAuditPanel();
           renderVitals();
           renderEditor();
-          toast(backendRes.message || '✓ V1–V10 机检完成');
+          toast(backendRes.message || '✓ V1–V11 机检完成');
         } else {
           await runLintScan();
         }
@@ -14604,6 +14922,7 @@
     removeSpineThesisRow,
     saveArgumentSpine,
     regenerateArgumentSpine,
+    applyCopilotSuggestionFromChat,
   });
 
   document.addEventListener('DOMContentLoaded', initApp);

@@ -4371,3 +4371,64 @@ body.in-iframe .toast { bottom: 56px; }
   color: var(--ink-2);
   line-height: 1.55;
 }
+
+/* v1.0.3 Copilot chapter divider, writeback action pill & Markdown table */
+.chat-ch-divider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0 6px;
+  color: var(--ink-3);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.chat-ch-divider::before,
+.chat-ch-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: rgba(20, 21, 21, 0.10);
+}
+.qchip.qchip-apply-sug {
+  border-color: var(--tone-slate-bd);
+  background: rgba(100, 134, 149, 0.12);
+  color: var(--tone-slate-deep);
+  font-weight: 600;
+}
+.qchip.qchip-apply-sug:hover:not(:disabled) {
+  background: var(--tone-slate);
+  color: #FFF;
+  border-color: var(--tone-slate);
+}
+.chat-md-table-wrap {
+  margin: 6px 0;
+  overflow-x: auto;
+  border-radius: 8px;
+  border: 1px solid rgba(20, 21, 21, 0.12);
+}
+.chat-md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+  background: rgba(255, 255, 255, 0.92);
+}
+.chat-md-table th,
+.chat-md-table td {
+  padding: 5px 8px;
+  border-bottom: 1px solid rgba(20, 21, 21, 0.08);
+  border-right: 1px solid rgba(20, 21, 21, 0.06);
+  text-align: left;
+  line-height: 1.45;
+}
+.chat-md-table th {
+  background: rgba(100, 134, 149, 0.10);
+  font-weight: 700;
+  color: var(--ink);
+}
+.chat-md-table tr:last-child td {
+  border-bottom: none;
+}
+.chat-md-table th:last-child,
+.chat-md-table td:last-child {
+  border-right: none;
+}

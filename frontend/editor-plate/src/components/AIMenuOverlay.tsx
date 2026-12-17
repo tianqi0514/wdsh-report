@@ -91,6 +91,12 @@ function renderSafePreviewNode(node: ChildNode, key: string): React.ReactNode {
   if (tag === 'ol') return <ol key={key} style={{ margin: '4px 0', paddingLeft: 18 }}>{kids}</ol>;
   if (tag === 'li') return <li key={key}>{kids}</li>;
   if (tag === 'blockquote') return <blockquote key={key} style={{ margin: '4px 0', paddingLeft: 8, borderLeft: '2px solid #16a34a' }}>{kids}</blockquote>;
+  if (tag === 'table') return <table key={key} className="plate-ai-preview-table">{kids}</table>;
+  if (tag === 'thead') return <thead key={key}>{kids}</thead>;
+  if (tag === 'tbody') return <tbody key={key}>{kids}</tbody>;
+  if (tag === 'tr') return <tr key={key}>{kids}</tr>;
+  if (tag === 'th') return <th key={key}>{kids}</th>;
+  if (tag === 'td') return <td key={key}>{kids}</td>;
   return <React.Fragment key={key}>{kids}</React.Fragment>;
 }
 
@@ -114,17 +120,133 @@ function renderSafeAiPreview(rawText: string, streaming: boolean): React.ReactNo
   }
 }
 
-function buildDiffPreviewHtml(oldText: string, newText: string): { removed: string; added: string } {
-  // Uses @platejs/diff computeDiff on paragraph AST nodes + clean fallback summary
+interface WordDiffSeg {
+  op: 'equal' | 'delete' | 'insert';
+  text: string;
+}
+
+function htmlToPlainForDiff(raw: string): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (!/<[a-z/][\s\S]*?>/i.test(s)) return s;
   try {
-    const oldDoc = [{ type: 'p', children: [{ text: oldText }] }];
-    const newDoc = [{ type: 'p', children: [{ text: newText }] }];
+    const holder = parseHtmlInert(s);
+    return (holder?.textContent || '').replace(/\s+/g, ' ').trim();
+  } catch {
+    return s.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+  }
+}
+
+function tokenizeZhWords(str: string): string[] {
+  const tokens: string[] = [];
+  const re = /[A-Za-z0-9._%-]+|[\u4e00-\u9fa5]|[^\sA-Za-z0-9._%\-\u4e00-\u9fa5]|\s+/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(str)) !== null) tokens.push(m[0]);
+  return tokens;
+}
+
+function extractPlateDiffLeaves(nodes: any[], out: WordDiffSeg[]): void {
+  for (const n of nodes || []) {
+    if (!n) continue;
+    if (typeof n.text === 'string') {
+      if (!n.text) continue;
+      const opType = n.diffOperation?.type;
+      const op: WordDiffSeg['op'] =
+        n.diff && opType === 'delete'
+          ? 'delete'
+          : n.diff && opType === 'insert'
+            ? 'insert'
+            : 'equal';
+      if (out.length && out[out.length - 1].op === op) {
+        out[out.length - 1].text += n.text;
+      } else {
+        out.push({ op, text: n.text });
+      }
+    } else if (Array.isArray(n.children)) {
+      extractPlateDiffLeaves(n.children, out);
+    }
+  }
+}
+
+function buildInlineWordDiff(oldPlain: string, newHtmlOrText: string): WordDiffSeg[] {
+  const aStr = String(oldPlain || '').replace(/\s+/g, ' ').trim();
+  const bStr = htmlToPlainForDiff(newHtmlOrText);
+  if (!aStr && !bStr) return [];
+  if (!aStr) return [{ op: 'insert', text: bStr }];
+  if (!bStr) return [{ op: 'delete', text: aStr }];
+  if (aStr === bStr) return [{ op: 'equal', text: bStr }];
+
+  // Primary: token-level LCS for crisp Chinese character & number granularity
+  const a = tokenizeZhWords(aStr);
+  const b = tokenizeZhWords(bStr);
+  if (a.length * b.length <= 70000) {
+    const n = a.length;
+    const m = b.length;
+    const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+    for (let i = n - 1; i >= 0; i -= 1) {
+      for (let j = m - 1; j >= 0; j -= 1) {
+        dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    const rawSegs: WordDiffSeg[] = [];
+    let i = 0;
+    let j = 0;
+    while (i < n && j < m) {
+      if (a[i] === b[j]) {
+        rawSegs.push({ op: 'equal', text: a[i] });
+        i += 1;
+        j += 1;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        rawSegs.push({ op: 'delete', text: a[i] });
+        i += 1;
+      } else {
+        rawSegs.push({ op: 'insert', text: b[j] });
+        j += 1;
+      }
+    }
+    while (i < n) {
+      rawSegs.push({ op: 'delete', text: a[i] });
+      i += 1;
+    }
+    while (j < m) {
+      rawSegs.push({ op: 'insert', text: b[j] });
+      j += 1;
+    }
+    const merged: WordDiffSeg[] = [];
+    for (const seg of rawSegs) {
+      if (merged.length && merged[merged.length - 1].op === seg.op) {
+        merged[merged.length - 1].text += seg.text;
+      } else {
+        merged.push({ ...seg });
+      }
+    }
+    return merged;
+  }
+
+  // Fallback for very long blocks: @platejs/diff computeDiff -> extract real diff leaves!
+  try {
+    const oldDoc = [{ type: 'p', children: [{ text: aStr }] }];
+    const newDoc = [{ type: 'p', children: [{ text: bStr }] }];
     const diffNodes = computeDiff(oldDoc as any, newDoc as any) as any[];
     if (Array.isArray(diffNodes) && diffNodes.length) {
-      return { removed: oldText.slice(0, 260), added: newText };
+      const segs: WordDiffSeg[] = [];
+      extractPlateDiffLeaves(diffNodes, segs);
+      if (segs.length) return segs;
     }
   } catch (_) {}
-  return { removed: oldText.slice(0, 260), added: newText };
+
+  // Prefix/suffix fallback
+  let pref = 0;
+  const minLen = Math.min(a.length, b.length);
+  while (pref < minLen && a[pref] === b[pref]) pref += 1;
+  let suf = 0;
+  while (suf < minLen - pref && a[a.length - 1 - suf] === b[b.length - 1 - suf]) suf += 1;
+  const out: WordDiffSeg[] = [];
+  if (pref > 0) out.push({ op: 'equal', text: a.slice(0, pref).join('') });
+  if (a.length - suf > pref) out.push({ op: 'delete', text: a.slice(pref, a.length - suf).join('') });
+  if (b.length - suf > pref) out.push({ op: 'insert', text: b.slice(pref, b.length - suf).join('') });
+  if (suf > 0) out.push({ op: 'equal', text: a.slice(a.length - suf).join('') });
+  return out;
 }
 
 export function AIMenuOverlay({
@@ -146,32 +268,15 @@ export function AIMenuOverlay({
   const [aiCommentData, setAiCommentData] = useState<any>(null);
   const [aiTableData, setAiTableData] = useState<any>(null);
   const [lockedSugData, setLockedSugData] = useState<any>(null);
+  const [normalizedData, setNormalizedData] = useState<{
+    html: string;
+    slot_chips?: number;
+    cite_pills?: number;
+    tables?: number;
+  } | null>(null);
   const [errText, setErrText] = useState<string>('');
   const inputRef = useRef<HTMLInputElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (open) {
-      setTool(initialTool);
-      if (initialPrompt) setPromptInput(initialPrompt);
-      setErrText('');
-      setAiCommentData(null);
-      setAiTableData(null);
-      setLockedSugData(null);
-      requestAnimationFrame(() => {
-        try {
-          panelRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-        } catch (_) {}
-      });
-      setTimeout(() => {
-        try {
-          inputRef.current?.focus({ preventScroll: true });
-        } catch {
-          inputRef.current?.focus();
-        }
-      }, 30);
-    }
-  }, [open, initialTool, initialPrompt]);
 
   const apiUrl = `api/projects/${encodeURIComponent(projectId)}/ai/plate-command`;
 
@@ -191,6 +296,13 @@ export function AIMenuOverlay({
       if (!part || typeof part !== 'object') return;
       if (part.type === 'data-toolName' && part.data) {
         setStreamToolName(String(part.data));
+      } else if (part.type === 'data-normalizedHtml' && part.data && typeof part.data.html === 'string') {
+        setNormalizedData({
+          html: String(part.data.html),
+          slot_chips: typeof part.data.slot_chips === 'number' ? part.data.slot_chips : undefined,
+          cite_pills: typeof part.data.cite_pills === 'number' ? part.data.cite_pills : undefined,
+          tables: typeof part.data.tables === 'number' ? part.data.tables : undefined,
+        });
       } else if (part.type === 'data-comment' && part.data) {
         setAiCommentData(part.data);
         if (part.data.status === 'finished' && part.data.comment) {
@@ -233,6 +345,39 @@ export function AIMenuOverlay({
     },
   });
 
+  useEffect(() => {
+    if (open) {
+      setTool(initialTool);
+      setPromptInput(initialPrompt || '');
+      setErrText('');
+      setAiCommentData(null);
+      setAiTableData(null);
+      setLockedSugData(null);
+      setNormalizedData(null);
+      chat.setMessages([]);
+      requestAnimationFrame(() => {
+        try {
+          panelRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        } catch (_) {}
+      });
+      setTimeout(() => {
+        try {
+          inputRef.current?.focus({ preventScroll: true });
+        } catch {
+          inputRef.current?.focus();
+        }
+      }, 30);
+    } else {
+      chat.setMessages([]);
+      setAiCommentData(null);
+      setAiTableData(null);
+      setLockedSugData(null);
+      setNormalizedData(null);
+      setErrText('');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, initialTool, initialPrompt]);
+
   const isStreaming = chat.status === 'streaming' || chat.status === 'submitted';
 
   const lastAssistantText = useMemo(() => {
@@ -244,6 +389,8 @@ export function AIMenuOverlay({
     }
     return '';
   }, [chat.messages]);
+
+  const effectiveOutput = (normalizedData?.html || lastAssistantText || '').trim();
 
   const currentBlockPlain = useMemo(() => {
     try {
@@ -265,6 +412,7 @@ export function AIMenuOverlay({
     setAiCommentData(null);
     setAiTableData(null);
     setLockedSugData(null);
+    setNormalizedData(null);
 
     const { html: blockHtml } = serializePlateToHtml(editor?.children || [], slotMap);
     try {
@@ -297,28 +445,42 @@ export function AIMenuOverlay({
     } catch (_) {}
   };
 
+  const handleReject = () => {
+    try {
+      chat.stop();
+    } catch (_) {}
+    chat.setMessages([]);
+    setAiCommentData(null);
+    setAiTableData(null);
+    setLockedSugData(null);
+    setNormalizedData(null);
+    setErrText('');
+    onClose();
+  };
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         if (isStreaming) handleAbort();
-        else onClose();
+        else handleReject();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, isStreaming, onClose]);
 
   const handleAccept = () => {
-    if (!lastAssistantText.trim()) return;
+    if (!effectiveOutput) return;
     if (locked) {
       callbacks.onNotify?.('🔒 该段落处于人工锁定态，AI 修改已作为非破坏性修订建议卡挂载，请点击段顶建议卡确认。', 4200);
-      onClose();
+      handleReject();
       return;
     }
 
-    const rawOut = lastAssistantText.trim();
+    const rawOut = effectiveOutput;
     const isHtml = /<(?:p|h[2-4]|ul|ol|table|blockquote|div|span)\b/i.test(rawOut);
     const htmlCandidate = isHtml
       ? rawOut
@@ -337,6 +499,7 @@ export function AIMenuOverlay({
       callbacks.onNotify?.('✓ 已接受 DeepSeek 修订并实时落库（支持 ⌘Z 撤销）');
     }
     chat.setMessages([]);
+    setNormalizedData(null);
     onClose();
   };
 
@@ -446,19 +609,14 @@ export function AIMenuOverlay({
     onClose();
   };
 
-  const handleReject = () => {
-    chat.setMessages([]);
-    setAiCommentData(null);
-    setAiTableData(null);
-    setErrText('');
-    onClose();
-  };
-
   if (!open) return null;
 
-  const diffPreview = lastAssistantText && streamToolName === 'edit'
-    ? buildDiffPreviewHtml(selectedText || currentBlockPlain, lastAssistantText)
+  const wordDiffSegs = effectiveOutput && streamToolName === 'edit'
+    ? buildInlineWordDiff(currentBlockPlain, effectiveOutput)
     : null;
+  const hasRichStructure = Boolean(
+    effectiveOutput && /<(?:span\b[^>]*(?:slot-chip|cite-pill)|table\b)/i.test(effectiveOutput)
+  );
 
   return (
     <div
@@ -499,6 +657,9 @@ export function AIMenuOverlay({
       {selectedText && (
         <div className="plate-ai-sel-quote">
           已选文本：「{selectedText.slice(0, 90)}{selectedText.length > 90 ? '…' : ''}」
+          {tool === 'edit' && (
+            <span className="plate-ai-sel-note"> · 已基于选区生成完整段落修订（其余段落与表格保持不变）</span>
+          )}
         </div>
       )}
 
@@ -597,18 +758,42 @@ export function AIMenuOverlay({
         </div>
       )}
 
-      {lastAssistantText && (
+      {effectiveOutput && (
         <div className="plate-ai-preview">
-          {diffPreview ? (
+          {normalizedData && (
+            <div className="plate-ai-fidelity-bar">
+              <span>✓ 芯片与排版保真校验通过</span>
+              <span>
+                参数芯片 {normalizedData.slot_chips ?? 0} · 规范引文 {normalizedData.cite_pills ?? 0}
+                {typeof normalizedData.tables === 'number' && normalizedData.tables > 0 ? ` · 保留表格 ${normalizedData.tables}` : ''}
+              </span>
+            </div>
+          )}
+          {wordDiffSegs ? (
             <>
-              <div className="plate-diff-del">− 原文：{diffPreview.removed}{currentBlockPlain.length > 260 ? '…' : ''}</div>
-              <div className="plate-diff-add">
-                <span style={{ fontWeight: 700, marginRight: 4 }}>＋ 建议：</span>
-                {renderSafeAiPreview(diffPreview.added, isStreaming)}
+              <div className="plate-word-diff-box">
+                <div className="plate-word-diff-head">
+                  词级修订对比（仅标出增删变更{selectedText ? ' · 基于选区生成完整段落修订' : ''}）
+                </div>
+                <div className="plate-word-diff-body">
+                  {wordDiffSegs.map((seg, idx) => {
+                    if (seg.op === 'delete') return <del key={idx} className="plate-word-del">{seg.text}</del>;
+                    if (seg.op === 'insert') return <ins key={idx} className="plate-word-ins">{seg.text}</ins>;
+                    return <React.Fragment key={idx}>{seg.text}</React.Fragment>;
+                  })}
+                </div>
               </div>
+              {hasRichStructure && (
+                <div className="plate-diff-add">
+                  <div className="plate-word-diff-head" style={{ color: '#14532d', marginBottom: 4 }}>
+                    芯片与表格保真预览
+                  </div>
+                  {renderSafeAiPreview(effectiveOutput, isStreaming)}
+                </div>
+              )}
             </>
           ) : (
-            <div className="plate-diff-add">{renderSafeAiPreview(lastAssistantText, isStreaming)}</div>
+            <div className="plate-diff-add">{renderSafeAiPreview(effectiveOutput, isStreaming)}</div>
           )}
           {!isStreaming && (
             <div className="plate-ai-actions">
