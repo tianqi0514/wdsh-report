@@ -188,10 +188,15 @@ def _evaluate_slot_map(
     slots_map: Dict[str, Dict[str, Any]],
     pack_id: str,
     bj1309_adopted: bool,
+    config: Any = None,
 ) -> Tuple[Dict[str, Optional[float]], Dict[str, Any]]:
     """Compute all derived KPIs, financial metrics, and compliance checks in memory."""
-    derived = calc_mod.compute_pack_derived(slots_map, pack_id=pack_id, bj1309_adopted=bj1309_adopted)
-    fin = calc_mod.compute_financial_cashflow(slots_map, pack_id=pack_id, bj1309_adopted=bj1309_adopted)
+    derived = calc_mod.compute_pack_derived(slots_map, pack_id=pack_id, bj1309_adopted=bj1309_adopted, config=config)
+    fin = (
+        calc_mod.compute_financial_cashflow(slots_map, pack_id=pack_id, bj1309_adopted=bj1309_adopted)
+        if pack_id in {"edu-school", "hospital", "industrial-park"}
+        else {}
+    )
 
     metrics: Dict[str, Optional[float]] = {}
     for sk, s in slots_map.items():
@@ -206,15 +211,26 @@ def _evaluate_slot_map(
     if pack_id == "edu-school":
         ann_grant = fin.get("annual_fiscal_grant")
         metrics["lifecycle_12y_om"] = round(ann_grant * 10.0, 2) if ann_grant is not None else None
-    else:
+    elif pack_id in {"hospital", "industrial-park"}:
         metrics["firr"] = fin.get("firr")
         metrics["fnpv"] = fin.get("fnpv")
         metrics["payback_years"] = fin.get("payback_years")
         if pack_id == "industrial-park":
             metrics["dscr"] = fin.get("dscr") if fin.get("dscr") is not None else metrics.get("dscr")
 
-    # Pack compliance summary
+    # Pack compliance summary + DAG assertion checks
     checks: List[Dict[str, Any]] = []
+    dag_assertions: List[Dict[str, Any]] = []
+    try:
+        from . import dag_engine, pack_registry
+
+        p_obj = pack_registry.get_pack(pack_id, config=config)
+        if p_obj.assertions:
+            dag_ev = dag_engine.evaluate(p_obj, slots_map)
+            dag_assertions = dag_ev.assertions
+    except Exception:
+        dag_assertions = []
+
     if pack_id == "edu-school":
         far_v = metrics.get("far")
         if far_v is not None:
@@ -232,16 +248,27 @@ def _evaluate_slot_map(
         firr = metrics.get("firr")
         if firr is not None:
             checks.append({"key": "firr", "label": "FIRR≥5%", "ok": firr >= 5.0, "note": f"{firr}%"})
-    else:
+    elif pack_id == "industrial-park":
         dscr = metrics.get("dscr")
         if dscr is not None:
             checks.append({"key": "dscr", "label": "DSCR≥1.20×", "ok": dscr >= 1.2, "note": f"{dscr}倍"})
         inv_i = metrics.get("investment_intensity")
         if inv_i is not None:
             checks.append({"key": "investment_intensity", "label": "亩均投资≥300万", "ok": inv_i >= 300.0, "note": f"{inv_i} 万元/亩"})
+    else:
+        for a in dag_assertions:
+            if a.get("passed") is not None:
+                checks.append(
+                    {
+                        "key": a["assertion_id"],
+                        "label": a["label"],
+                        "ok": bool(a["passed"]),
+                        "note": "合规" if a["passed"] else a["message"],
+                    }
+                )
 
     all_ok = all(c["ok"] for c in checks) if checks else True
-    return metrics, {"status": "ok" if all_ok else "warn", "checks": checks}
+    return metrics, {"status": "ok" if all_ok else "warn", "checks": checks, "assertions": dag_assertions}
 
 
 def _compute_delta(base_v: Optional[float], sch_v: Optional[float]) -> Dict[str, Any]:
@@ -325,7 +352,8 @@ def evaluate_schemes(
         wanted = set(str(x) for x in scheme_ids)
         saved_schemes = [s for s in saved_schemes if s["id"] in wanted]
 
-    base_metrics, base_comp = _evaluate_slot_map(base_slots_map, pack_id, bj1309_adopted)
+    base_metrics, base_comp = _evaluate_slot_map(base_slots_map, pack_id, bj1309_adopted, config=db.config)
+    base_assert_map = {a["assertion_id"]: a.get("passed") for a in (base_comp.get("assertions") or [])}
     has_rec = any(bool(s.get("is_recommended")) for s in saved_schemes)
     baseline_obj = {
         "id": "baseline",
@@ -338,16 +366,48 @@ def evaluate_schemes(
         "compliance": base_comp,
     }
 
-    metric_defs = _PACK_COMPARISON_METRICS.get(pack_id) or _PACK_COMPARISON_METRICS["edu-school"]
+    if pack_id in _PACK_COMPARISON_METRICS:
+        metric_defs = _PACK_COMPARISON_METRICS[pack_id]
+    else:
+        from . import pack_registry
+
+        p_obj = pack_registry.get_pack(pack_id, config=db.config)
+        metric_defs = [
+            (
+                sk,
+                spec.label,
+                spec.unit,
+                "lower" if any(w in sk for w in ("cost", "inv", "reserve")) else "neutral",
+            )
+            for sk, spec in p_obj.scalars.items()
+            if spec.value_type in {"number", "int"}
+        ] or _PACK_COMPARISON_METRICS["edu-school"]
+
     evaluated_schemes: List[Dict[str, Any]] = []
     for s in saved_schemes:
         sim_map = _sandbox_apply_overrides(base_slots_map, s.get("overrides") or {}, pack_id)
-        sch_metrics, sch_comp = _evaluate_slot_map(sim_map, pack_id, bj1309_adopted)
+        sch_metrics, sch_comp = _evaluate_slot_map(sim_map, pack_id, bj1309_adopted, config=db.config)
         deltas: Dict[str, Dict[str, Any]] = {}
         for mk, _lbl, _unit, pref in metric_defs:
             d_info = _compute_delta(base_metrics.get(mk), sch_metrics.get(mk))
             d_info["prefer"] = pref
             deltas[mk] = d_info
+        assertion_diffs: List[Dict[str, Any]] = []
+        for a in sch_comp.get("assertions") or []:
+            aid = a["assertion_id"]
+            bp = base_assert_map.get(aid)
+            if bp != a.get("passed") or a.get("passed") is False:
+                assertion_diffs.append(
+                    {
+                        "assertion_id": aid,
+                        "label": a["label"],
+                        "std_ref": a.get("std_ref") or "",
+                        "severity": a.get("severity") or "error",
+                        "baseline_passed": bp,
+                        "scenario_passed": a.get("passed"),
+                        "message": a.get("message") or "",
+                    }
+                )
         evaluated_schemes.append(
             {
                 "id": s["id"],
@@ -359,6 +419,7 @@ def evaluate_schemes(
                 "metrics": sch_metrics,
                 "deltas": deltas,
                 "compliance": sch_comp,
+                "assertion_diffs": assertion_diffs,
                 "created_at": s.get("created_at") or "",
                 "updated_at": s.get("updated_at") or "",
             }

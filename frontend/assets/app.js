@@ -136,6 +136,11 @@
     outboundAuditsCount: 0,
     recentOutboundAudits: [],
     settingsPendingSecurityMode: null,
+    // M2 F2: BlastRadiusModal, norm freshness watch
+    pendingBlastRadius: null,
+    normWatch: null,
+    normWatchByCode: {},
+    normWatchAlertOnly: false,
   };
 
   /* ==================== UTILITIES & API CLIENT ==================== */
@@ -949,6 +954,9 @@
           : '脱敏联网模式：出网前自动剥离项目名/地块号/精确投资额';
       }
     }
+    if (STATE.view === 'refs') {
+      renderRefsList();
+    }
   }
 
   function selectSecurityModeInSettings(mode) {
@@ -1022,6 +1030,531 @@
             </tbody>
           </table>
         </div>` : `<div class="info-card empty-hint">当前项目尚无出网请求记录（本地离线写稿与本地三源标准检索不产生外部流量）。</div>`}`;
+  }
+
+  /* ==================== M2 F2: BLAST RADIUS MODAL, CLAIM INVALIDATED, NORM WATCH & PACK RELOAD ==================== */
+
+  const FRIENDLY_SLOT_FALLBACKS = {
+    site_area: '项目总用地面积',
+    gross_floor_area: '总建筑面积',
+    total_area: '总建筑面积',
+    above_ground_area: '地上建筑面积',
+    underground_area: '地下建筑面积',
+    far: '容积率',
+    building_density: '建筑密度',
+    green_rate: '绿地率',
+    building_height: '建筑控制高度',
+    class_count: '办学规模',
+    student_count: '在校生人数',
+    total_students: '在校生总人数',
+    total_investment: '估算总投资',
+    total_inv: '估算总投资',
+    eng_cost: '工程费用',
+    other_cost: '工程建设其他费',
+    reserve_cost: '基本预备费',
+    renewable_ratio: '可再生能源占比',
+    parking_spaces: '机动车停车位',
+    civil_defense_area: '配建人防面积',
+    researcher_count: '科研人员规模',
+  };
+
+  function resolveFriendlySlotLabel(key, fallbackLabel) {
+    const k = String(key || '').trim();
+    if (fallbackLabel && /[\u4e00-\u9fa5]/.test(String(fallbackLabel))) return String(fallbackLabel);
+    const s = STATE.slotMap && STATE.slotMap[k];
+    if (s && s.label) return s.label;
+    if (FRIENDLY_SLOT_FALLBACKS[k]) return FRIENDLY_SLOT_FALLBACKS[k];
+    if (/[\u4e00-\u9fa5]/.test(k)) return k;
+    return '联动工程指标';
+  }
+
+  function resolveFriendlyTableLabel(tblName) {
+    const t = String(tblName || '').trim();
+    const loaded = (STATE.standardTables || []).find((tb) => tb && (tb.id === t || tb.table_id === t || tb.code === t));
+    if (loaded && loaded.title) return loaded.title;
+    const map = {
+      tbl_ch01_summary: '第1章 主要技术经济指标表',
+      tbl_ch05_buildings: '第5章 建筑工程明细表',
+      tbl_ch07_investment: '第7章 投资估算汇总表',
+      buildings: '建构筑物工程明细表',
+      cost_items: '投资估算费用明细表',
+      t1_summary: 'T1 主要指标表',
+      t1_metrics: 'T1 核心技术经济指标表',
+      t2_area: 'T2 建筑面积分配表',
+      t3_investment: 'T3 投资估算表',
+      t4_investment: 'T4 总投资估算汇总表',
+      t4_cashflow: 'T4 财务现金流量表',
+      t5_sensitivity: 'T5 敏感性分析表',
+    };
+    if (map[t]) return map[t];
+    if (/[\u4e00-\u9fa5]/.test(t)) return t;
+    return '关联专业附表';
+  }
+
+  function resolveFriendlyBlockLabel(item) {
+    if (!item) return '相关正文段落';
+    const bid = typeof item === 'string' ? item : String(item.block_id || item.id || '');
+    const chId = typeof item === 'object' ? String(item.chapter_id || '') : '';
+    const title = typeof item === 'object' ? String(item.title || item.block_title || '') : '';
+    const localBlk = (STATE.blocks || []).find((b) => b.id === bid);
+    const resolvedChId = chId || (localBlk && localBlk.chapter_id) || '';
+    const localCh = (STATE.chapters || []).find((c) => c.id === resolvedChId);
+    const chPrefix = localCh && localCh.num ? `第${localCh.num}章` : '';
+    const blkTitle = title || (localBlk && localBlk.title) || '关联论证段落';
+    return chPrefix ? `${chPrefix} · ${blkTitle}` : blkTitle;
+  }
+
+  function isHighImpactBlastRadius(br) {
+    if (!br || typeof br !== 'object') return false;
+    const flipped = Array.isArray(br.flipped_assertions) ? br.flipped_assertions : [];
+    const invClaims = Array.isArray(br.invalidated_claims) ? br.invalidated_claims : [];
+    const lockedSugs = Array.isArray(br.locked_block_suggestions) ? br.locked_block_suggestions : [];
+    const changed = Array.isArray(br.changed_scalars) ? br.changed_scalars : [];
+    return flipped.length > 0 || invClaims.length > 0 || lockedSugs.length > 0 || changed.length > 2;
+  }
+
+  async function simulateDagPatch(patch) {
+    if (!STATE.projectId || !patch) return { ok: false };
+    try {
+      const res = await apiFetch(projApi('dag/simulate'), {
+        method: 'POST',
+        body: { patch },
+      });
+      if (res && res.blast_radius) return { ok: true, data: res };
+      return { ok: false };
+    } catch (_) {
+      return { ok: false };
+    }
+  }
+
+  function openBlastRadiusModal(simRes, commitCtx) {
+    const br = (simRes && simRes.blast_radius) || {};
+    const changedScalars = Array.isArray(br.changed_scalars) ? br.changed_scalars : [];
+    const changedTables = Array.isArray(br.changed_tables) ? br.changed_tables : [];
+    const flipped = Array.isArray(br.flipped_assertions) ? br.flipped_assertions : [];
+    const invClaims = Array.isArray(br.invalidated_claims) ? br.invalidated_claims : [];
+    const lockedSugs = Array.isArray(br.locked_block_suggestions) ? br.locked_block_suggestions : [];
+    const trigIfaces = Array.isArray(br.triggered_interfaces) ? br.triggered_interfaces : [];
+    const hasDanger = flipped.length > 0 || invClaims.length > 0;
+    const evalMs = br.eval_time_ms !== undefined ? `${Math.round(Number(br.eval_time_ms) * 10) / 10} ms` : '';
+
+    STATE.pendingBlastRadius = { simRes, commitCtx };
+
+    const assertionsHtml = flipped.length ? `
+      <div class="br-sec">
+        <div class="br-sec-title">
+          <span>⚠ 规范强条与硬断言翻红（${flipped.length} 项）</span>
+          <span class="pill err">将阻断送审清洁版导出</span>
+        </div>
+        <div class="br-assertions-box">
+          ${flipped.map((a) => {
+            const isWarn = String(a.severity || 'error').toLowerCase() === 'warn';
+            const stdTag = a.std_ref ? `<span class="pill neutral">${escHtml(a.std_ref)}</span>` : '';
+            const msg = a.message || a.title || '指标超出规范允许阈值';
+            const stateTransition = (a.old === true && a.new === false)
+              ? '达标 → 翻红不达标'
+              : ((a.old === false && a.new === true) ? '不达标 → 恢复达标' : '断言状态变化');
+            return `
+              <div class="br-assertion-card ${isWarn ? 'is-warn' : ''}">
+                <div class="br-assertion-head">
+                  <span>${escHtml(msg)}</span>
+                  <span style="display:inline-flex;gap:5px;align-items:center;">
+                    ${stdTag}
+                    <span class="pill ${isWarn ? 'warn' : 'err'}">${isWarn ? '风险提示' : '报批阻断'} · ${stateTransition}</span>
+                  </span>
+                </div>
+              </div>`;
+          }).join('')}
+        </div>
+      </div>` : '';
+
+    const scalarsHtml = changedScalars.length ? `
+      <div class="br-sec">
+        <div class="br-sec-title">
+          <span>联动指标重算明细（${changedScalars.length} 项）</span>
+          ${changedTables.length ? `<span class="pill ok">涉及 ${changedTables.length} 张附表</span>` : ''}
+        </div>
+        <div class="br-delta-wrap">
+          <table class="br-delta-table">
+            <thead>
+              <tr>
+                <th>工程指标</th>
+                <th>变更前</th>
+                <th>试算新值</th>
+                <th>差额 / 变化幅度</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${changedScalars.map((item) => {
+                const key = item.key || item.slot_key || '';
+                const slot = STATE.slotMap && STATE.slotMap[key];
+                const unit = cleanUnit(item.unit || (slot && slot.unit) || '');
+                const label = resolveFriendlySlotLabel(key, item.label);
+                const oldTxt = formatValWithUnit(item.old, unit);
+                const newTxt = formatValWithUnit(item.new, unit);
+                const dNum = Number(item.delta);
+                const dCls = !Number.isNaN(dNum) && dNum !== 0 ? (dNum > 0 ? 'br-delta-pos' : 'br-delta-neg') : '';
+                const pct = (item.delta_pct !== null && item.delta_pct !== undefined && !Number.isNaN(Number(item.delta_pct)))
+                  ? ` (${Number(item.delta_pct) > 0 ? '+' : ''}${(Number(item.delta_pct) * 100).toFixed(2)}%)`
+                  : '';
+                const dTxt = (!Number.isNaN(dNum) && item.delta !== null && item.delta !== undefined)
+                  ? `${dNum > 0 ? '+' : ''}${formatNum(dNum)}${unit ? ' ' + unit : ''}${pct}`
+                  : '已更新';
+                return `
+                  <tr>
+                    <td><strong>${escHtml(label)}</strong></td>
+                    <td>${escHtml(oldTxt)}</td>
+                    <td><strong>${escHtml(newTxt)}</strong></td>
+                    <td class="${dCls}">${escHtml(dTxt)}</td>
+                  </tr>`;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+        ${changedTables.length ? `
+          <div class="br-chip-strip">
+            ${changedTables.map((tb) => `<span class="pill ok">📊 ${escHtml(resolveFriendlyTableLabel(tb))}</span>`).join('')}
+          </div>` : ''}
+      </div>` : '';
+
+    const claimsHtml = (invClaims.length || lockedSugs.length || trigIfaces.length) ? `
+      <div class="br-sec">
+        <div class="br-sec-title"><span>受影响正文段落与跨专业接口</span></div>
+        <div class="br-impact-list">
+          ${invClaims.map((ic) => `
+            <div class="br-impact-row is-invalid">
+              <div>
+                <strong>🟠 ${escHtml(resolveFriendlyBlockLabel(ic))}</strong>
+                <div style="color:var(--tone-terra-deep);margin-top:2px;">提交后将标记「论断已失效」并阻断送审导出，需按新口径重审定性结论。</div>
+              </div>
+              <span class="pill err">论断将失效</span>
+            </div>`).join('')}
+          ${lockedSugs.map((ls) => `
+            <div class="br-impact-row">
+              <div>
+                <strong>🔒 ${escHtml(resolveFriendlyBlockLabel(ls))}</strong>
+                <div style="color:var(--ink-2);margin-top:2px;">${escHtml(ls.reason || '人工锁定段原文零覆盖，系统将自动挂载非破坏性红绿修订建议卡。')}</div>
+              </div>
+              <span class="pill ok">锁定保护</span>
+            </div>`).join('')}
+          ${trigIfaces.map((ifc) => `
+            <div class="br-impact-row">
+              <div>
+                <strong>⚡ 跨专业接口条件单：${escHtml(ifc.title || ifc.summary || '上下游专业口径复核')}</strong>
+                <div style="color:var(--ink-2);margin-top:2px;">提交后将在统一审校台置顶提醒相关专业复核签认。</div>
+              </div>
+              <span class="pill warn">待专业签认</span>
+            </div>`).join('')}
+        </div>
+      </div>` : '';
+
+    $('modal-title').textContent = hasDanger
+      ? '变更影响半径预警（检出强条翻红 / 论证失效）'
+      : '变更影响半径试算预览';
+    $('modal-body').innerHTML = `
+      <div class="br-summary-strip ${hasDanger ? 'has-danger' : ''}" id="blast-radius-summary">
+        <span>本次变更将联动重算 <strong>${changedScalars.length}</strong> 项指标 / <strong>${changedTables.length}</strong> 张附表${flipped.length ? ` · <strong>${flipped.length}</strong> 处强条翻红` : ''}${invClaims.length ? ` · <strong>${invClaims.length}</strong> 个论证段失效` : ''}${lockedSugs.length ? ` · <strong>${lockedSugs.length}</strong> 个锁定段生成建议卡` : ''}</span>
+        ${evalMs ? `<span class="pill neutral">试算 ${escHtml(evalMs)}</span>` : ''}
+      </div>
+      ${assertionsHtml}
+      ${scalarsHtml}
+      ${claimsHtml}`;
+
+    $('modal-foot').innerHTML = `
+      <button type="button" class="btn" id="btn-br-cancel" onclick="cancelBlastRadiusModal()">取消（不落盘）</button>
+      <button type="button" class="btn ${hasDanger ? 'btn-terra' : 'btn-dark'}" id="btn-br-confirm" onclick="confirmBlastRadiusCommit()">
+        ${hasDanger ? '确认变更并标记失效段' : '确认提交并同步全篇'}
+      </button>`;
+    openModal({ wide: true });
+  }
+
+  function cancelBlastRadiusModal() {
+    const ctx = STATE.pendingBlastRadius && STATE.pendingBlastRadius.commitCtx;
+    STATE.pendingBlastRadius = null;
+    closeModal();
+    if (ctx && ctx.kind === 'slot') {
+      renderParamsTable();
+      renderFactStrip();
+    }
+    toast('已取消变更，原指标未改动');
+  }
+
+  async function confirmBlastRadiusCommit() {
+    const pending = STATE.pendingBlastRadius;
+    if (!pending) { closeModal(); return; }
+    const { commitCtx } = pending;
+    const btn = $('btn-br-confirm');
+    if (btn) { btn.disabled = true; btn.textContent = '提交同步中…'; }
+
+    if (commitCtx.kind === 'diffs_single') {
+      STATE.pendingBlastRadius = null;
+      await submitFileDiffDecisions({ skipSimulate: true });
+      return;
+    }
+    if (commitCtx.kind === 'diffs_batch') {
+      STATE.pendingBlastRadius = null;
+      await submitAllPendingFileDiffs({ skipSimulate: true });
+      return;
+    }
+
+    // Slot / scalar DAG commit via POST /dag/commit with base_versions
+    try {
+      const res = await apiFetch(projApi('dag/commit'), {
+        method: 'POST',
+        body: {
+          patch: commitCtx.patch,
+          base_versions: commitCtx.baseVersions || {},
+          reason: commitCtx.reason || '前端参数调整提交',
+        },
+      });
+      STATE.pendingBlastRadius = null;
+      closeModal();
+      const updatedKeys = Array.isArray(res.updated_slots)
+        ? res.updated_slots.map((x) => (typeof x === 'string' ? x : (x.slot_key || x.key))).filter(Boolean)
+        : Object.keys((commitCtx.patch && commitCtx.patch.scalars) || {});
+      STATE.changedSlotKeys = new Set(updatedKeys);
+      await Promise.all([
+        fetchSlots(),
+        refreshChaptersSummary(),
+        refreshInterfaces(),
+        loadChapter(STATE.activeChapterId, { skipViewSwitch: true }),
+      ]);
+      renderVitals();
+      renderLeftRail();
+      renderFactStrip();
+      renderParamsTable();
+      renderProgressView();
+      fetchStandardTables();
+      fetchProvenance();
+      fetchSchemes();
+      const invCnt = Array.isArray(res.invalidated_claims) ? res.invalidated_claims.length : 0;
+      const sugCnt = Array.isArray(res.suggestions) ? res.suggestions.length : 0;
+      toast(`✓ 变更已原子落盘并重算全篇${invCnt ? `（${invCnt} 个论证段已标橙待重审）` : ''}${sugCnt ? `（锁定段生成 ${sugCnt} 条建议卡）` : ''}`, 4200);
+    } catch (err) {
+      if (isVersionConflictError(err)) {
+        STATE.pendingBlastRadius = null;
+        const rawPayload = err.payload || {};
+        const firstConflict = Array.isArray(rawPayload.conflicts) && rawPayload.conflicts[0] ? rawPayload.conflicts[0] : null;
+        const sk = (firstConflict && firstConflict.slot_key)
+          || commitCtx.slotKey
+          || Object.keys((commitCtx.patch && commitCtx.patch.scalars) || {})[0];
+        const curSlot = sk ? STATE.slotMap[sk] : null;
+        const normalizedPayload = (firstConflict && !rawPayload.server_slot)
+          ? {
+              ...rawPayload,
+              current_version: firstConflict.current_version ?? rawPayload.current_version,
+              base_version: firstConflict.base_version ?? rawPayload.base_version,
+              server_slot: {
+                slot_key: firstConflict.slot_key || sk,
+                value: firstConflict.server_value ?? firstConflict.current_value,
+                version: firstConflict.current_version,
+                updated_at: firstConflict.updated_at || '',
+              },
+            }
+          : rawPayload;
+        openConflictMergeModal({
+          kind: 'slot',
+          projectId: STATE.projectId,
+          slotKey: sk,
+          slotLabel: (curSlot && curSlot.label) || resolveFriendlySlotLabel(sk),
+          unit: (curSlot && curSlot.unit) || '',
+          myValue: commitCtx.value,
+          extra: { ...(commitCtx.extra || {}), skipSimulate: true },
+          payload: normalizedPayload,
+        });
+      } else {
+        toast(`提交变更失败：${err.message}`, 3800);
+        if (btn) { btn.disabled = false; btn.textContent = '确认提交并同步全篇'; }
+      }
+    }
+  }
+
+  /* ---- claim_invalidated Banner & AI Reverify ---- */
+  function renderClaimInvalidBanner(block) {
+    if (!block || block.claim_status !== 'claim_invalidated') return '';
+    const cb = block.claim_binding || {};
+    const evalInfo = cb.last_eval || cb.last_eval_json || {};
+    const assertions = Array.isArray(block.invalidated_assertions)
+      ? block.invalidated_assertions
+      : (Array.isArray(evalInfo.flipped_assertions) ? evalInfo.flipped_assertions : []);
+    const summaryText = assertions.length
+      ? assertions.map((a) => a.message || a.title || a.std_ref).filter(Boolean).slice(0, 2).join('；')
+      : (evalInfo.message || '上游关键工程指标变更导致所依赖规范强条翻红，本段原有定性合规结论已失效。');
+    return `
+      <div class="claim-invalid-banner" id="claim-invalid-banner-${escAttr(block.id)}" contenteditable="false" onclick="event.stopPropagation()">
+        <div class="claim-invalid-banner-text">
+          <strong>⚠ 论断已失效（阻断送审导出）：</strong>${escHtml(summaryText)}
+        </div>
+        <button type="button" class="btn btn-xs btn-terra" id="btn-reverify-${escAttr(block.id)}" onclick="reverifyInvalidatedBlock('${escJsArg(block.id)}')">✨ AI 按新口径重审本段</button>
+      </div>`;
+  }
+
+  async function reverifyInvalidatedBlock(blockId) {
+    if (!STATE.projectId || !blockId) return;
+    const btn = $(`btn-reverify-${blockId}`);
+    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> 重审中…'; }
+    toast('正在按最新核定参数与翻红强条重审本段论证…', 4500);
+    try {
+      const res = await apiFetch(projApi(`blocks/${encodeURIComponent(blockId)}/reverify`), {
+        method: 'POST',
+        body: {},
+      });
+      await Promise.all([
+        refreshChaptersSummary(),
+        loadChapter(STATE.activeChapterId, { skipViewSwitch: true }),
+        runLintScan({ silent: true }),
+        fetchProvenance(),
+      ]);
+      renderLeftRail();
+      renderVitals();
+      if (res && res.suggestion_created) {
+        toast('🔒 本段已锁定，已按新口径生成红绿修订建议卡，采纳后将自动解除失效告警', 4500);
+      } else {
+        toast('✓ 已按新口径重审更新本段论证并解除失效告警', 3800);
+      }
+    } catch (err) {
+      toast(`按新口径重审失败：${err.message}`, 3800);
+      if (btn) { btn.disabled = false; btn.textContent = '✨ AI 按新口径重审本段'; }
+    }
+  }
+
+  /* ---- 90-Day Norm Watch Freshness & Soft-Constraint Trace ---- */
+  function normalizeRefCodeKey(code) {
+    return String(code || '').replace(/[\s\-_/—·()（）【】〔〕]/g, '').toUpperCase();
+  }
+
+  function lookupNormWatchItem(refObj) {
+    if (!refObj || !STATE.normWatchByCode) return null;
+    const cands = [
+      normalizeRefCodeKey(refObj.code),
+      normalizeRefCodeKey(refObj.id),
+      normalizeRefCodeKey(refObj.norm_id),
+    ].filter(Boolean);
+    for (const k of cands) {
+      if (STATE.normWatchByCode[k]) return STATE.normWatchByCode[k];
+    }
+    return null;
+  }
+
+  function isNormWatchAlertItem(w, refObj) {
+    if (refObj && refObj.status === 'superseded') return true;
+    if (!w) return false;
+    const st = String(w.status || '');
+    return Boolean(w.stale) || st === 'stale' || st === 'superseded' || st === 'repealed' || st === 'in_use_unverified' || st === 'unknown';
+  }
+
+  function syncNormWatchAlertChip() {
+    const btn = $('btn-ref-watch-alerts');
+    if (!btn) return;
+    const summary = (STATE.normWatch && STATE.normWatch.summary) || {};
+    const totalAlerts = Number(summary.stale || 0) + Number(summary.superseded || 0) + Number(summary.unverified || 0);
+    if (totalAlerts > 0) {
+      btn.style.display = 'inline-flex';
+      btn.textContent = `⚠ 待保鲜核查 (${totalAlerts})`;
+      btn.classList.toggle('active-toggle', Boolean(STATE.normWatchAlertOnly));
+    } else {
+      STATE.normWatchAlertOnly = false;
+      btn.style.display = 'none';
+      btn.classList.remove('active-toggle');
+    }
+  }
+
+  async function fetchNormWatch() {
+    const packId = (STATE.project && STATE.project.pack_id) || '';
+    const qs = packId ? `?pack_id=${encodeURIComponent(packId)}` : '';
+    try {
+      const data = await apiFetch(`api/norms/watch${qs}`);
+      if (data && typeof data === 'object') {
+        STATE.normWatch = data;
+        const idx = {};
+        (Array.isArray(data.items) ? data.items : []).forEach((it) => {
+          const k1 = normalizeRefCodeKey(it.code);
+          const k2 = normalizeRefCodeKey(it.norm_id);
+          if (k1) idx[k1] = it;
+          if (k2) idx[k2] = it;
+        });
+        STATE.normWatchByCode = idx;
+        syncNormWatchAlertChip();
+        if (STATE.view === 'refs') renderRefsList();
+      }
+      return data;
+    } catch (_) {
+      syncNormWatchAlertChip();
+      return null;
+    }
+  }
+
+  function toggleNormWatchAlertFilter(btn) {
+    STATE.normWatchAlertOnly = !STATE.normWatchAlertOnly;
+    if (btn) btn.classList.toggle('active-toggle', STATE.normWatchAlertOnly);
+    renderRefsList();
+  }
+
+  async function triggerNormWatchRecheck(normId, code, ev) {
+    if (ev && ev.stopPropagation) ev.stopPropagation();
+    if (effectiveSecurityMode() === 'air_gapped') {
+      toast('🛡 当前为涉密内网离线模式，已禁用联网核验，请对照本地离线标准包人工核对', 3800);
+      return;
+    }
+    const packId = (STATE.project && STATE.project.pack_id) || undefined;
+    toast(`正在核验「${code || normId}」现行有效状态…`, 3200);
+    try {
+      const data = await apiFetch('api/norms/watch', {
+        method: 'POST',
+        body: { pack_id: packId, norm_ids: normId ? [normId] : undefined },
+      });
+      if (data) {
+        STATE.normWatch = data;
+        const idx = {};
+        (Array.isArray(data.items) ? data.items : []).forEach((it) => {
+          const k1 = normalizeRefCodeKey(it.code);
+          const k2 = normalizeRefCodeKey(it.norm_id);
+          if (k1) idx[k1] = it;
+          if (k2) idx[k2] = it;
+        });
+        STATE.normWatchByCode = idx;
+        syncNormWatchAlertChip();
+        renderRefsList();
+      }
+      toast(`✓ 已完成「${code || normId}」保鲜核查`);
+    } catch (err) {
+      toast(`核验现行失败：${err.message}`, 3600);
+    }
+  }
+
+  /* ---- Hot-Pluggable Vertical Pack Reload ---- */
+  function buildNewProjectPackOptionsHtml(packs, selectedId) {
+    return (packs || []).map((pk) => {
+      const pid = pk.pack_id || pk.id || '';
+      const pm = getPackMeta(pid);
+      const extra = [
+        pk.standards_count ? `${pk.standards_count}条规范` : '',
+        pk.rubrics_count ? `${pk.rubrics_count}项审校` : '',
+        pk.architecture === 'thin-vertical-plugin' ? '热插拔垂类' : '',
+      ].filter(Boolean).join(' · ');
+      return `<option value="${escAttr(pid)}" ${pid === selectedId ? 'selected' : ''}>${pm.icon} ${escHtml(pk.display_name || pm.displayName)}${extra ? `（${escHtml(extra)}）` : ''}</option>`;
+    }).join('');
+  }
+
+  async function reloadPacksInNewProjectModal() {
+    const btn = $('btn-reload-packs');
+    if (btn) { btn.disabled = true; btn.textContent = '刷新中…'; }
+    try {
+      const res = await apiFetch('api/packs/reload', { method: 'POST', body: {} });
+      const discovered = Array.isArray(res) ? res : ((res && Array.isArray(res.packs)) ? res.packs : []);
+      if (discovered.length) STATE.packs = discovered;
+      const sel = $('new-proj-pack');
+      if (sel && STATE.packs.length) {
+        const cur = sel.value;
+        sel.innerHTML = buildNewProjectPackOptionsHtml(STATE.packs, cur);
+        handleNewProjPackChange(sel.value);
+      }
+      toast(`✓ 已刷新行业包（当前可用 ${STATE.packs.length} 个垂类）`, 3200);
+    } catch (err) {
+      toast(`刷新行业包失败：${err.message}`, 3500);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '↻ 刷新行业包'; }
+    }
   }
 
   async function initApp() {
@@ -1113,7 +1646,12 @@
     STATE.securityMode = 'cloud_sanitized';
     STATE.outboundAuditsCount = 0;
     STATE.recentOutboundAudits = [];
+    STATE.pendingBlastRadius = null;
+    STATE.normWatch = null;
+    STATE.normWatchByCode = {};
+    STATE.normWatchAlertOnly = false;
     syncSecurityModeUi();
+    syncNormWatchAlertChip();
     STATE.projectId = projectId;
     STATE.project = STATE.projects.find((p) => p.id === projectId) || null;
     localStorage.setItem(STORAGE_PROJ_KEY, projectId);
@@ -1281,6 +1819,7 @@
         apiFetch(projApi('scope-options')),
         apiFetch(projApi('schemes')),
         apiFetch(projApi('import-docx-comments')),
+        fetchNormWatch(),
       ]);
       if (myToken !== STATE.stage2Token || STATE.projectId !== myProjId) return;
       const vb = (i) => (batchB[i].status === 'fulfilled' ? batchB[i].value : null);
@@ -1661,14 +2200,17 @@
     const found = (STATE.packs || []).find((x) => x.pack_id === pid || x.id === pid);
     const isHosp = pid.includes('hospital') || pid.includes('med');
     const isPark = pid.includes('industrial') || pid.includes('park');
+    const isResearch = pid.includes('research') || pid.includes('lab');
+    const icon = isResearch ? '🔬' : (isPark ? '🏭' : (isHosp ? '🏥' : '🎓'));
+    const fallbackShort = isResearch ? '高校科研' : (isPark ? '产业园' : (isHosp ? '医院' : '学校'));
     return {
       packId: pid,
-      icon: isPark ? '🏭' : (isHosp ? '🏥' : '🎓'),
-      shortLabel: isPark ? '产业园' : (isHosp ? '医院' : '学校'),
+      icon,
+      shortLabel: (found && found.short_label) || fallbackShort,
       displayName: (found && found.display_name)
-        || (isPark ? '产业园区及标准厂房基础设施可研' : (isHosp ? '综合医院及医疗卫生建筑可研' : '中小学/高校教育建筑可研')),
-      primarySlot: (found && found.vitals_primary_slot) || (isPark ? 'site_area_mu' : (isHosp ? 'bed_count' : 'class_count')),
-      primaryUnit: (found && found.vitals_primary_unit) || (isPark ? '亩' : (isHosp ? '床' : '班')),
+        || (isResearch ? '高校教学科研用房新建项目可研' : (isPark ? '产业园区及标准厂房基础设施可研' : (isHosp ? '综合医院及医疗卫生建筑可研' : '中小学/高校教育建筑可研'))),
+      primarySlot: (found && found.vitals_primary_slot) || (isResearch ? 'researcher_count' : (isPark ? 'site_area_mu' : (isHosp ? 'bed_count' : 'class_count'))),
+      primaryUnit: (found && found.vitals_primary_unit) || (isResearch ? '人' : (isPark ? '亩' : (isHosp ? '床' : '班'))),
       standardsCount: found && found.standards_count,
       rubricsCount: found && found.rubrics_count,
     };
@@ -1808,14 +2350,25 @@
         chapter_id: c.id,
         title: c.num ? `第${c.num}章 ${c.title || c.id}` : (c.title || c.id),
       }));
+    const invalidatedClaims = (STATE.blocks || [])
+      .filter((b) => b && b.claim_status === 'claim_invalidated')
+      .map((b) => ({
+        block_id: b.id,
+        chapter_id: b.chapter_id || STATE.activeChapterId || '',
+        title: b.title || resolveFriendlyBlockLabel(b),
+        assertions: Array.isArray(b.invalidated_assertions) ? b.invalidated_assertions : [],
+      }));
     const openLintErrors = ((STATE.lint && STATE.lint.findings) || [])
       .filter((f) => f.status !== 'fixed' && String(f.severity || 'error').toLowerCase() === 'error').length;
     const pendingInterfaces = Number(counts.pendingInterfaces || 0);
     const pendingDiffs = Number(counts.pendingDiffs || 0);
     const missingSlots = Array.isArray(counts.missingSlots) ? counts.missingSlots.length : 0;
-    const blockerCount = undrafted.length + openLintErrors + pendingInterfaces + pendingDiffs + missingSlots;
+    const openBlockerReqs = 0;
+    const blockerCount = invalidatedClaims.length + openBlockerReqs + undrafted.length + openLintErrors + pendingInterfaces + pendingDiffs + missingSlots;
     return {
       ready: blockerCount === 0,
+      invalidated_claims: invalidatedClaims,
+      open_blocker_requirements: openBlockerReqs,
       undrafted_chapters: undrafted,
       open_lint_errors: openLintErrors,
       pending_interfaces: pendingInterfaces,
@@ -1828,16 +2381,20 @@
 
   function normalizeExportReadiness(res) {
     if (!res || typeof res !== 'object') return buildLocalExportReadinessFallback();
+    const invalidatedClaims = Array.isArray(res.invalidated_claims) ? res.invalidated_claims : [];
+    const openBlockerReqs = Math.max(0, Number(res.open_blocker_requirements || 0));
     const undrafted = Array.isArray(res.undrafted_chapters) ? res.undrafted_chapters : [];
     const openLintErrors = Math.max(0, Number(res.open_lint_errors || 0));
     const pendingInterfaces = Math.max(0, Number(res.pending_interfaces || 0));
     const pendingDiffs = Math.max(0, Number(res.pending_diffs || 0));
     const missingSlots = Math.max(0, Number(res.missing_slots || 0));
-    const sum = undrafted.length + openLintErrors + pendingInterfaces + pendingDiffs + missingSlots;
+    const sum = invalidatedClaims.length + openBlockerReqs + undrafted.length + openLintErrors + pendingInterfaces + pendingDiffs + missingSlots;
     const rawBlocker = Number(res.blocker_count);
     const blockerCount = Number.isFinite(rawBlocker) ? Math.max(rawBlocker, sum) : sum;
     return {
       ready: Boolean(res.ready) && blockerCount === 0,
+      invalidated_claims: invalidatedClaims,
+      open_blocker_requirements: openBlockerReqs,
       undrafted_chapters: undrafted,
       open_lint_errors: openLintErrors,
       pending_interfaces: pendingInterfaces,
@@ -1875,10 +2432,50 @@
     STATE.pendingExportGate = { kind, readiness: r };
     const isZip = kind === 'zip';
     const deliverableLabel = isZip ? '完整报批归档包 (.zip)' : '报批 Word 详稿 · 送审清洁版 (.docx)';
+    const invalidatedClaims = Array.isArray(r.invalidated_claims) ? r.invalidated_claims : [];
+    const openBlockerReqs = Math.max(0, Number(r.open_blocker_requirements || 0));
     const undrafted = Array.isArray(r.undrafted_chapters) ? r.undrafted_chapters : [];
     const firstUndraftedId = undrafted[0] ? String(undrafted[0].chapter_id || undrafted[0].id || '') : '';
 
     const items = [];
+    if (invalidatedClaims.length > 0) {
+      const firstInv = invalidatedClaims[0] || {};
+      const firstInvCid = String(firstInv.chapter_id || STATE.activeChapterId || '');
+      const firstInvBid = String(firstInv.block_id || firstInv.id || '');
+      const invChips = invalidatedClaims.map((ic) => {
+        const cid = String(ic.chapter_id || STATE.activeChapterId || '');
+        const bid = String(ic.block_id || ic.id || '');
+        const lbl = resolveFriendlyBlockLabel(ic);
+        return `<button type="button" class="exp-gate-ch-chip" onclick="closeModal();jumpToBlock('${escJsArg(cid)}','${escJsArg(bid)}')">⚠ ${escHtml(lbl)} →</button>`;
+      }).join('');
+      items.push(`
+        <div class="exp-gate-item is-err" id="exp-gate-invalidated-claims">
+          <div class="exp-gate-item-head">
+            <div class="exp-gate-item-title">
+              <strong>定性论证已失效（上游指标 / 强条翻红）</strong>
+              <span class="pill err">${invalidatedClaims.length} 段待重审</span>
+            </div>
+            <button type="button" class="btn btn-xs btn-terra" id="btn-gate-fix-invalidated" onclick="goFixExportBlocker('invalidated','${escJsArg(firstInvCid)}','${escJsArg(firstInvBid)}')">去重审失效段 →</button>
+          </div>
+          <div class="exp-gate-item-desc">上游工程参数变更导致所依赖强条翻红，以下段落原有定性合规结论已失效，请逐段点击「AI 按新口径重审」后再导出正式送审稿：</div>
+          <div class="exp-gate-ch-list">${invChips}</div>
+        </div>`);
+    }
+
+    if (openBlockerReqs > 0) {
+      items.push(`
+        <div class="exp-gate-item is-err" id="exp-gate-blocker-reqs">
+          <div class="exp-gate-item-head">
+            <div class="exp-gate-item-title">
+              <strong>强条合规底线未满足</strong>
+              <span class="pill err">${openBlockerReqs} 项阻断</span>
+            </div>
+            <button type="button" class="btn btn-xs btn-terra" id="btn-gate-fix-reqs" onclick="goFixExportBlocker('lint')">去核查强条 →</button>
+          </div>
+          <div class="exp-gate-item-desc">当前工程方案存在未满足的阻断级合规要求，请调整参数或补充合规措施后再导出送审版。</div>
+        </div>`);
+    }
+
     if (undrafted.length > 0) {
       const chChips = undrafted.map((ch) => {
         const cid = String(ch.chapter_id || ch.id || '');
@@ -1959,6 +2556,7 @@
     }
 
     const okSummary = [
+      invalidatedClaims.length === 0 ? '全部定性论断有效' : '',
       undrafted.length === 0 ? '全部章节已成稿' : '',
       r.open_lint_errors === 0 ? 'V1–V10 硬伤清零' : '',
       r.pending_interfaces === 0 ? '接口已签认' : '',
@@ -2015,10 +2613,13 @@
     exportDeliverable('docx', { bypassGate: true });
   }
 
-  function goFixExportBlocker(target, extraId = '') {
+  function goFixExportBlocker(target, extraId = '', extraBlockId = '') {
     STATE.pendingExportGate = null;
     closeModal();
-    if (target === 'chapters') {
+    if (target === 'invalidated') {
+      if (extraId && extraBlockId) jumpToBlock(extraId, extraBlockId);
+      else jumpToNextPending();
+    } else if (target === 'chapters') {
       if (extraId) loadChapter(extraId);
       else switchView('progress');
     } else if (target === 'progress') {
@@ -2124,19 +2725,15 @@
       { pack_id: 'hospital', display_name: '综合医院及医疗卫生建筑可研', outline_standard: '发改投资规〔2023〕304号' },
       { pack_id: 'industrial-park', display_name: '产业园区及标准厂房基础设施可研', outline_standard: '发改投资规〔2023〕304号' },
     ];
-    const packOptions = packs.map((pk) => {
-      const pm = getPackMeta(pk.pack_id || pk.id);
-      const extra = [
-        pk.standards_count ? `${pk.standards_count}条规范` : '',
-        pk.rubrics_count ? `${pk.rubrics_count}项常驻审校` : '',
-      ].filter(Boolean).join(' · ');
-      return `<option value="${escAttr(pk.pack_id || pk.id)}">${pm.icon} ${escHtml(pk.display_name || pm.displayName)} (${escHtml(pk.pack_id || pk.id)}${extra ? ' · ' + escHtml(extra) : ''})</option>`;
-    }).join('');
+    const packOptions = buildNewProjectPackOptionsHtml(packs, packs[0] ? (packs[0].pack_id || packs[0].id) : 'edu-school');
 
     $('modal-title').textContent = '＋ 新建多行业可研项目';
     $('modal-body').innerHTML = `
       <div class="form-field">
-        <label>行业知识包（决定 304 章节约束、规范库、V8 违禁词、计算模型与 5 大附表）</label>
+        <div class="new-proj-pack-head">
+          <label for="new-proj-pack">行业知识包（决定 304 章节约束、规范库、计算模型与断言规则）</label>
+          <button type="button" class="btn btn-xs" id="btn-reload-packs" onclick="reloadPacksInNewProjectModal()" title="热扫描最新投放的垂类行业包（零重启发现）">↻ 刷新行业包</button>
+        </div>
         <select id="new-proj-pack" onchange="handleNewProjPackChange(this.value)">
           ${packOptions}
         </select>
@@ -2163,7 +2760,9 @@
     const inp = $('new-proj-name');
     if (inp && !inp.value.trim()) {
       const pid = String(packId || '');
-      if (pid.includes('industrial') || pid.includes('park')) {
+      if (pid.includes('research') || pid.includes('lab')) {
+        inp.placeholder = '例如：某大学前沿交叉教学科研楼新建工程';
+      } else if (pid.includes('industrial') || pid.includes('park')) {
         inp.placeholder = '例如：北京市大兴区智能制造产业园标准厂房工程（80亩专项债）';
       } else if (pid.includes('hospital')) {
         inp.placeholder = '例如：北京市海淀区综合医院新建工程（600床三级医院）';
@@ -2342,6 +2941,12 @@
     const pendingInterfacesList = (STATE.interfaces || []).filter((x) => x && x.status !== 'signed');
     const pendingInterfaces = pendingInterfacesList.length;
     const undraftedBlocks = (STATE.chapters || []).reduce((sum, c) => sum + (c.pending_blocks || 0), 0);
+    const chaptersInvalidated = (STATE.chapters || []).reduce(
+      (sum, c) => sum + Number(c.invalidated_claims_count || c.invalidated_blocks || 0),
+      0,
+    );
+    const activeInvalidated = (STATE.blocks || []).filter((b) => b && b.claim_status === 'claim_invalidated').length;
+    const invalidatedClaimsCount = Math.max(chaptersInvalidated, activeInvalidated);
     const openLints = (STATE.lint && STATE.lint.summary && typeof STATE.lint.summary.open === 'number')
       ? STATE.lint.summary.open
       : ((STATE.lint && STATE.lint.findings) || []).filter((x) => x.status !== 'fixed').length;
@@ -2354,7 +2959,8 @@
       pendingInterfacesList,
       pendingInterfaces,
       undraftedBlocks,
-      pendingBlocks: undraftedBlocks,
+      invalidatedClaimsCount,
+      pendingBlocks: undraftedBlocks + invalidatedClaimsCount,
       openLints,
       needsInitialUpload,
       preWriteBlockers,
@@ -2746,18 +3352,24 @@
       pendingDiffs,
       missingSlots,
       undraftedBlocks,
+      invalidatedClaimsCount,
       openLints,
       pendingInterfaces,
       preWriteBlockers,
     } = computePendingCounts();
-    const realPending = missingSlots.length + pendingInterfaces;
+    const realPending = missingSlots.length + pendingInterfaces + (invalidatedClaimsCount || 0);
 
     const blankEl = $('kpi-blank');
     if (blankEl) {
       if (realPending > 0) {
         blankEl.textContent = `${realPending} 项待处理`;
         blankEl.className = 'vital-item kpi-warn';
-        blankEl.title = `写前待处理：缺 ${missingSlots.length} 项参数${pendingInterfaces ? ` · ${pendingInterfaces} 项待签接口` : ''}（点击打开清单处理）`;
+        const tipParts = [
+          missingSlots.length ? `缺 ${missingSlots.length} 项参数` : '',
+          pendingInterfaces ? `${pendingInterfaces} 项待签接口` : '',
+          invalidatedClaimsCount ? `${invalidatedClaimsCount} 段失效论断待重审` : '',
+        ].filter(Boolean);
+        blankEl.title = `待处理：${tipParts.join(' · ')}（点击定位处理）`;
       } else if (undraftedBlocks > 0) {
         blankEl.textContent = `0 待处理 · 待写 ${undraftedBlocks} 章`;
         blankEl.className = 'vital-item kpi-ok';
@@ -4265,12 +4877,55 @@
     toast(`已将当前列表 ${count} 项设为「${decision === 'adopt' ? '采纳新值' : '保留原值'}」`);
   }
 
-  async function submitAllPendingFileDiffs() {
+  async function submitAllPendingFileDiffs(opts = {}) {
     const st = STATE.modalDiffState;
     if (!st) return;
     const btn = $('btn-apply-all-files');
-    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> 批量提交中...'; }
     const targets = getPendingFilesForBatchCommit(st);
+
+    // M2 F2: Pre-flight DAG blast-radius simulation before batch diff commit
+    if (!(opts && opts.skipSimulate)) {
+      if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> 影响半径试算中...'; }
+      try {
+        const adoptedScalars = {};
+        for (const entry of targets) {
+          const fid = entry.fileId || entry.id;
+          let diffsList = (fid === st.fileId)
+            ? st.diffs
+            : (Array.isArray(entry.diffs) ? entry.diffs : null);
+          if (!diffsList) {
+            const data = await apiFetch(projApi(`files/${encodeURIComponent(fid)}/diffs`));
+            diffsList = (data && data.diffs) || [];
+            if (entry && typeof entry === 'object') entry.diffs = diffsList;
+          }
+          diffsList.forEach((d) => {
+            const override = (fid === st.fileId && st.decisions && st.decisions[d.id]) ? st.decisions[d.id] : null;
+            const defDec = (d.decision && d.decision !== 'pending')
+              ? d.decision
+              : ((d.diff_kind === 'CONFLICT' || d.diff_kind === 'FILL_BLANK') ? 'adopt' : 'keep');
+            if ((override || defDec) === 'adopt' && d.slot_key) {
+              adoptedScalars[d.slot_key] = parseSlotInputValue(STATE.slotMap[d.slot_key], d.new_val ?? d.new_value ?? d.extracted_value);
+            }
+          });
+        }
+        if (Object.keys(adoptedScalars).length > 0) {
+          const sim = await simulateDagPatch({ scalars: adoptedScalars });
+          if (sim.ok && sim.data && isHighImpactBlastRadius(sim.data.blast_radius)) {
+            if (btn) { btn.disabled = false; btn.textContent = `一键提交全部文件 (${targets.length}份)`; }
+            openBlastRadiusModal(sim.data, {
+              kind: 'diffs_batch',
+              patch: { scalars: adoptedScalars },
+              reason: `批量裁决 ${targets.length} 份提资文件`,
+            });
+            return;
+          }
+        }
+      } catch (_) {
+        // Fallback smoothly to direct batch commit
+      }
+    }
+
+    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> 批量提交中...'; }
     let totalApplied = 0;
     let committedFiles = 0;
     try {
@@ -4324,10 +4979,35 @@
     }
   }
 
-  async function submitFileDiffDecisions() {
+  async function submitFileDiffDecisions(opts = {}) {
     const st = STATE.modalDiffState;
     if (!st) return;
     const btn = $('btn-apply-diffs');
+
+    // M2 F2: Pre-flight DAG blast-radius simulation before applying adopted diffs
+    if (!(opts && opts.skipSimulate)) {
+      const adoptedScalars = {};
+      (st.diffs || []).forEach((d) => {
+        const dec = st.decisions[d.id] || 'keep';
+        if (dec === 'adopt' && d.slot_key) {
+          adoptedScalars[d.slot_key] = parseSlotInputValue(STATE.slotMap[d.slot_key], d.new_val ?? d.new_value ?? d.extracted_value);
+        }
+      });
+      if (Object.keys(adoptedScalars).length > 0) {
+        if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> 影响半径试算中...'; }
+        const sim = await simulateDagPatch({ scalars: adoptedScalars });
+        if (sim.ok && sim.data && isHighImpactBlastRadius(sim.data.blast_radius)) {
+          if (btn) { btn.disabled = false; btn.textContent = '✓ 确认裁决并 0.1s 重算全篇'; }
+          openBlastRadiusModal(sim.data, {
+            kind: 'diffs_single',
+            patch: { scalars: adoptedScalars },
+            reason: `提资差异裁决（${(st.file && st.file.filename) || '当前文件'}）`,
+          });
+          return;
+        }
+      }
+    }
+
     if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> 正在裁决并重算...'; }
 
     const decisions = st.diffs.map((d) => ({
@@ -4393,6 +5073,7 @@
       missingSlots,
       pendingInterfaces,
       undraftedBlocks,
+      invalidatedClaimsCount,
       openLints,
       needsInitialUpload,
       preWriteBlockers,
@@ -4435,6 +5116,17 @@
             <strong style="margin-left:6px;">写前待处理（${escHtml(desc)}）· 处理完成后方可开始 AI 写作</strong>
           </div>
           <button class="btn btn-sm btn-terra" onclick="openPreWriteChecklistModal({ clearContinuation: true })">立即逐项处理 →</button>
+        </div>`;
+    }
+    if (invalidatedClaimsCount > 0) {
+      return `
+        <div class="nba-capsule">
+          <div>
+            <span class="nba-step">⚠ 论断失效</span>
+            <strong style="margin-left:6px;">${invalidatedClaimsCount} 个定性论证段因上游指标翻红失效</strong>
+            <span style="color:var(--ink-2);">（将阻断正式送审 Word 导出，请定位段落并由 AI 按新口径重审）</span>
+          </div>
+          <button class="btn btn-sm btn-terra" onclick="jumpToNextPending()">定位失效段 →</button>
         </div>`;
     }
     if (preWriteBlockers === 0 && undraftedBlocks > 0) {
@@ -4705,8 +5397,10 @@
     const lensRef = STATE.stdLens !== 'all' ? STATE.allRefsMap[STATE.stdLens] : null;
     const lockedCount = STATE.blocks.filter((b) => b.locked).length;
     const blocksHtml = STATE.blocks.map((b) => {
+      const isInvalidated = b.claim_status === 'claim_invalidated';
       const stage = b.stage === 'pending' ? 'pending' : 'ready';
-      const dimStage = STATE.stageFilter !== 'all' && STATE.stageFilter !== stage;
+      const effectiveStage = isInvalidated ? 'pending' : stage;
+      const dimStage = STATE.stageFilter !== 'all' && STATE.stageFilter !== effectiveStage;
       const refIds = Array.isArray(b.ref_ids) ? b.ref_ids : [];
       const htmlStr = b.html_content || '';
       const matchLens = STATE.stdLens !== 'all' && (
@@ -4720,6 +5414,7 @@
       const cls = [
         'block',
         `stage-${stage}`,
+        isInvalidated ? 'claim-invalidated' : '',
         b.locked ? 'human-locked' : '',
         (dimStage || dimLens) ? 'dimmed' : '',
         matchLens ? 'std-focus' : '',
@@ -4730,8 +5425,10 @@
       const hydrated = hydrateBlockHtml(rawHtml, b.id);
       const countsForBlk = computePendingCounts();
       const isReadySkeleton = isInitialSkeletonBlock(b) && countsForBlk.uploadedFilesCount > 0 && countsForBlk.preWriteBlockers === 0;
-      const stageTagCls = isReadySkeleton ? 'ready' : stage;
-      const stageTagLabel = stage === 'pending' ? (isReadySkeleton ? '✍️ 待 AI 写稿' : '🟠 待处理') : '🔵 已成稿';
+      const stageTagCls = isInvalidated ? 'invalidated' : (isReadySkeleton ? 'ready' : stage);
+      const stageTagLabel = isInvalidated
+        ? '⚠ 论断已失效'
+        : (stage === 'pending' ? (isReadySkeleton ? '✍️ 待 AI 写稿' : '🟠 待处理') : '🔵 已成稿');
       const blkDisplayTitle = isReadySkeleton
         ? String(b.title || '').replace(/[（(](?:骨架留白|待提资与生成)[）)]/g, '（待 AI 写稿）')
         : (b.title || '');
@@ -4764,6 +5461,7 @@
             </div>
           </div>
 
+          ${renderClaimInvalidBanner(b)}
           ${renderLocalDraftBanner(b)}
           ${renderSuggestionCard(b)}
           ${isCollapsed ? `
@@ -5497,8 +6195,30 @@
 
   async function updateSlotValue(slotKey, value, extra = {}) {
     try {
-      const { skipReloadChecklist, ...apiExtra } = extra || {};
+      const { skipReloadChecklist, skipSimulate, ...apiExtra } = extra || {};
       const curSlot = STATE.slotMap[slotKey];
+
+      // M2 F2: Pre-flight DAG blast-radius simulation (<50ms); silent pass on low-impact changes
+      if (!skipSimulate && apiExtra.base_version === undefined) {
+        const patch = { scalars: { [slotKey]: value } };
+        const sim = await simulateDagPatch(patch);
+        if (sim.ok && sim.data && isHighImpactBlastRadius(sim.data.blast_radius)) {
+          const baseVersions = (curSlot && typeof curSlot.version === 'number')
+            ? { [slotKey]: curSlot.version }
+            : {};
+          openBlastRadiusModal(sim.data, {
+            kind: 'slot',
+            slotKey,
+            value,
+            extra: apiExtra,
+            patch,
+            baseVersions,
+            reason: `调整指标：${(curSlot && curSlot.label) || resolveFriendlySlotLabel(slotKey)}`,
+          });
+          return;
+        }
+      }
+
       const reqBody = { value, ...apiExtra };
       if (curSlot && typeof curSlot.version === 'number' && reqBody.base_version === undefined) {
         reqBody.base_version = curSlot.version;
@@ -6691,6 +7411,7 @@
 
   function setRefCat(cat, btn) {
     STATE.refCat = cat;
+    STATE.normWatchAlertOnly = false;
     document.querySelectorAll('#ref-cat-bar .btn').forEach((b) => b.classList.remove('active-toggle'));
     if (btn) btn.classList.add('active-toggle');
     fetchRefs();
@@ -7428,8 +8149,14 @@
       }
     }
 
-    if (!STATE.refs.length) {
-      root.innerHTML = `<div class="info-card empty-hint">未检索到匹配的规范或政策。您可以清空筛选条件，或点击右上角「联网政策检索」/「＋ 上传红头文件」。</div>`;
+    const displayRefs = STATE.normWatchAlertOnly
+      ? (STATE.refs || []).filter((r) => r.status === 'superseded' || isNormWatchAlertItem(lookupNormWatchItem(r)))
+      : (STATE.refs || []);
+
+    if (!displayRefs.length) {
+      root.innerHTML = STATE.normWatchAlertOnly
+        ? `<div class="info-card empty-hint">当前筛选下无超 90 天待复核或已废止规范。点击「全部」可查看完整规范库。</div>`
+        : `<div class="info-card empty-hint">未检索到匹配的规范或政策。您可以清空筛选条件，或点击右上角「联网政策检索」/「＋ 上传红头文件」。</div>`;
       return;
     }
 
@@ -7440,12 +8167,47 @@
       uploaded: ['err', '上传红头文件 · 最高优'],
       web: ['neutral', 'Web 实时检索'],
     };
+    const isAirGap = effectiveSecurityMode() === 'air_gapped';
 
-    root.innerHTML = STATE.refs.map((r) => {
+    root.innerHTML = displayRefs.map((r) => {
       const [tCls, tTxt] = typeLabels[r.ref_type] || ['neutral', r.ref_type || '依据'];
-      const isSup = r.status === 'superseded';
+      const wItem = lookupNormWatchItem(r);
+      const wStatus = String((wItem && wItem.status) || '').toLowerCase();
+      const isSup = r.status === 'superseded' || wStatus === 'superseded' || wStatus === 'replaced' || wStatus === 'abolished' || wStatus === 'repealed';
+      const isUnverified = !isSup && (wStatus === 'in_use_unverified' || wStatus === 'unknown');
+      const isStale = !isSup && !isUnverified && Boolean(wItem && (wItem.stale || wStatus === 'stale' || Number(wItem.days_old || 0) > 90));
+      const daysOld = wItem && Number.isFinite(Number(wItem.days_old)) ? Math.round(Number(wItem.days_old)) : 90;
+      const supersededBy = (wItem && wItem.superseded_by) || r.superseded_by || '现行替代强规';
+      const normIdArg = (wItem && wItem.norm_id) || r.norm_id || r.id || '';
+      const normCodeArg = r.code || r.title || r.id || '';
       const firstClause = Array.isArray(r.clauses) && r.clauses[0] ? r.clauses[0] : null;
       const excerpt = r.summary || (firstClause && firstClause.text) || (r.full_text || '').slice(0, 180);
+
+      let freshnessBadgeHtml = '';
+      if (isSup) {
+        freshnessBadgeHtml = `<span class="pill err">⚠ 已废止 → ${escHtml(supersededBy)}</span>`;
+      } else if (isStale || isUnverified) {
+        const pillText = isUnverified ? '⏳ 待首次核验' : `⏳ 待复核 · 已超 ${daysOld} 天`;
+        const staleTip = isUnverified
+          ? '该规范尚无最近核验记录，建议点击核验现行状态'
+          : (wItem && wItem.verified_at
+            ? `上次核验：${wItem.verified_at}（已超 ${daysOld} 天，建议联网核验现行状态）`
+            : `已超 ${daysOld} 天未核验现行状态`);
+        freshnessBadgeHtml = `
+          <span class="pill warn" title="${escAttr(staleTip)}">${pillText}</span>
+          <button type="button" class="btn btn-xs ${isAirGap ? '' : 'btn-slate'}" data-norm-recheck="${escAttr(normCodeArg)}" ${isAirGap ? 'disabled title="离线隔离模式（air_gapped）已禁用在线现行核验"' : ''} onclick="triggerNormWatchRecheck('${escJsArg(normIdArg)}','${escJsArg(normCodeArg)}',event)">↻ 核验现行</button>`;
+      } else {
+        const okTip = wItem && wItem.verified_at
+          ? `现行有效 · 最近核验：${wItem.verified_at}（${Number(wItem.days_old || 0)} 天前）`
+          : '现行有效规范';
+        freshnessBadgeHtml = `<span class="pill green" title="${escAttr(okTip)}">✓ 现行</span>`;
+      }
+
+      const replaceTraceHtml = isSup
+        ? `<div class="norm-replace-trace" onclick="event.stopPropagation()">
+             📌 <strong>替代追溯（软约束提醒）：</strong>${escHtml(r.code || r.title || '该规范')} 已被 <strong>${escHtml(supersededBy)}</strong> 替代${(wItem && wItem.action) ? ` · ${escHtml(wItem.action)}` : ' · 建议核对本项目关联条款与审校结论'}
+           </div>`
+        : '';
 
       return `
         <div class="std-card ${isSup ? 'superseded' : ''} ${r.adopted ? 'adopted' : ''}" onclick="inspectRef('${escAttr(r.id)}')">
@@ -7456,9 +8218,7 @@
             </div>
             <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;">
               <span class="pill ${tCls}">${tTxt}</span>
-              ${isSup
-                ? `<span class="pill err">⚠ 已废止 → ${escHtml(r.superseded_by || '现行强规')}</span>`
-                : '<span class="pill green">现行</span>'}
+              ${freshnessBadgeHtml}
               <button class="btn btn-xs ${r.adopted ? 'active-toggle' : 'btn-slate'}" onclick="event.stopPropagation();toggleAdoptRef('${escAttr(r.id)}', ${!r.adopted})">
                 ${r.adopted ? '✓ 已采纳' : '＋ 采纳进本项目'}
               </button>
@@ -7466,6 +8226,7 @@
             </div>
           </div>
           <p style="font-size:12.5px;color:var(--ink-2);line-height:1.6;">${escHtml(excerpt)}</p>
+          ${replaceTraceHtml}
           ${r.url ? `<div style="margin-top:5px;font-size:11.5px;"><a href="${escAttr(r.url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" style="color:var(--tone-slate-deep);">🔗 ${escHtml(r.url)}</a></div>` : ''}
         </div>`;
     }).join('');
@@ -11544,6 +12305,8 @@
       if (v === 'refs') {
         if (!STATE.refPrecedence) fetchRefPrecedence();
         else renderRefsPrecedenceBar();
+        if (!STATE.normWatch) fetchNormWatch();
+        else syncNormWatchAlertChip();
         fetchRefs();
       }
       if (v === 'progress') {
@@ -11865,10 +12628,24 @@
       openPreWriteChecklistModal({ clearContinuation: true });
       return;
     }
+    const curInvBlk = (STATE.blocks || []).find((b) => b && b.claim_status === 'claim_invalidated');
+    if (curInvBlk) {
+      await jumpToBlock(STATE.activeChapterId, curInvBlk.id);
+      return;
+    }
+    const chWithInv = (STATE.chapters || []).find((c) => Number(c.invalidated_claims_count || c.invalidated_blocks || 0) > 0);
+    if (chWithInv) {
+      await loadChapter(chWithInv.id);
+      const invBlk = (STATE.blocks || []).find((b) => b && b.claim_status === 'claim_invalidated');
+      if (invBlk) {
+        await jumpToBlock(chWithInv.id, invBlk.id);
+        return;
+      }
+    }
     const chWithPending = STATE.chapters.find((c) => (c.pending_blocks || 0) > 0);
     if (chWithPending) {
       await loadChapter(chWithPending.id);
-      const pendingBlk = STATE.blocks.find((b) => b.stage === 'pending');
+      const pendingBlk = STATE.blocks.find((b) => b.stage === 'pending' || b.claim_status === 'claim_invalidated');
       if (pendingBlk) {
         await jumpToBlock(chWithPending.id, pendingBlk.id);
         return;
@@ -12317,6 +13094,12 @@
     copyConflictToClipboard,
     openSecurityAuditModal,
     selectSecurityModeInSettings,
+    cancelBlastRadiusModal,
+    confirmBlastRadiusCommit,
+    reverifyInvalidatedBlock,
+    toggleNormWatchAlertFilter,
+    triggerNormWatchRecheck,
+    reloadPacksInNewProjectModal,
   });
 
   document.addEventListener('DOMContentLoaded', initApp);

@@ -1984,344 +1984,16 @@ class WorkbenchDB:
             return None
 
     def list_packs(self) -> List[Dict[str, Any]]:
-        """Discover all available industry packs under packs_dir (and repo-bundled fallback)."""
-        pack_ids: List[str] = []
-        search_roots: List[Path] = [self.config.packs_dir]
-        repo_packs = Path(__file__).resolve().parent.parent / "packs"
-        if repo_packs.resolve() != self.config.packs_dir.resolve() and repo_packs.exists():
-            search_roots.append(repo_packs)
+        """Discover all available industry packs & thin vertical plugins via pack_registry (SSOT)."""
+        from . import pack_registry
 
-        seen = set()
-        for root in search_roots:
-            if not root.exists() or not root.is_dir():
-                continue
-            for child in sorted(root.iterdir()):
-                if child.is_dir() and (child / "pack.yaml").exists():
-                    if child.name not in seen:
-                        seen.add(child.name)
-                        pack_ids.append(child.name)
-
-        if "edu-school" not in seen:
-            pack_ids.insert(0, "edu-school")
-
-        # Keep edu-school first, hospital second, industrial-park third, then alphabetical
-        priority = {"edu-school": 0, "hospital": 1, "industrial-park": 2}
-        pack_ids.sort(key=lambda x: (priority.get(x, 99), x))
-
-        out: List[Dict[str, Any]] = []
-        for pid in pack_ids:
-            pd = self.load_pack(pid)
-            out.append(
-                {
-                    "pack_id": pid,
-                    "display_name": pd["display_name"],
-                    "outline_standard": pd["outline_standard"],
-                    "vitals_primary_slot": pd["vitals_primary_slot"],
-                    "vitals_primary_unit": pd["vitals_primary_unit"],
-                    "standards_count": len(pd["standards_kb"]),
-                    "rubrics_count": len(pd["review_rubrics"]),
-                    "chapters_count": len(pd["chapters"]),
-                }
-            )
-        return out
+        return pack_registry.list_packs(self.config)
 
     def load_pack(self, pack_id: str = "edu-school") -> Dict[str, Any]:
-        pdir = self.config.pack_dir(pack_id)
-        pack_raw = self._read_yaml(pdir / "pack.yaml") or {}
-        mandatory_raw = self._read_yaml(pdir / "mandatory_official.yaml") or {}
-        forbidden_raw = self._read_yaml(pdir / "industry_forbidden_terms.yaml")
-        # Prefer persistent PACKS_DIR/<pack_id>/review_rubric.yaml overlay when present
-        persisted_rubric_path = self.config.packs_dir / pack_id / "review_rubric.yaml"
-        rubric_raw = self._read_yaml(persisted_rubric_path) if persisted_rubric_path.exists() else None
-        if rubric_raw is None:
-            rubric_raw = self._read_yaml(pdir / "review_rubric.yaml")
-        standards_raw = self._read_json(pdir / "standards_kb.json")
-        demo_raw = self._read_json(pdir / "liangma_demo.json")
+        """Load unified pack definition via pack_registry (compatible with v1 packs & v2.3 thin plugins)."""
+        from . import pack_registry
 
-        is_hospital = pack_id == "hospital"
-        is_park = pack_id == "industrial-park"
-        default_display = (
-            "产业园区及标准厂房基础设施可行性研究报告"
-            if is_park
-            else ("综合医院及医疗卫生建筑可行性研究报告" if is_hospital else "中小学及高校教育建筑可行性研究报告")
-        )
-        display_name = str(pack_raw.get("display_name") or default_display)
-        outline_standard = str(pack_raw.get("outline_standard") or "发改投资规〔2023〕304号")
-        default_pslot = "site_area_mu" if is_park else ("bed_count" if is_hospital else "class_count")
-        default_punit = "亩" if is_park else ("床" if is_hospital else "班")
-        vitals_primary_slot = str(pack_raw.get("vitals_primary_slot") or default_pslot)
-        vitals_primary_unit = str(pack_raw.get("vitals_primary_unit") or default_punit)
-
-        # Normalize default_slots from pack.yaml (with pack-specific fallback)
-        raw_slots = pack_raw.get("default_slots")
-        default_slots: List[Dict[str, Any]] = []
-        if isinstance(raw_slots, list) and raw_slots:
-            for item in raw_slots:
-                if isinstance(item, dict) and item.get("slot_key"):
-                    sk = str(item["slot_key"])
-                    default_slots.append(
-                        {
-                            "slot_key": sk,
-                            "group_name": str(item.get("group_name") or item.get("group") or "基础参数"),
-                            "label": str(item.get("label") or sk),
-                            "type": str(item.get("type") or ("text" if sk in _TEXT_SLOT_KEYS else "number")),
-                            "unit": str(item.get("unit") or ""),
-                            "formula": str(item.get("formula") or ""),
-                            "derived": bool(item.get("derived", False)),
-                            "required": bool(item.get("required", not bool(item.get("formula") or item.get("derived")))),
-                        }
-                    )
-        elif isinstance(raw_slots, dict) and raw_slots:
-            for sk, sv in raw_slots.items():
-                if isinstance(sv, dict):
-                    default_slots.append(
-                        {
-                            "slot_key": str(sk),
-                            "group_name": str(sv.get("group_name") or sv.get("group") or "基础参数"),
-                            "label": str(sv.get("label") or sk),
-                            "type": str(sv.get("type") or ("text" if str(sk) in _TEXT_SLOT_KEYS else "number")),
-                            "unit": str(sv.get("unit") or ""),
-                            "formula": str(sv.get("formula") or ""),
-                            "derived": bool(sv.get("derived", False)),
-                            "required": bool(sv.get("required", not bool(sv.get("formula") or sv.get("derived")))),
-                        }
-                    )
-        if not default_slots:
-            fb_slots = (
-                DEFAULT_INDUSTRIAL_PARK_SLOT_SCHEMA
-                if is_park
-                else (DEFAULT_HOSPITAL_SLOT_SCHEMA if is_hospital else DEFAULT_SLOT_SCHEMA)
-            )
-            default_slots = [dict(s) for s in fb_slots]
-
-        # Normalize chapters
-        chapters_src = (
-            pack_raw.get("chapters")
-            or pack_raw.get("outline")
-            or DEFAULT_CHAPTERS
-        )
-        chapters: List[Dict[str, Any]] = []
-        for idx, ch in enumerate(chapters_src, start=1):
-            if not isinstance(ch, dict):
-                continue
-            cid = str(ch.get("id") or f"ch{idx:02d}")
-            num = int(ch.get("num") or idx)
-            wave = int(ch.get("wave") or (1 if num in (2, 3, 4, 5) else (2 if num in (6, 7, 8, 9) else 3)))
-            chapters.append(
-                {
-                    "id": cid,
-                    "num": num,
-                    "title": str(ch.get("title") or ch.get("name") or f"第{num}章"),
-                    "wave": wave,
-                    "stage_label": str(
-                        ch.get("stage_label")
-                        or ch.get("stage")
-                        or ({1: "第一阶段 · 基础方案", 2: "第二阶段 · 评估测算", 3: "第三阶段 · 总纲收口"}.get(wave, ""))
-                    ),
-                    "required_clauses": list(ch.get("required_clauses") or ch.get("mandatory_clauses") or []),
-                    "subsection_groups": list(ch.get("subsection_groups") or []),
-                }
-            )
-        if not chapters:
-            chapters = list(DEFAULT_CHAPTERS)
-
-        # Normalize forbidden terms
-        forbidden_terms: List[Dict[str, str]] = []
-        f_list: Any = forbidden_raw
-        if isinstance(forbidden_raw, dict):
-            f_list = (
-                forbidden_raw.get("forbidden_terms")
-                or forbidden_raw.get("terms")
-                or forbidden_raw.get("items")
-                or []
-            )
-        if isinstance(f_list, list) and f_list:
-            for item in f_list:
-                if isinstance(item, str):
-                    forbidden_terms.append({"term": item, "reason": "行业违禁串词", "replacement": "教学用房"})
-                elif isinstance(item, dict) and item.get("term"):
-                    forbidden_terms.append(
-                        {
-                            "term": str(item["term"]),
-                            "reason": str(item.get("reason") or item.get("category") or "行业违禁串词"),
-                            "replacement": str(item.get("replacement") or item.get("suggest") or "教学用房"),
-                            "allow_context": list(item.get("allow_context") or []),
-                        }
-                    )
-        if not forbidden_terms:
-            fb_terms = (
-                DEFAULT_INDUSTRIAL_PARK_FORBIDDEN_TERMS
-                if is_park
-                else (DEFAULT_HOSPITAL_FORBIDDEN_TERMS if is_hospital else DEFAULT_FORBIDDEN_TERMS)
-            )
-            forbidden_terms = list(fb_terms)
-
-        # Normalize superseded standards & mandatory clauses
-        superseded: List[Dict[str, str]] = []
-        mandatory_clauses: List[Dict[str, Any]] = []
-        if isinstance(mandatory_raw, dict):
-            sup_src = (
-                mandatory_raw.get("superseded_standards")
-                or mandatory_raw.get("superseded")
-                or mandatory_raw.get("superseded_map")
-                or []
-            )
-            if isinstance(sup_src, dict):
-                for old_c, new_val in sup_src.items():
-                    if isinstance(new_val, dict):
-                        superseded.append(
-                            {
-                                "old_code": str(old_c),
-                                "new_code": str(new_val.get("new_code") or new_val.get("replaced_by") or ""),
-                                "new_title": str(new_val.get("new_title") or new_val.get("title") or ""),
-                                "reason": str(new_val.get("reason") or "已废止，须替换为现行全文强制规范"),
-                            }
-                        )
-                    else:
-                        superseded.append({"old_code": str(old_c), "new_code": str(new_val), "new_title": "", "reason": "已废止旧标准"})
-            elif isinstance(sup_src, list):
-                for s in sup_src:
-                    if isinstance(s, dict):
-                        old_c = s.get("old_code") or s.get("code") or s.get("superseded")
-                        new_c = s.get("new_code") or s.get("superseded_by") or s.get("replacement")
-                        if old_c and new_c:
-                            superseded.append(
-                                {
-                                    "old_code": str(old_c),
-                                    "aliases": list(s.get("aliases") or []),
-                                    "new_code": str(new_c),
-                                    "new_title": str(s.get("new_title") or s.get("title") or ""),
-                                    "reason": str(s.get("reason") or "旧标准已废止"),
-                                }
-                            )
-            mc_src = mandatory_raw.get("mandatory_clauses") or mandatory_raw.get("clauses") or mandatory_raw.get("standards") or []
-            if isinstance(mc_src, list):
-                for mc in mc_src:
-                    if isinstance(mc, dict):
-                        mandatory_clauses.append(mc)
-        # Ensure core superseded entries always present
-        known_old = {s["old_code"].upper().replace(" ", "") for s in superseded}
-        for ds in DEFAULT_SUPERSEDED_STANDARDS:
-            if ds["old_code"].upper().replace(" ", "") not in known_old:
-                superseded.append(dict(ds))
-
-        # Normalize review rubrics
-        rubrics: List[Dict[str, Any]] = []
-        r_list: Any = rubric_raw
-        if isinstance(rubric_raw, dict):
-            r_list = rubric_raw.get("rubrics") or rubric_raw.get("items") or rubric_raw.get("review_rubrics") or []
-        if isinstance(r_list, list) and r_list:
-            for idx, r in enumerate(r_list, start=1):
-                if isinstance(r, dict) and (r.get("question") or r.get("q")):
-                    scope = r.get("scope_chapters") or r.get("chapters") or "all"
-                    if isinstance(scope, list):
-                        scope = ",".join(str(x) for x in scope)
-                    rubrics.append(
-                        {
-                            "id": str(r.get("id") or f"rub_pack_{idx}"),
-                            "category": str(r.get("category") or "专家审校"),
-                            "question": str(r.get("question") or r.get("q")),
-                            "scope_chapters": str(scope),
-                            "status": str(r.get("status") or "pending"),
-                            "finding_detail": str(r.get("finding_detail") or r.get("finding") or ""),
-                            "suggested_patch_block_id": str(r.get("suggested_patch_block_id") or ""),
-                            "suggested_patch_html": str(r.get("suggested_patch_html") or ""),
-                            "is_team_pinned": 1 if r.get("is_team_pinned", True) else 0,
-                        }
-                    )
-        if not rubrics:
-            fb_rubs = (
-                DEFAULT_INDUSTRIAL_PARK_RUBRICS
-                if is_park
-                else (DEFAULT_HOSPITAL_RUBRICS if is_hospital else DEFAULT_REVIEW_RUBRICS)
-            )
-            rubrics = [dict(x) for x in fb_rubs]
-
-        # Normalize standards KB
-        kb_items: List[Dict[str, Any]] = []
-        s_list: Any = standards_raw
-        if isinstance(standards_raw, dict):
-            s_list = (
-                standards_raw.get("standards")
-                or standards_raw.get("refs")
-                or standards_raw.get("items")
-                or standards_raw.get("entries")
-                or []
-            )
-        if isinstance(s_list, list) and s_list:
-            for idx, it in enumerate(s_list, start=1):
-                if not isinstance(it, dict):
-                    continue
-                code = str(it.get("code") or it.get("std") or it.get("id") or f"STD-{idx}")
-                rid = str(it.get("id") or re.sub(r"[^A-Za-z0-9_\-]", "_", code))
-                rt = str(it.get("ref_type") or it.get("cat") or it.get("type") or "standard").lower()
-                if rt not in {"standard", "policy", "local", "uploaded", "web"}:
-                    rt = "standard"
-                clauses = it.get("clauses") or []
-                if not isinstance(clauses, list):
-                    clauses = []
-                summary = str(it.get("summary") or it.get("text") or "")
-                full_text = str(it.get("full_text") or "")
-                if not full_text:
-                    parts = [code, str(it.get("title") or ""), summary]
-                    for cl in clauses:
-                        if isinstance(cl, dict):
-                            parts.append(f"{cl.get('clause_no', '')} {cl.get('title', '')} {cl.get('text', '')} {cl.get('commentary', '')}")
-                    full_text = "\n".join(p for p in parts if p)
-                kb_items.append(
-                    {
-                        "id": rid,
-                        "ref_type": rt,
-                        "code": code,
-                        "title": str(it.get("title") or code),
-                        "status": str(it.get("status") or "current"),
-                        "superseded_by": str(it.get("superseded_by") or ""),
-                        "publisher": str(it.get("publisher") or ""),
-                        "pub_date": str(it.get("pub_date") or ""),
-                        "url": str(it.get("url") or ""),
-                        "adopted": int(it.get("adopted", 1 if str(it.get("status") or "current") == "current" and idx <= 12 else 0)),
-                        "aliases": list(it.get("aliases") or []),
-                        "clauses": clauses,
-                        "summary": summary,
-                        "full_text": full_text,
-                    }
-                )
-        # Merge pack-specific fallback standards ONLY when pack is edu-school OR pack KB is empty
-        fallback_kb = (
-            DEFAULT_INDUSTRIAL_PARK_STANDARDS_KB
-            if is_park
-            else (DEFAULT_HOSPITAL_STANDARDS_KB if is_hospital else DEFAULT_STANDARDS_KB)
-        )
-        if pack_id == "edu-school" or not kb_items:
-            existing_codes = {x["code"].upper().replace(" ", "") for x in kb_items}
-            existing_ids = {x["id"] for x in kb_items}
-            for ds in fallback_kb:
-                norm_code = ds["code"].upper().replace(" ", "")
-                if ds["id"] not in existing_ids and norm_code not in existing_codes:
-                    item = dict(ds)
-                    parts = [item["code"], item["title"], item.get("summary", "")]
-                    for cl in item.get("clauses", []):
-                        parts.append(f"{cl.get('clause_no', '')} {cl.get('title', '')} {cl.get('text', '')} {cl.get('commentary', '')}")
-                    item["full_text"] = "\n".join(p for p in parts if p)
-                    kb_items.append(item)
-
-        return {
-            "pack_id": pack_id,
-            "display_name": display_name,
-            "outline_standard": outline_standard,
-            "vitals_primary_slot": vitals_primary_slot,
-            "vitals_primary_unit": vitals_primary_unit,
-            "default_slots": default_slots,
-            "pack": pack_raw,
-            "chapters": chapters,
-            "mandatory_clauses": mandatory_clauses,
-            "superseded_standards": superseded,
-            "forbidden_terms": forbidden_terms,
-            "review_rubrics": rubrics,
-            "standards_kb": kb_items,
-            "liangma_demo": demo_raw,
-            "context_token_budget": int(pack_raw.get("context_token_budget") or 28000),
-        }
+        return pack_registry.load_pack_legacy_dict(pack_id, config=self.config)
 
     # ==================== PROJECT LIFECYCLE ====================
 
@@ -2466,33 +2138,44 @@ class WorkbenchDB:
             proj_sec = system_floor
 
         pack_data = self.load_pack(pack_id)
-        pack_raw = pack_data.get("pack") if isinstance(pack_data.get("pack"), dict) else {}
-        pack_version = str(pack_raw.get("version") or pack_raw.get("pack_version") or "1.0.0")
+        pack_version = str(pack_data.get("version") or "1.0.0")
         primary_slot = pack_data.get("vitals_primary_slot") or "class_count"
 
         # Prepare bulk rows in memory before touching disk
         slot_rows: List[Tuple[Any, ...]] = []
         for s in pack_data["default_slots"]:
             sk = str(s["slot_key"])
-            vtype = str(s.get("type") or ("text" if sk in _TEXT_SLOT_KEYS else "number"))
+            vtype = str(s.get("value_type") or s.get("type") or ("text" if sk in _TEXT_SLOT_KEYS else "number"))
+            def_val = s.get("default")
+            if def_val is not None:
+                num_v = parse_numeric(def_val)
+                str_v = str(format_slot_value(def_val)) if num_v is not None else str(def_val)
+                st_v = "confirmed"
+                src_v = "行业包默认口径"
+            else:
+                num_v = None
+                str_v = None
+                st_v = "missing"
+                src_v = ""
+            meta_j = _to_json(s.get("meta") if isinstance(s.get("meta"), dict) else {})
             slot_rows.append(
                 (
                     sk,
                     str(s.get("group_name") or "基础参数"),
                     str(s.get("label") or sk),
-                    None,
-                    None,
+                    str_v,
+                    num_v,
                     str(s.get("unit") or ""),
-                    "missing",
+                    st_v,
                     "ai",
                     0,
-                    "",
+                    src_v,
                     "",
                     "",
                     str(s.get("formula") or ""),
                     1,
                     vtype,
-                    "{}",
+                    meta_j,
                     now,
                 )
             )
@@ -3290,7 +2973,12 @@ class WorkbenchDB:
         for ch in pack_data["chapters"]:
             cid = ch["id"]
             cblks = by_ch.get(cid, [])
-            pending = sum(1 for b in cblks if b["stage"] == "pending" or b.get("suggestion"))
+            pending = sum(
+                1
+                for b in cblks
+                if b["stage"] == "pending" or b.get("suggestion") or b.get("claim_status") == "claim_invalidated"
+            )
+            invalidated = sum(1 for b in cblks if b.get("claim_status") == "claim_invalidated")
             ready = sum(1 for b in cblks if b["stage"] == "ready")
             locked = sum(1 for b in cblks if b["locked"])
             status = "pending" if (pending > 0 or not cblks) else "ready"
@@ -3304,6 +2992,7 @@ class WorkbenchDB:
                     "required_clauses": ch.get("required_clauses", []),
                     "total_blocks": len(cblks),
                     "pending_blocks": pending,
+                    "invalidated_blocks": invalidated,
                     "ready_blocks": ready,
                     "locked_blocks": locked,
                     "status": status,
@@ -4812,7 +4501,9 @@ class WorkbenchDB:
         blocks = self.get_all_blocks(project_id)
         slots = self.list_slots(project_id)
         existing_slot_keys = {s["slot_key"] for s in slots}
-        pack_map = PACK_CHAPTER_SLOTS.get(pack_id) or PACK_CHAPTER_SLOTS["edu-school"]
+        from . import pack_registry
+
+        pack_map = pack_registry.get_chapter_slot_map(pack_id, config=self.config)
 
         by_ch: Dict[str, List[Dict[str, Any]]] = {}
         for b in blocks:
@@ -4873,7 +4564,9 @@ class WorkbenchDB:
         scope = normalize_target_scope(target_scope)
         proj = self.get_project(project_id)
         pack_id = (proj.get("pack_id") if proj else None) or "edu-school"
-        pack_map = PACK_CHAPTER_SLOTS.get(pack_id) or PACK_CHAPTER_SLOTS["edu-school"]
+        from . import pack_registry
+
+        pack_map = pack_registry.get_chapter_slot_map(pack_id, config=self.config)
         all_slots = self.list_slots(project_id)
 
         alias_groups: List[Tuple[str, ...]] = [
@@ -5743,3 +5436,286 @@ class WorkbenchDB:
             else:
                 row = conn.execute("SELECT COUNT(*) FROM outbound_audit_logs").fetchone()
         return int(row[0]) if row else 0
+
+    # ==================== SEMANTIC TABLES, ASSERTIONS, CLAIM BINDINGS & NORM WATCH (M2) ====================
+
+    def list_semantic_table_rows(
+        self,
+        project_id: str,
+        table_name: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        db_path = self.project_db_path(project_id)
+        if not db_path.exists():
+            return []
+        with self._connect(db_path, readonly=True) as conn:
+            if table_name:
+                rows = conn.execute(
+                    "SELECT * FROM semantic_table_rows WHERE table_name = ? ORDER BY seq ASC, row_pk ASC",
+                    (str(table_name),),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM semantic_table_rows ORDER BY table_name ASC, seq ASC, row_pk ASC"
+                ).fetchall()
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            d["row"] = _from_json(d.pop("row_json", "{}"), {})
+            d["formulas"] = _from_json(d.pop("formulas_json", "{}"), {})
+            d["is_subtotal"] = bool(d.get("is_subtotal"))
+            d["version"] = int(d.get("version") or 1)
+            out.append(d)
+        return out
+
+    def upsert_semantic_table_rows(
+        self,
+        project_id: str,
+        table_name: str,
+        rows: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        now = utc_now()
+        tname = str(table_name).strip()
+        with self._connect(self.project_db_path(project_id)) as conn:
+            for idx, item in enumerate(rows):
+                if not isinstance(item, dict):
+                    continue
+                rpk = str(item.get("row_pk") or item.get("id") or f"r_{idx + 1}")
+                seq = int(item.get("seq") if item.get("seq") is not None else idx)
+                row_data = item.get("row") if isinstance(item.get("row"), dict) else {
+                    k: v for k, v in item.items()
+                    if k not in {"table_name", "row_pk", "seq", "formulas", "source_ref", "is_subtotal", "version", "updated_at"}
+                }
+                formulas_data = item.get("formulas") if isinstance(item.get("formulas"), dict) else {}
+                src_ref = str(item.get("source_ref") or "")
+                is_sub = 1 if bool(item.get("is_subtotal")) else 0
+                conn.execute(
+                    """
+                    INSERT INTO semantic_table_rows (
+                        table_name, row_pk, seq, row_json, formulas_json, source_ref, is_subtotal, version, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+                    ON CONFLICT(table_name, row_pk) DO UPDATE SET
+                        seq=excluded.seq,
+                        row_json=excluded.row_json,
+                        formulas_json=excluded.formulas_json,
+                        source_ref=excluded.source_ref,
+                        is_subtotal=excluded.is_subtotal,
+                        version=COALESCE(semantic_table_rows.version, 1) + 1,
+                        updated_at=excluded.updated_at
+                    """,
+                    (tname, rpk, seq, _to_json(row_data), _to_json(formulas_data), src_ref, is_sub, now),
+                )
+        return self.list_semantic_table_rows(project_id, table_name=tname)
+
+    def list_assertion_states(self, project_id: str) -> List[Dict[str, Any]]:
+        db_path = self.project_db_path(project_id)
+        if not db_path.exists():
+            return []
+        with self._connect(db_path, readonly=True) as conn:
+            rows = conn.execute("SELECT * FROM assertion_states ORDER BY assertion_id ASC").fetchall()
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            d["passed"] = None if d.get("passed") is None else bool(d["passed"])
+            d["details"] = _from_json(d.pop("details_json", "{}"), {})
+            out.append(d)
+        return out
+
+    def upsert_assertion_states(
+        self,
+        project_id: str,
+        assertions: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        if not assertions:
+            return self.list_assertion_states(project_id)
+        now = utc_now()
+        with self._connect(self.project_db_path(project_id)) as conn:
+            for a in assertions:
+                if not isinstance(a, dict):
+                    continue
+                aid = str(a.get("assertion_id") or a.get("id") or "").strip()
+                if not aid:
+                    continue
+                passed_raw = a.get("passed")
+                passed_int = None if passed_raw is None else (1 if bool(passed_raw) else 0)
+                details = {
+                    "label": str(a.get("label") or aid),
+                    "watched_keys": list(a.get("watched_keys") or []),
+                    "values": dict(a.get("values") or {}),
+                }
+                conn.execute(
+                    """
+                    INSERT INTO assertion_states (
+                        assertion_id, expr, severity, std_ref, passed, message, details_json, evaluated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(assertion_id) DO UPDATE SET
+                        expr=excluded.expr,
+                        severity=excluded.severity,
+                        std_ref=excluded.std_ref,
+                        passed=excluded.passed,
+                        message=excluded.message,
+                        details_json=excluded.details_json,
+                        evaluated_at=excluded.evaluated_at
+                    """,
+                    (
+                        aid,
+                        str(a.get("expr") or ""),
+                        str(a.get("severity") or "error"),
+                        str(a.get("std_ref") or ""),
+                        passed_int,
+                        str(a.get("message") or ""),
+                        _to_json(details),
+                        now,
+                    ),
+                )
+        return self.list_assertion_states(project_id)
+
+    def list_claim_bindings(
+        self,
+        project_id: str,
+        block_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        db_path = self.project_db_path(project_id)
+        if not db_path.exists():
+            return []
+        with self._connect(db_path, readonly=True) as conn:
+            if block_id:
+                rows = conn.execute(
+                    "SELECT * FROM claim_bindings WHERE block_id = ? ORDER BY updated_at DESC",
+                    (str(block_id),),
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM claim_bindings ORDER BY chapter_id ASC, block_id ASC").fetchall()
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            d["assertion_ids"] = _from_json(d.pop("assertion_ids_json", "[]"), [])
+            d["watched_keys"] = _from_json(d.pop("watched_keys_json", "[]"), [])
+            d["last_eval"] = _from_json(d.pop("last_eval_json", "{}"), {})
+            out.append(d)
+        return out
+
+    def upsert_claim_binding(
+        self,
+        project_id: str,
+        binding: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        cid = str(binding.get("id") or f"cb_{binding.get('block_id') or make_id('cb')}")
+        now = utc_now()
+        bid = str(binding.get("block_id") or "")
+        ch_id = str(binding.get("chapter_id") or "")
+        aids = list(binding.get("assertion_ids") or [])
+        wkeys = list(binding.get("watched_keys") or [])
+        status = str(binding.get("status") or "clean")
+        last_eval = binding.get("last_eval") if isinstance(binding.get("last_eval"), dict) else {}
+        with self._connect(self.project_db_path(project_id)) as conn:
+            conn.execute(
+                """
+                INSERT INTO claim_bindings (
+                    id, block_id, chapter_id, assertion_ids_json, watched_keys_json, status, last_eval_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    block_id=excluded.block_id,
+                    chapter_id=excluded.chapter_id,
+                    assertion_ids_json=excluded.assertion_ids_json,
+                    watched_keys_json=excluded.watched_keys_json,
+                    status=excluded.status,
+                    last_eval_json=excluded.last_eval_json,
+                    updated_at=excluded.updated_at
+                """,
+                (cid, bid, ch_id, _to_json(aids), _to_json(wkeys), status, _to_json(last_eval), now),
+            )
+        rows = self.list_claim_bindings(project_id, block_id=bid)
+        return next((r for r in rows if r["id"] == cid), {"id": cid, "block_id": bid, "status": status})
+
+    def set_block_claim_status(
+        self,
+        project_id: str,
+        block_id: str,
+        claim_status: str,
+    ) -> Optional[Dict[str, Any]]:
+        st = str(claim_status or "clean").strip()
+        if st not in {"clean", "stale_numeric", "pending_suggestion", "claim_invalidated"}:
+            st = "clean"
+        now = utc_now()
+        with self._connect(self.project_db_path(project_id)) as conn:
+            conn.execute(
+                "UPDATE document_blocks SET claim_status = ?, updated_at = ? WHERE id = ?",
+                (st, now, str(block_id)),
+            )
+        return self.get_block(project_id, block_id)
+
+    def list_requirements(
+        self,
+        project_id: str,
+        status: Optional[str] = None,
+        chapter_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        db_path = self.project_db_path(project_id)
+        if not db_path.exists():
+            return []
+        clauses: List[str] = []
+        params: List[Any] = []
+        if status:
+            clauses.append("status = ?")
+            params.append(str(status))
+        if chapter_id:
+            clauses.append("chapter_id = ?")
+            params.append(str(chapter_id))
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._connect(db_path, readonly=True) as conn:
+            rows = conn.execute(
+                f"SELECT * FROM requirements {where} ORDER BY created_at DESC, rowid DESC",
+                tuple(params),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def list_norm_watch_status(self, pack_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        with self._connect(self.config.meta_db_path, readonly=True) as conn:
+            if pack_id:
+                rows = conn.execute(
+                    "SELECT * FROM norm_watch_status WHERE pack_id = ? ORDER BY norm_id ASC",
+                    (str(pack_id),),
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM norm_watch_status ORDER BY norm_id ASC").fetchall()
+        return [dict(r) for r in rows]
+
+    def upsert_norm_watch_status(self, entry: Dict[str, Any]) -> Dict[str, Any]:
+        nid = str(entry.get("norm_id") or "").strip()
+        if not nid:
+            raise ValueError("norm_id is required")
+        with self._connect(self.config.meta_db_path) as conn:
+            conn.execute(
+                """
+                INSERT INTO norm_watch_status (
+                    norm_id, pack_id, code, title, volatility, status, superseded_by,
+                    verified_at, verified_source, staleness_days, last_checked_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(norm_id) DO UPDATE SET
+                    pack_id=excluded.pack_id,
+                    code=excluded.code,
+                    title=excluded.title,
+                    volatility=excluded.volatility,
+                    status=excluded.status,
+                    superseded_by=excluded.superseded_by,
+                    verified_at=excluded.verified_at,
+                    verified_source=excluded.verified_source,
+                    staleness_days=excluded.staleness_days,
+                    last_checked_at=excluded.last_checked_at
+                """,
+                (
+                    nid,
+                    str(entry.get("pack_id") or ""),
+                    str(entry.get("code") or nid),
+                    str(entry.get("title") or ""),
+                    str(entry.get("volatility") or "soft"),
+                    str(entry.get("status") or "in_use_unverified"),
+                    str(entry.get("superseded_by") or ""),
+                    str(entry.get("verified_at") or ""),
+                    str(entry.get("verified_source") or ""),
+                    int(entry.get("staleness_days") or 90),
+                    str(entry.get("last_checked_at") or utc_now()),
+                ),
+            )
+            row = conn.execute("SELECT * FROM norm_watch_status WHERE norm_id = ?", (nid,)).fetchone()
+        return dict(row) if row else dict(entry)

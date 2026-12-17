@@ -967,3 +967,96 @@ chapter_specs:
     wave: 3
     context_token_budget: 28000
     required_clauses: ["发改投资规〔2023〕304号#10", "国务院令第712号#9"]
+
+formulas:
+  total_students:
+    label: 在校生总数
+    expr: "round(class_count * students_per_class, 0)"
+    unit: 人
+    precision: 0
+    std_refs: ["GB 50099-2011"]
+  staff_count:
+    label: 教职工编制
+    expr: "round((2.9 + 0.6) * class_count, 0)"
+    unit: 人
+    precision: 0
+    std_refs: ["京教建〔2018〕11号"]
+  total_area:
+    label: 总建筑面积
+    expr: "round(above_ground_area + underground_area, 2)"
+    unit: m²
+    std_refs: ["GB 50099-2011"]
+  far:
+    label: 容积率
+    expr: "round(above_ground_area / site_area, 2)"
+    unit: ""
+    std_refs: ["GB 50099-2011"]
+  land_per_student:
+    label: 生均用地面积
+    expr: "round(site_area / total_students, 2)"
+    unit: m²/人
+    std_refs: ["GB 50099-2011"]
+  area_per_student:
+    label: 生均地上建筑面积
+    expr: "round(above_ground_area / total_students, 2)"
+    unit: m²/人
+    std_refs: ["京教建〔2018〕11号"]
+  civil_defense_area:
+    label: 配建人防面积
+    expr: "round(above_ground_area * 0.09, 2)"
+    unit: m²
+    std_refs: ["京人防发〔2020〕106号"]
+  contingency_cost:
+    label: 基本预备费(5%)
+    expr: "round((eng_cost + other_cost) * 0.05, 2)"
+    unit: 万元
+    std_refs: ["CECA/GC 1-2015"]
+  total_investment:
+    label: 估算总投资
+    expr: "round(eng_cost + other_cost + contingency_cost, 2)"
+    unit: 万元
+    std_refs: ["发改投资规〔2023〕304号"]
+
+assertions:
+  assert_far_limit:
+    label: 校园容积率控制上限
+    expr: "far <= 1.20"
+    severity: error
+    std_ref: "GB 50099-2011"
+    message: "中小学校容积率超出 1.20 常规控制上限，需专项规划论证与日照复核"
+  assert_building_height:
+    label: 教学楼建筑控制高度
+    expr: "building_height <= 24.0"
+    severity: error
+    std_ref: "GB 50099-2011 §4.3.2"
+    message: "建筑控制高度超过 24m，请复核中小学教学用房层数与疏散强制条款"
+  assert_land_per_student:
+    label: 生均用地面积指标
+    expr: "land_per_student >= 15.0"
+    severity: warn
+    std_ref: "GB 50099-2011"
+    message: "生均用地面积低于 15.0 m²/人，需补充紧凑用地立体复合开发补偿论证"
+  assert_area_per_student:
+    label: 生均地上建筑面积指标
+    expr: "area_per_student >= 10.0"
+    severity: warn
+    std_ref: "京教建〔2018〕11号"
+    message: "生均地上建筑面积低于 10.0 m²/人，请复核校舍功能配置标准"
+  assert_renewable_60:
+    label: 可再生能源供热占比红线
+    expr: "renewable_ratio >= 0.60"
+    severity: error
+    std_ref: "京发改〔2023〕1309号"
+    message: "可再生能源供热占比低于 60%，不满足京发改〔2023〕1309号 30% 市级补助申请条件"
+  assert_heating_clean:
+    label: 供热系统清洁低碳约束
+    expr: "heating_type != '独立燃气锅炉'"
+    severity: error
+    std_ref: "京发改〔2023〕1309号"
+    message: "新建公共建筑不宜采用独立燃气锅炉，应优先采用地源/空气源热泵等可再生能源供热"
+  assert_positive_inv:
+    label: 估算总投资合理性
+    expr: "total_investment > 0"
+    severity: error
+    std_ref: "发改投资规〔2023〕304号"
+    message: "估算总投资必须大于 0"

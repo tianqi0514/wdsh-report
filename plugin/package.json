@@ -1,6 +1,6 @@
 {
   "name": "workdsh-plugin-1212zz-writing",
-  "version": "0.9.16",
+  "version": "0.9.17",
   "private": true,
   "type": "module",
   "description": "政府投资类可研报告 Writing Harness 人机共编工作台（方案 C 混合直连）",

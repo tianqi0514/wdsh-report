@@ -5564,6 +5564,421 @@ chapter_pruning_map:
         finally:
             shutil.rmtree(sig_root, ignore_errors=True)
 
+    # ---- 35. v0.9.17 M2: DAG (T1-T5), pack_registry Hot-Plug Thin Plugin (v2.3) & Norm Watcher C21 ----
+    def test_v0917_m2_dag_t1_to_t5_hotplug_thin_plugin_and_norm_watcher(self) -> None:
+        from backend import dag_engine, norm_watcher, pack_registry
+
+        # T1: Kahn cycle detection + AST whitelist injection guard
+        with self.assertRaises(dag_engine.CyclicFormulaError) as cyc_ctx:
+            dag_engine.topological_order(
+                {
+                    "a": {"expr": "b + 1"},
+                    "b": {"expr": "c * 2"},
+                    "c": {"expr": "a - 3"},
+                }
+            )
+        self.assertGreaterEqual(len(cyc_ctx.exception.cycle_path), 3)
+
+        for evil in (
+            "__import__('os').system('echo pwn')",
+            "(1).__class__.__mro__",
+            "[x for x in [1, 2]]",
+            "eval('1+1')",
+            "(lambda x: x)(1)",
+        ):
+            with self.assertRaises(dag_engine.UnsafeExpressionError):
+                dag_engine._SafeASTEvaluator({}).eval_expr(evil)
+
+        # T2: Decimal zero floating-point drift, strict MISSING propagation, subtotal exclusion & enum/chained assertions
+        ev_dec = dag_engine._SafeASTEvaluator(
+            env={
+                "heating_type": "地源热泵",
+                "reserve_rate": dag_engine._to_decimal("0.05"),
+                "missing_val": None,
+            },
+            tables={
+                "buildings": [
+                    {"row_pk": "b1", "is_subtotal": False, "row": {"area": "1000.1"}},
+                    {"row_pk": "b2", "is_subtotal": False, "row": {"area": "2000.2"}},
+                    {"row_pk": "sub", "is_subtotal": True, "row": {"area": "3000.3"}},
+                ]
+            },
+        )
+        self.assertIs(ev_dec.eval_expr("0.1 + 0.2 == 0.3"), True)
+        self.assertIsNone(ev_dec.eval_expr("missing_val + 10"))
+        self.assertIsNone(ev_dec.eval_expr("10 / 0"))
+        self.assertEqual(str(ev_dec.eval_expr("sum(col('buildings', 'area'))")), "3000.3")
+        self.assertIs(ev_dec.eval_expr("heating_type != '独立燃气锅炉'"), True)
+        self.assertIs(ev_dec.eval_expr("0.03 <= reserve_rate <= 0.10"), True)
+
+        # Verify packs/industrial-park/pack.yaml cleaned redundant chapter_specs while pack_registry derives it cleanly
+        park_pack = pack_registry.get_pack("industrial-park", config=self.cfg)
+        self.assertNotIn("chapter_specs", park_pack.raw_pack)
+        self.assertIn("ch01", park_pack.chapter_specs)
+        self.assertIn("assert_admin_land_7pct", park_pack.assertions)
+
+        # Prepare isolated packs_dir inside test temp root so hot-plugging never pollutes repo packs/
+        iso_root = Path(tempfile.mkdtemp(prefix="w1212_m2_hotplug_"))
+        try:
+            iso_packs = iso_root / "packs"
+            iso_packs.mkdir(parents=True, exist_ok=True)
+            iso_cfg = load_config(
+                {
+                    "host": "127.0.0.1",
+                    "port": 0,
+                    "data_dir": iso_root / "workbench",
+                    "projects_dir": iso_root / "projects",
+                    "packs_dir": iso_packs,
+                    "static_dir": _REPO_ROOT / "frontend",
+                }
+            )
+            iso_db = WorkbenchDB(iso_cfg)
+            iso_ai = MockAIEngine(iso_db, iso_cfg)
+            server = create_server(iso_cfg, ai_engine=iso_ai, auto_seed_demo=False)
+            port = server.server_address[1]
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+
+            def _req(method: str, path: str, payload: Optional[Dict[str, Any]] = None) -> Tuple[int, Dict[str, Any]]:
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+                try:
+                    body_b = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else b""
+                    hdrs = {"Content-Type": "application/json"} if payload is not None else {}
+                    conn.request(method, path, body=body_b, headers=hdrs)
+                    resp = conn.getresponse()
+                    raw = resp.read().decode("utf-8", errors="replace")
+                    return resp.status, (json.loads(raw) if raw.strip() else {})
+                finally:
+                    conn.close()
+
+            try:
+                # T3 + T4 + T5: edu-school assertion flip -> BlastRadius -> commit 409/200 -> claim_invalidated blocks export -> reverify clears
+                edu = iso_db.create_project("M2断言翻红闭环验证学校", pack_id="edu-school", location="北京市朝阳区")
+                epid = edu["id"]
+                for k, v in (
+                    ("class_count", 24),
+                    ("students_per_class", 45),
+                    ("site_area", 24000),
+                    ("above_ground_area", 19200),
+                    ("underground_area", 8000),
+                    ("building_height", 18),
+                    ("eng_cost", 18000),
+                    ("other_cost", 2500),
+                    ("renewable_energy_cost", 1200),
+                    ("renewable_ratio", 1.0),
+                    ("heating_type", "地源热泵+空气源热泵"),
+                ):
+                    iso_db.upsert_slot(epid, k, value=v, status="confirmed", owner="human", _touch=False)
+                calc_mod.recalc_project(iso_db, epid, create_suggestions_for_locked=False)
+
+                # Seed unlocked ready block referencing far & renewable_ratio, plus locked block referencing above_ground_area
+                iso_db.upsert_block(
+                    epid,
+                    {
+                        "id": "blk_ch05_1",
+                        "chapter_id": "ch05",
+                        "seq": 1,
+                        "title": "5.1 校园容积率与可再生能源供热论证",
+                        "stage": "ready",
+                        "owner": "ai",
+                        "locked": 0,
+                        "html_content": '<p>项目容积率 <span class="slot-chip" data-slot-key="far">0.8</span>，可再生能源供热占比 <span class="slot-chip" data-slot-key="renewable_ratio">1</span>，满足补助口径。</p>',
+                        "slot_keys": ["far", "renewable_ratio"],
+                    },
+                )
+                locked_orig = '<p>人工定稿锁段：地上面积 <span class="slot-chip" data-slot-key="above_ground_area">19,200 m²</span>。</p>'
+                iso_db.upsert_block(
+                    epid,
+                    {
+                        "id": "blk_ch05_2",
+                        "chapter_id": "ch05",
+                        "seq": 2,
+                        "title": "5.2 人工定稿锁定段",
+                        "stage": "ready",
+                        "owner": "human",
+                        "locked": 1,
+                        "html_content": locked_orig,
+                        "slot_keys": ["above_ground_area"],
+                    },
+                )
+
+                # T3: POST /dag/simulate (pure in-memory, <50ms, flips assert_far_limit & assert_renewable_60)
+                st_sim, sim_res = _req(
+                    "POST",
+                    f"/api/projects/{epid}/dag/simulate",
+                    {"patch": {"scalars": {"above_ground_area": 36000, "renewable_ratio": 0.45}}},
+                )
+                self.assertEqual(st_sim, 200)
+                br = sim_res["blast_radius"]
+                self.assertLess(br["eval_time_ms"], 100.0)
+                self.assertFalse(br["silent_ok"])
+                flipped_ids = {a["id"] for a in br["flipped_assertions"] if a.get("flipped_to_fail")}
+                self.assertIn("assert_far_limit", flipped_ids)
+                self.assertIn("assert_renewable_60", flipped_ids)
+                inv_bids = {c["block_id"] for c in br["invalidated_claims"]}
+                self.assertIn("blk_ch05_1", inv_bids)
+                lock_bids = {c["block_id"] for c in br["locked_block_suggestions"]}
+                self.assertIn("blk_ch05_2", lock_bids)
+                # Confirm ZERO DB mutation during simulate
+                self.assertEqual((iso_db.get_slot(epid, "above_ground_area") or {}).get("value"), 19200)
+                self.assertEqual((iso_db.get_block(epid, "blk_ch05_1") or {}).get("claim_status"), "clean")
+
+                # T4: POST /dag/commit rejects stale base_versions with 409 VERSION_CONFLICT
+                st_c409, c409 = _req(
+                    "POST",
+                    f"/api/projects/{epid}/dag/commit",
+                    {
+                        "patch": {"scalars": {"above_ground_area": 36000, "renewable_ratio": 0.45}},
+                        "base_versions": {"above_ground_area": 999},
+                    },
+                )
+                self.assertEqual(st_c409, 409)
+                self.assertEqual(c409.get("code"), "VERSION_CONFLICT")
+
+                cur_ag_ver = (iso_db.get_slot(epid, "above_ground_area") or {}).get("version", 1)
+                st_com, com_res = _req(
+                    "POST",
+                    f"/api/projects/{epid}/dag/commit",
+                    {
+                        "patch": {"scalars": {"above_ground_area": 36000, "renewable_ratio": 0.45}},
+                        "base_versions": {"above_ground_area": cur_ag_ver},
+                        "reason": "方案扩容试算提交",
+                    },
+                )
+                self.assertEqual(st_com, 200)
+                self.assertTrue(bool(com_res.get("snapshot_id")))
+                # Unlocked invalidated block marked claim_invalidated; locked block untouched + red-green suggestion attached
+                b1_after = iso_db.get_block(epid, "blk_ch05_1")
+                b2_after = iso_db.get_block(epid, "blk_ch05_2")
+                assert b1_after is not None and b2_after is not None
+                self.assertEqual(b1_after["claim_status"], "claim_invalidated")
+                self.assertEqual(b2_after["html_content"], locked_orig)
+                self.assertIsNotNone(b2_after.get("suggestion"))
+
+                # GET /chapters/ch05 returns claim_binding details; GET /export-readiness blocks clean export
+                st_ch5, ch5_res = _req("GET", f"/api/projects/{epid}/chapters/ch05")
+                self.assertEqual(st_ch5, 200)
+                ch5_b1 = next(b for b in ch5_res["blocks"] if b["id"] == "blk_ch05_1")
+                self.assertEqual(ch5_b1["claim_status"], "claim_invalidated")
+                self.assertIn("claim_binding", ch5_b1)
+
+                # Seed 1 open blocker requirement to verify open_blocker_requirements in export-readiness
+                with iso_db._connect(iso_db.project_db_path(epid)) as conn:
+                    conn.execute(
+                        """
+                        INSERT INTO requirements (id, source_type, chapter_id, block_id, content, priority, status, created_at, updated_at)
+                        VALUES ('req_blk_1', 'manual', 'ch05', 'blk_ch05_1', '必须补充日照复核说明', 'blocker', 'open', '2026-12-17T00:00:00Z', '2026-12-17T00:00:00Z')
+                        """
+                    )
+                st_er1, er1 = _req("GET", f"/api/projects/{epid}/export-readiness")
+                self.assertEqual(st_er1, 200)
+                self.assertFalse(er1["ready"])
+                self.assertEqual(len(er1["invalidated_claims"]), 1)
+                self.assertEqual(er1["invalidated_claims"][0]["block_id"], "blk_ch05_1")
+                self.assertEqual(er1["open_blocker_requirements"], 1)
+
+                # T5: POST /blocks/blk_ch05_1/reverify clears claim_invalidated and removes blocker from export-readiness
+                st_rv, rv_res = _req("POST", f"/api/projects/{epid}/blocks/blk_ch05_1/reverify", {})
+                self.assertEqual(st_rv, 200)
+                self.assertEqual(rv_res["block"]["claim_status"], "clean")
+                st_er2, er2 = _req("GET", f"/api/projects/{epid}/export-readiness")
+                self.assertEqual(st_er2, 200)
+                self.assertEqual(er2["invalidated_claims"], [])
+
+                # 4th Vertical Zero-Restart Hot-Plug: drop v2.3 thin plugin `feasibility-edu-research` into W1212_PACKS_DIR + cyclic bad pack
+                hot_dir = iso_packs / "feasibility-edu-research"
+                hot_dir.mkdir(parents=True, exist_ok=True)
+                (hot_dir / "plugin.json").write_text(
+                    json.dumps(
+                        {
+                            "vertical_id": "feasibility-edu-research",
+                            "name": "高校科研用房可行性研究报告垂类插件",
+                            "version": "2.2.0",
+                            "architecture": "thin-vertical-plugin",
+                            "entry_pack": "pack.yaml",
+                            "norms_registry": "norms.yaml",
+                        },
+                        ensure_ascii=False,
+                    ),
+                    encoding="utf-8",
+                )
+                (hot_dir / "pack.yaml").write_text(
+                    """
+meta:
+  pack_id: feasibility-edu-research
+  version: 2.2.0
+  precision: 2
+scalars:
+  site_area: {label: 总用地面积, unit: m², type: number, min: 0}
+  above_ground_area: {label: 地上建筑面积, unit: m², type: number, min: 0}
+  underground_area: {label: 地下建筑面积, unit: m², type: number, min: 0}
+  researcher_count: {label: 服务科研人员规模, unit: 人, type: int, min: 1}
+  eng_cost: {label: 工程费用, unit: 万元, type: number, min: 0}
+  other_cost: {label: 工程建设其他费, unit: 万元, type: number, min: 0}
+  reserve_rate: {label: 基本预备费率, unit: "%", type: number, default: 0.05}
+formulas:
+  total_area: {expr: "round(above_ground_area + underground_area, 2)", unit: m², std_refs: ["JB191-2018"]}
+  far: {expr: "round(above_ground_area / site_area, 2)", unit: "", std_refs: ["NDRC-2023-304"]}
+  area_per_researcher: {expr: "round(total_area / researcher_count, 2)", unit: "m²/人", std_refs: ["JB191-2018"]}
+  reserve_cost: {expr: "round((eng_cost + other_cost) * reserve_rate, 2)", unit: 万元, std_refs: ["NDRC-2023-304"]}
+  total_inv: {expr: "round(eng_cost + other_cost + reserve_cost, 2)", unit: 万元, std_refs: ["NDRC-2023-304"]}
+assertions:
+  assert_far_cap:
+    expr: "far <= 2.5"
+    severity: error
+    std_ref: NDRC-2023-304
+    message: "高校科研用地容积率超出 2.5 控制上限"
+  assert_jb191_area_cap:
+    expr: "area_per_researcher <= 45.0"
+    severity: error
+    std_ref: JB191-2018
+    message: "人均科研用房面积超出建标191-2018上限"
+norm_refs: [NDRC-2023-304, JB191-2018]
+""",
+                    encoding="utf-8",
+                )
+                (hot_dir / "outline.yaml").write_text(
+                    """
+meta: {id: outline-edu-research, version: 0.1.0}
+sections:
+  - {id: CH1, order: 1, title: 概述}
+  - {id: CH2, order: 2, title: 项目建设背景和必要性}
+  - {id: CH3, order: 3, title: 项目需求分析与产出方案}
+  - {id: CH4, order: 4, title: 项目选址与要素保障}
+  - {id: CH5, order: 5, title: 项目建设方案}
+  - {id: CH6, order: 6, title: 项目运营方案}
+  - {id: CH7, order: 7, title: 项目投融资与财务方案}
+  - {id: CH8, order: 8, title: 项目影响效果分析}
+  - {id: CH9, order: 9, title: 项目风险管控方案}
+  - {id: CH10, order: 10, title: 研究结论与建议}
+""",
+                    encoding="utf-8",
+                )
+                (hot_dir / "norms.yaml").write_text(
+                    """
+meta: {id: fsr-norms, staleness_window_days: 90}
+norms:
+  NDRC-2023-304:
+    code: 发改投资规〔2023〕304号
+    title: 政府投资项目可行性研究报告编写通用大纲
+    status: verified_current
+    verified_at: "2020-01-01"
+  JB191-2018:
+    code: 建标191-2018
+    title: 普通高等学校建筑面积指标
+    status: in_use_unverified
+  OLD-STD-2000:
+    code: GB 50000-2000
+    title: 废止测试旧标准
+    status: superseded
+    superseded_by: GB 55099-2024
+""",
+                    encoding="utf-8",
+                )
+                # Also drop a broken cyclic pack to confirm reload_packs isolates errors without crashing
+                cyc_dir = iso_packs / "broken-cyclic-pack"
+                cyc_dir.mkdir(parents=True, exist_ok=True)
+                (cyc_dir / "pack.yaml").write_text(
+                    "pack_id: broken-cyclic-pack\nformulas:\n  x: {expr: 'y + 1'}\n  y: {expr: 'x + 1'}\n",
+                    encoding="utf-8",
+                )
+
+                # Zero-restart hot discovery via POST /api/packs/reload
+                st_rel, rel_res = _req("POST", "/api/packs/reload", {})
+                self.assertEqual(st_rel, 200)
+                pack_ids_found = [p["pack_id"] for p in rel_res["packs"]]
+                self.assertIn("feasibility-edu-research", pack_ids_found)
+                self.assertTrue(any(e["pack_id"] == "broken-cyclic-pack" for e in rel_res["errors"]))
+
+                # Create project on hot-plugged 4th vertical, commit inputs & verify zero-Python calculation + tables + schemes
+                st_np, np_res = _req(
+                    "POST",
+                    "/api/projects",
+                    {"name": "高校交叉科研实验楼示范项目", "pack_id": "feasibility-edu-research", "location": "北京市海淀区"},
+                )
+                self.assertEqual(st_np, 201)
+                rpid = np_res["project"]["id"]
+                self.assertEqual((iso_db.get_slot(rpid, "reserve_rate") or {}).get("value"), 0.05)
+
+                st_rc, rc_res = _req(
+                    "POST",
+                    f"/api/projects/{rpid}/dag/commit",
+                    {
+                        "patch": {
+                            "scalars": {
+                                "site_area": 10000,
+                                "above_ground_area": 18000,
+                                "underground_area": 6000,
+                                "researcher_count": 600,
+                                "eng_cost": 12000,
+                                "other_cost": 2000,
+                            }
+                        }
+                    },
+                )
+                self.assertEqual(st_rc, 200)
+                self.assertEqual((iso_db.get_slot(rpid, "total_area") or {}).get("value"), 24000)
+                self.assertEqual((iso_db.get_slot(rpid, "far") or {}).get("value"), 1.8)
+                self.assertEqual((iso_db.get_slot(rpid, "area_per_researcher") or {}).get("value"), 40)
+                self.assertEqual((iso_db.get_slot(rpid, "reserve_cost") or {}).get("value"), 700)
+                self.assertEqual((iso_db.get_slot(rpid, "total_inv") or {}).get("value"), 14700)
+                self.assertEqual(rc_res["vitals"]["primary_scale_label"], "600 人")
+
+                st_tb, tb_res = _req("GET", f"/api/projects/{rpid}/tables")
+                self.assertEqual(st_tb, 200)
+                self.assertEqual(len(tb_res["tables"]), 2)
+                self.assertEqual(tb_res["tables"][0]["table_no"], "表 1-1")
+                self.assertEqual(tb_res["tables"][1]["table_no"], "表 1-2")
+
+                # Norm Watcher GET/POST + C21 cited-only lint + air_gapped hard block
+                st_nw, nw_res = _req("GET", f"/api/norms/watch?pack_id=feasibility-edu-research&project_id={rpid}")
+                self.assertEqual(st_nw, 200)
+                self.assertEqual(nw_res["staleness_window_days"], 90)
+                self.assertEqual(len(nw_res["volatile_classes"]), 7)
+                by_nid = {it["norm_id"]: it for it in nw_res["items"]}
+                self.assertEqual(by_nid["NDRC-2023-304"]["status"], "stale")
+                self.assertEqual(by_nid["JB191-2018"]["status"], "in_use_unverified")
+                self.assertEqual(by_nid["OLD-STD-2000"]["status"], "superseded")
+                self.assertIn("GB 55099-2024", by_nid["OLD-STD-2000"]["soft_replace_trace"])
+
+                # C21 only flags cited expired/superseded norms (cite NDRC-2023-304, do NOT cite OLD-STD-2000)
+                iso_db.upsert_block(
+                    rpid,
+                    {
+                        "id": "blk_ch01_1",
+                        "chapter_id": "ch01",
+                        "seq": 1,
+                        "title": "1.1 科研用房概述",
+                        "stage": "ready",
+                        "owner": "ai",
+                        "html_content": '<p>依据 <span class="cite-pill" data-ref-id="NDRC-2023-304">发改投资规〔2023〕304号</span> 编制本报告。</p>',
+                        "ref_ids": ["NDRC-2023-304"],
+                    },
+                )
+                lint_r = verify_mod.run_lint(iso_db, rpid, persist=False)
+                c21_hits = [f for f in lint_r["findings"] if f["rule_id"] == "C21"]
+                self.assertTrue(any("304" in f["matched_text"] for f in c21_hits), c21_hits)
+                self.assertFalse(any("50000-2000" in f["matched_text"] for f in c21_hits), c21_hits)
+
+                # Switch system to air_gapped -> POST /api/norms/watch blocks outbound and records audit
+                iso_db.set_system_security_mode("air_gapped")
+                st_nwp, nwp_res = _req(
+                    "POST",
+                    "/api/norms/watch",
+                    {"pack_id": "feasibility-edu-research", "project_id": rpid},
+                )
+                self.assertEqual(st_nwp, 200)
+                self.assertFalse(nwp_res["web_check_allowed"])
+                self.assertEqual(nwp_res["online_checked"], 0)
+                self.assertEqual(nwp_res["blocked_reason"], "AIR_GAPPED_BLOCKED")
+                self.assertGreaterEqual(iso_db.count_outbound_audits(rpid), 1)
+            finally:
+                server.shutdown()
+                server.server_close()
+        finally:
+            shutil.rmtree(iso_root, ignore_errors=True)
+            pack_registry.reload_packs(self.cfg)
+
     @staticmethod
     def _make_commented_docx(
         chapter_heading: str,

@@ -753,6 +753,107 @@ def _parse_slot_number(val: Any) -> Optional[float]:
         return None
 
 
+def _is_k12_school_pack(pack_id: Optional[str]) -> bool:
+    """Strictly match K-12 compulsory-education school packs ONLY.
+    Hot-plugged higher-education / research verticals such as `feasibility-edu-research`
+    MUST return False so they never inherit K-12 prompts, chapter skills, or slot catalogs.
+    """
+    pk = str(pack_id or "").strip().lower()
+    if not pk:
+        return False
+    if pk in {"edu-school", "edu_school", "k12-school", "k12_school"}:
+        return True
+    if any(tok in pk for tok in ("research", "university", "college", "lab", "higher-ed", "campus")):
+        return False
+    return "school" in pk
+
+
+def _is_hospital_pack(pack_id: Optional[str]) -> bool:
+    pk = str(pack_id or "").strip().lower()
+    return bool(pk and ("hospital" in pk or "medical" in pk or pk == "med" or pk.startswith("med-")))
+
+
+def _is_industrial_park_pack(pack_id: Optional[str]) -> bool:
+    pk = str(pack_id or "").strip().lower()
+    return bool(pk and ("industrial" in pk or "park" in pk))
+
+
+# Universal / thin-vertical engineering regex patterns (filtered strictly by project catalog_keys!)
+GENERIC_VERTICAL_REGEX_SLOT_RULES: List[Tuple[str, str, str, str, bool]] = [
+    ("project_unit_name", "项目单位名称", "", r"(?:项目单位(?:[（(]建设单位[）)])?名称|建设单位名称|(?:项目单位|建设单位|项目法人)(?!性质|职责|类别|类型))\s*[：:]\s*([^\n|｜。；;]{3,60})", False),
+    ("project_unit_nature", "项目单位性质与职责", "", r"(?:项目单位性质与(?:建设管理)?职责|单位性质与(?:建设管理)?职责|项目单位性质|建设管理职责)\s*[：:]\s*([^\n|｜。；;]+(?:\n(?!(?:\d+[.、]|[一二三四五六七八九十]+[、.]))[^\n|｜。；;]+){0,2})", False),
+    ("site_area", "总用地面积", "㎡", r"(?:总用地面积|规划用地面积|建设用地面积|项目用地面积|占地面积)[^\n。；;]{0,14}?([\d,]+(?:\.\d+)?)\s*(?:平方米|㎡|m2|m²)", True),
+    ("above_ground_area", "地上建筑面积", "㎡", r"(?:地上(?:总)?建筑面积)[^\n。；;]{0,14}?([\d,]+(?:\.\d+)?)\s*(?:平方米|㎡|m2|m²)", True),
+    ("underground_area", "地下建筑面积", "㎡", r"(?:地下(?:总)?建筑面积)[^\n。；;]{0,14}?([\d,]+(?:\.\d+)?)\s*(?:平方米|㎡|m2|m²)", True),
+    ("total_area", "总建筑面积", "㎡", r"(?:总建筑面积)[^\n。；;]{0,14}?([\d,]+(?:\.\d+)?)\s*(?:平方米|㎡|m2|m²)", True),
+    ("far", "容积率", "", r"容积率[^\n。；;]{0,12}?(?:不大于|不超过|≤|约|为|:|：)?\s*([0-9]+(?:\.\d{1,3})?)", True),
+    ("researcher_count", "服务科研人员规模", "人", r"(?:服务科研人员(?:规模)?|科研人员(?:规模|总数|人数)?|研究人员(?:规模|人数)?|专职科研人员)[^\n。；;]{0,16}?([\d,]+)\s*(?:人|名)", True),
+    ("area_per_researcher", "人均科研用房面积", "㎡/人", r"(?:人均科研(?:用房)?(?:建筑)?面积)[^\n。；;]{0,14}?([\d,]+(?:\.\d+)?)\s*(?:㎡/人|平方米/人|m2/人|m²/人)", True),
+    ("eng_cost", "工程费用", "万元", r"(?:建安工程费|建筑安装工程费|工程费用)[^\n。；;]{0,14}?([\d,]+(?:\.\d+)?)\s*万元", True),
+    ("other_cost", "工程建设其他费", "万元", r"(?:工程建设其他费(?:用)?)[^\n。；;]{0,14}?([\d,]+(?:\.\d+)?)\s*万元", True),
+    ("reserve_cost", "基本预备费", "万元", r"(?:基本预备费|预备费)[^\n。；;]{0,14}?([\d,]+(?:\.\d+)?)\s*万元", True),
+    ("contingency_cost", "基本预备费", "万元", r"(?:基本预备费|预备费)[^\n。；;]{0,14}?([\d,]+(?:\.\d+)?)\s*万元", True),
+    ("reserve_rate", "基本预备费率", "%", r"(?:基本预备费率|预备费率)[^\n。；;]{0,12}?([0-9]+(?:\.\d{1,2})?)\s*[%％]", True),
+    ("total_inv", "估算总投资", "万元", r"(?:项目总投资|估算总投资|总投资)[^\n。；;]{0,14}?([\d,]+(?:\.\d+)?)\s*万元", True),
+    ("total_investment", "项目总投资", "万元", r"(?:项目总投资|估算总投资|总投资)[^\n。；;]{0,14}?([\d,]+(?:\.\d+)?)\s*万元", True),
+    ("green_ratio", "绿地率", "%", r"绿地率[^\n。；;]{0,12}?(?:不小于|不少于|≥|约|为|:|：)?\s*([0-9]+(?:\.\d{1,2})?)\s*[%％]", True),
+    ("building_height", "建筑控制高度", "m", r"(?:建筑(?:控制)?高度|控高|限高)[^\n。；;]{0,12}?(?:不大于|不超过|≤|约|为|:|：)?\s*([0-9]+(?:\.\d{1,2})?)\s*(?:米|m\b)", True),
+    ("parking_spaces", "机动车停车位", "个", r"(?:机动车(?:总)?(?:停车)?位|(?<!人防)地下(?:机动车)?车位|(?<!人防)(?<!人防地下)(?<!非机动车)停车位)[^\n。；;]{0,14}?(\d{1,4})\s*(?:个|辆)", True),
+    ("civil_defense_area", "人防建筑面积", "㎡", r"(?:人防(?:工程)?(?:建筑)?面积)[^\n。；;]{0,14}?([\d,]+(?:\.\d+)?)\s*(?:平方米|㎡|m2|m²)", True),
+    ("seismic_intensity", "抗震设防烈度", "度", r"抗震设防烈度[^\n。；;]{0,10}?([6789](?:\.5)?)\s*度", True),
+    ("duration_months", "建设工期", "个月", r"(?:建设(?:工)?期|施工期)[^\n。；;]{0,10}?(\d{1,2})\s*个月", True),
+    ("construction_period", "建设工期", "个月", r"(?:建设(?:工)?期|施工期)[^\n。；;]{0,10}?(\d{1,2})\s*个月", True),
+]
+
+
+_FALSE_COMPLIANCE_REPLACEMENTS: Tuple[Tuple[re.Pattern, str], ...] = (
+    (re.compile(r"(?<![不未否无待])(?:完全|全面|严格|充分)符合(?:相关|现行|国家及地方|规划|规范|标准|控制)?(?:要求|规定|指标|条件|上限|红线)?"), "按最新核定口径存在偏差，尚待专项复核整改"),
+    (re.compile(r"(?<![不未否无待])(?:完全|全面|充分|均能?)满足(?:规划|规范|标准|控制)?(?:要求|规定|指标|条件|上限|限值|红线)"), "按最新核定口径暂未满足控制要求，需专项调整或报批论证"),
+    (re.compile(r"(?<![不未否无待])(?:均|全部|完全|指标|各项指标)达标"), "存在超标项，尚待按最新口径整改复核"),
+    (re.compile(r"(?<![不未否无待])符合(?:规划条件|控制指标|规范要求|国家标准|限值要求|容积率要求|标准要求)"), "按最新核定口径需复核其合规性并补充整改论证"),
+    (re.compile(r"(?<![不未否无待])满足(?:规划条件|控制指标|规范要求|限值要求|容积率要求|标准要求)"), "按最新核定口径暂不满足控制要求，需调整方案或专项论证"),
+    (re.compile(r"(?<![不未否无待])(?:未超过|未超出|不超过|不超出|低于)(?=[^。；;\n]{0,18}(?:上限|限值|红线|控制值|控制指标|标准))"), "已超出"),
+    (re.compile(r"(?<![不未否无待])符合(?=《)"), "需按最新口径对照复核"),
+    (re.compile(r"(?<![不未否无待])(?<![待核复查是])达标(?=[。；;，,\s）)])"), "待整改达标"),
+)
+
+_UNQUALIFIED_COMPLIANCE_CHECK_RE = re.compile(
+    r"(?<![不未否无待])(?:完全符合|全面符合|完全满足|全面满足|全部达标|完全达标|符合规划条件|满足规划条件|符合规范要求|满足控制指标|未超过.{0,12}(?:上限|限值|红线)|未超出.{0,12}(?:上限|限值|红线))"
+)
+
+
+def _neutralize_false_compliance_claims(html_in: str) -> str:
+    """Deterministically neutralize unqualified false-compliance claims in HTML text nodes
+    when one or more hard DAG assertions are currently FAILED (passed == 0).
+    Never corrupts HTML tags, attributes, slot-chips, or cite-pills.
+    """
+    if not html_in:
+        return html_in
+    parts = re.split(r"(<[^>]+>)", html_in)
+    in_chip_or_pill = 0
+    for idx in range(len(parts)):
+        seg = parts[idx]
+        if idx % 2 == 1:
+            low = seg.lower()
+            if low.startswith("<span") and ("slot-chip" in low or "cite-pill" in low):
+                in_chip_or_pill += 1
+            elif low.startswith("</span") and in_chip_or_pill > 0:
+                in_chip_or_pill -= 1
+            continue
+        if in_chip_or_pill > 0 or not seg.strip():
+            continue
+        txt = seg
+        for pat, repl in _FALSE_COMPLIANCE_REPLACEMENTS:
+            txt = pat.sub(repl, txt)
+        parts[idx] = txt
+    return "".join(parts)
+
+
+def _contains_unqualified_compliance_claim(html_in: str) -> bool:
+    plain = _strip_html(html_in or "")
+    return bool(_UNQUALIFIED_COMPLIANCE_CHECK_RE.search(plain))
+
+
 def _detect_cross_slot_semantic_warnings(
     confirmed_slots: List[Dict[str, Any]],
     pack_id: str,
@@ -810,8 +911,8 @@ def _detect_cross_slot_semantic_warnings(
                 f"地下建筑面积（{_format_slot_display(smap['underground_area'], 'underground_area')}）与总建筑面积（{_format_slot_display(smap['total_area'], 'total_area')}）存在尾差，正文引用时须保持与参数台账严格一致，不得私自篡改单个参数值。"
             )
 
-    # Lock applicable school stage scope (prevent 九年一贯制 citing 完全中学 / 普通高中 clauses)
-    if "edu" in (pack_id or "").lower() or "school" in (pack_id or "").lower() or school_type_val:
+    # Lock applicable school stage scope ONLY for K-12 edu-school packs (never university/research verticals!)
+    if _is_k12_school_pack(pack_id) or school_type_val:
         stage_ctx = f"{school_type_val} {proj_name} {unit_nature_val}"
         primary_ctx = f"{school_type_val} {proj_name}"
         has_high_school = bool(re.search(r"(?:完全中学|普通高中|十二年一贯制|高中部|高级中学)", primary_ctx))
@@ -2267,6 +2368,312 @@ class AIEngine:
     # Safe DB / Pack Access Helpers
     # ------------------------------------------------------------------
 
+    def _get_pack_registry(self) -> Any:
+        """Lazy duck-typed lookup for Plan C M2 `pack_registry` module/singleton."""
+        mod = _safe_import_sibling("pack_registry")
+        if mod is None:
+            return None
+        packs_dir = getattr(self.config, "packs_dir", None)
+        if not packs_dir and hasattr(self.config, "pack_dir"):
+            try:
+                packs_dir = Path(self.config.pack_dir("edu-school")).parent
+            except Exception:
+                packs_dir = None
+        for getter_name in ("get_registry", "get_pack_registry"):
+            fn = getattr(mod, getter_name, None)
+            if callable(fn):
+                try:
+                    return fn(packs_dir) if packs_dir is not None else fn()
+                except TypeError:
+                    try:
+                        return fn()
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
+        if hasattr(mod, "get_pack") and callable(getattr(mod, "get_pack")):
+            return mod
+        cls = getattr(mod, "PackRegistry", None)
+        if cls is not None:
+            try:
+                return cls(packs_dir) if packs_dir is not None else cls()
+            except Exception:
+                pass
+        return getattr(mod, "registry", None)
+
+    def _resolve_pack_dir(self, pack_id: str, hint_dir: Any = None) -> Optional[Path]:
+        candidates: List[Path] = []
+        if hint_dir:
+            try:
+                candidates.append(Path(hint_dir))
+            except Exception:
+                pass
+        if hasattr(self.config, "pack_dir"):
+            try:
+                p = self.config.pack_dir(pack_id)
+                if p:
+                    candidates.append(Path(p))
+            except Exception:
+                pass
+        packs_root = getattr(self.config, "packs_dir", None)
+        if packs_root:
+            try:
+                candidates.append(Path(packs_root) / pack_id)
+            except Exception:
+                pass
+        for cand in candidates:
+            if cand.is_dir():
+                return cand
+        return None
+
+    def _normalize_pack_data(
+        self,
+        raw_obj: Any,
+        pack_id: str,
+        pack_dir: Optional[Path] = None,
+    ) -> Dict[str, Any]:
+        """Normalize v1 legacy pack dict OR v2.3 NormalizedPack/thin-vertical-plugin into one consistent dict."""
+        def _obj_to_dict(v: Any) -> Any:
+            if isinstance(v, dict):
+                return v
+            if hasattr(v, "to_slot_dict") and callable(v.to_slot_dict):
+                try:
+                    return v.to_slot_dict()
+                except Exception:
+                    pass
+            if hasattr(v, "__dict__"):
+                return dict(vars(v))
+            return v
+
+        result: Dict[str, Any] = {}
+        if isinstance(raw_obj, dict):
+            result = dict(raw_obj)
+        elif raw_obj is not None:
+            if hasattr(raw_obj, "to_legacy_pack_dict") and callable(raw_obj.to_legacy_pack_dict):
+                try:
+                    d = raw_obj.to_legacy_pack_dict()
+                    if isinstance(d, dict):
+                        result = dict(d)
+                except Exception:
+                    result = {}
+            elif hasattr(raw_obj, "to_dict") and callable(raw_obj.to_dict):
+                try:
+                    d = raw_obj.to_dict()
+                    if isinstance(d, dict):
+                        result = dict(d)
+                except Exception:
+                    result = {}
+            for attr in (
+                "pack_id", "id", "display_name", "name", "version", "architecture", "format",
+                "format_version", "pack_dir", "root_dir", "path", "outline_standard", "chapters",
+                "default_slots", "slots", "scalars", "formulas", "assertions", "norms", "norm_refs",
+                "norms_registry", "mandatory_official", "forbidden_terms", "superseded_standards",
+                "never_do", "knowledge_md", "knowledge_text", "knowledge_doc_path", "outline",
+                "outline_adjustments", "chapter_slot_map", "chapter_slots", "subsection_groups",
+                "chapter_specs", "plugin", "pack", "raw_pack", "standards_kb", "review_rubric", "meta",
+            ):
+                if attr not in result or result.get(attr) is None:
+                    if hasattr(raw_obj, attr):
+                        val = getattr(raw_obj, attr)
+                        if val is not None:
+                            result[attr] = val
+
+        # Unwrap NormalizedPack scalar/formula/assertion dataclasses cleanly into plain dicts
+        for map_key in ("scalars", "formulas", "assertions"):
+            mv = result.get(map_key)
+            if isinstance(mv, dict):
+                result[map_key] = {str(k): _obj_to_dict(v) for k, v in mv.items()}
+            elif isinstance(mv, list):
+                result[map_key] = [_obj_to_dict(v) for v in mv]
+
+        if "chapter_slot_map" not in result and isinstance(result.get("chapter_slots"), dict):
+            result["chapter_slot_map"] = dict(result["chapter_slots"])
+
+        if "pack" not in result and isinstance(result.get("raw_pack"), dict):
+            result["pack"] = result["raw_pack"]
+
+        if not result.get("knowledge_md") and result.get("knowledge_doc_path"):
+            try:
+                kdp = Path(str(result["knowledge_doc_path"]))
+                if kdp.is_file():
+                    result["knowledge_md"] = kdp.read_text(encoding="utf-8", errors="ignore")[:8000]
+            except Exception:
+                pass
+
+        resolved_dir = self._resolve_pack_dir(
+            pack_id,
+            hint_dir=pack_dir or result.get("pack_dir") or result.get("root_dir") or result.get("path"),
+        )
+        if resolved_dir is not None:
+            result["pack_dir"] = str(resolved_dir)
+            plugin_fp = resolved_dir / "plugin.json"
+            if plugin_fp.is_file() and not isinstance(result.get("plugin"), dict):
+                try:
+                    p_json = json.loads(plugin_fp.read_text(encoding="utf-8"))
+                    if isinstance(p_json, dict):
+                        result["plugin"] = p_json
+                except Exception:
+                    pass
+            if yaml is not None:
+                for key, fname in (
+                    ("pack", "pack.yaml"),
+                    ("meta_yaml", "meta.yaml"),
+                    ("outline", "outline.yaml"),
+                    ("norms_yaml", "norms.yaml"),
+                    ("mandatory_official", "mandatory_official.yaml"),
+                    ("forbidden_terms", "industry_forbidden_terms.yaml"),
+                    ("review_rubric", "review_rubric.yaml"),
+                ):
+                    if result.get(key):
+                        continue
+                    fp = resolved_dir / fname
+                    if fp.is_file():
+                        try:
+                            loaded_y = yaml.safe_load(fp.read_text(encoding="utf-8"))
+                            if loaded_y is not None:
+                                result[key] = loaded_y
+                        except Exception:
+                            pass
+            kb_fp = resolved_dir / "standards_kb.json"
+            if kb_fp.is_file() and not result.get("standards_kb"):
+                try:
+                    result["standards_kb"] = json.loads(kb_fp.read_text(encoding="utf-8"))
+                except Exception:
+                    pass
+            if not result.get("knowledge_md"):
+                plugin_obj = result.get("plugin") if isinstance(result.get("plugin"), dict) else {}
+                kdoc_rel = str(plugin_obj.get("knowledge_doc") or "knowledge.md").strip()
+                kfp = resolved_dir / kdoc_rel
+                if not kfp.is_file():
+                    kfp = resolved_dir / "knowledge.md"
+                if kfp.is_file():
+                    try:
+                        result["knowledge_md"] = kfp.read_text(encoding="utf-8", errors="ignore")[:8000]
+                    except Exception:
+                        pass
+
+        raw_pack = result.get("pack") if isinstance(result.get("pack"), dict) else {}
+        plugin_meta = result.get("plugin") if isinstance(result.get("plugin"), dict) else {}
+        meta_yaml = result.get("meta_yaml") if isinstance(result.get("meta_yaml"), dict) else {}
+        outline_obj = result.get("outline") if isinstance(result.get("outline"), dict) else {}
+        norms_yaml = result.get("norms_yaml") if isinstance(result.get("norms_yaml"), dict) else {}
+
+        # Normalize display_name
+        if not result.get("display_name"):
+            vert_obj = meta_yaml.get("vertical") if isinstance(meta_yaml.get("vertical"), dict) else {}
+            cand_name = (
+                result.get("name")
+                or raw_pack.get("display_name")
+                or raw_pack.get("name")
+                or plugin_meta.get("name")
+                or meta_yaml.get("display_name")
+                or vert_obj.get("cn")
+                or vert_obj.get("name")
+                or meta_yaml.get("title")
+            )
+            if cand_name:
+                result["display_name"] = str(cand_name).strip()
+
+        if not result.get("knowledge_md") and result.get("knowledge_text"):
+            result["knowledge_md"] = str(result.get("knowledge_text") or "")[:8000]
+
+        # Normalize scalars / formulas / assertions / norm_refs from thin-plugin pack.yaml
+        scalars = result.get("scalars") if isinstance(result.get("scalars"), dict) else raw_pack.get("scalars")
+        if isinstance(scalars, dict):
+            result["scalars"] = {str(k): _obj_to_dict(v) for k, v in scalars.items()}
+        formulas = result.get("formulas") if isinstance(result.get("formulas"), dict) else raw_pack.get("formulas")
+        if isinstance(formulas, dict):
+            result["formulas"] = {str(k): _obj_to_dict(v) for k, v in formulas.items()}
+        assertions = result.get("assertions") if result.get("assertions") else raw_pack.get("assertions")
+        if isinstance(assertions, dict):
+            result["assertions"] = {str(k): _obj_to_dict(v) for k, v in assertions.items()}
+        elif isinstance(assertions, list):
+            result["assertions"] = [_obj_to_dict(v) for v in assertions]
+        norm_refs = result.get("norm_refs") if result.get("norm_refs") else raw_pack.get("norm_refs")
+        if isinstance(norm_refs, list):
+            result["norm_refs"] = norm_refs
+
+        # Normalize norms list (works for pack_registry.norms_registry, pack.norms, & thin-plugin norms.yaml)
+        if not result.get("norms"):
+            norm_entries: List[Dict[str, Any]] = []
+            raw_norms = (
+                result.get("norms_registry")
+                if isinstance(result.get("norms_registry"), dict) and result.get("norms_registry")
+                else (
+                    norms_yaml.get("norms")
+                    if isinstance(norms_yaml.get("norms"), dict)
+                    else (
+                        norms_yaml
+                        if isinstance(norms_yaml, dict) and any(isinstance(v, dict) and v.get("code") for v in norms_yaml.values())
+                        else {}
+                    )
+                )
+            )
+            if isinstance(raw_norms, dict):
+                for nid, nd in raw_norms.items():
+                    if isinstance(nd, dict):
+                        norm_entries.append({
+                            "id": str(nid),
+                            "code": str(nd.get("code") or nid).strip(),
+                            "title": str(nd.get("title") or "").strip(),
+                            "issuer": str(nd.get("issuer") or "").strip(),
+                            "status": str(nd.get("status") or "").strip(),
+                            "note": str(nd.get("note") or nd.get("correct_title_note") or "").strip(),
+                        })
+            elif isinstance(norm_refs, list):
+                for nr in norm_refs:
+                    if str(nr).strip():
+                        norm_entries.append({"id": str(nr).strip(), "code": str(nr).strip(), "title": ""})
+            if norm_entries:
+                result["norms"] = norm_entries
+
+        # Normalize outline adjustments (merges, adds_subsections, conditional_rules)
+        if not result.get("outline_adjustments") and isinstance(outline_obj.get("adjustments"), dict):
+            result["outline_adjustments"] = outline_obj["adjustments"]
+
+        # Synthesize default_slots from scalars + formulas when thin plugin omits legacy default_slots
+        if not result.get("default_slots") and not raw_pack.get("default_slots"):
+            synth_slots: List[Dict[str, Any]] = []
+            seen_sk: set = set()
+            if isinstance(result.get("scalars"), dict):
+                for sk, spec in result["scalars"].items():
+                    if not sk or sk in seen_sk:
+                        continue
+                    seen_sk.add(sk)
+                    sp = spec if isinstance(spec, dict) else {}
+                    synth_slots.append({
+                        "slot_key": str(sk),
+                        "label": str(sp.get("label") or sk),
+                        "unit": _clean_unit(sp.get("unit")),
+                        "value_type": str(sp.get("value_type") or sp.get("type") or "number"),
+                        "default": sp.get("default"),
+                        "derived": False,
+                    })
+            if isinstance(result.get("formulas"), dict):
+                for fk, fspec in result["formulas"].items():
+                    if not fk or fk in seen_sk:
+                        continue
+                    seen_sk.add(fk)
+                    fp_d = fspec if isinstance(fspec, dict) else {}
+                    synth_slots.append({
+                        "slot_key": str(fk),
+                        "label": str(fp_d.get("label") or fk),
+                        "unit": _clean_unit(fp_d.get("unit")),
+                        "formula": str(fp_d.get("expr") or ""),
+                        "derived": True,
+                    })
+            if synth_slots:
+                result["default_slots"] = synth_slots
+
+        result["pack_id"] = pack_id
+        result["is_thin_plugin"] = bool(
+            plugin_meta.get("architecture") == "thin-vertical-plugin"
+            or str(result.get("format_version") or result.get("architecture") or result.get("format") or "").lower()
+            in {"thin-vertical-plugin", "v2.3", "v2"}
+            or (isinstance(result.get("scalars"), dict) and bool(result.get("scalars")) and not result.get("chapters"))
+        )
+        return result
+
     def _get_pack_id(self, project_id: str, proj: Optional[Dict[str, Any]] = None) -> str:
         p = proj if isinstance(proj, dict) else (
             self.db.get_project(project_id) if hasattr(self.db, "get_project") else None
@@ -2275,23 +2682,111 @@ class AIEngine:
 
     def _get_pack_display_name(self, pack_id: str, pack: Optional[Dict[str, Any]] = None) -> str:
         raw_pack = (pack or {}).get("pack") if isinstance((pack or {}).get("pack"), dict) else {}
-        name = (pack or {}).get("display_name") or raw_pack.get("display_name")
+        plugin_meta = (pack or {}).get("plugin") if isinstance((pack or {}).get("plugin"), dict) else {}
+        name = (
+            (pack or {}).get("display_name")
+            or (pack or {}).get("name")
+            or raw_pack.get("display_name")
+            or raw_pack.get("name")
+            or plugin_meta.get("name")
+        )
         if name:
             return str(name).strip()
-        if "industrial" in pack_id or "park" in pack_id:
+        if pack is None:
+            reg = self._get_pack_registry()
+            if reg is not None and hasattr(reg, "get_pack"):
+                try:
+                    try:
+                        reg_p = reg.get_pack(pack_id, config=self.config)
+                    except TypeError:
+                        reg_p = reg.get_pack(pack_id)
+                    if reg_p is not None:
+                        norm = self._normalize_pack_data(reg_p, pack_id)
+                        if norm.get("display_name"):
+                            return str(norm["display_name"]).strip()
+                except Exception:
+                    pass
+        if _is_industrial_park_pack(pack_id):
             return "产业园区及标准厂房基础设施可行性研究报告"
-        if "hospital" in pack_id or "med" in pack_id:
+        if _is_hospital_pack(pack_id):
             return "综合医院及医疗卫生建筑可行性研究报告"
-        if "edu" in pack_id or "school" in pack_id:
+        if _is_k12_school_pack(pack_id):
             return "中小学及高校教育建筑可行性研究报告"
         return f"{pack_id} 政府投资可行性研究报告"
+
+    def _format_pack_domain_brief(self, pack: Optional[Dict[str, Any]]) -> Tuple[str, str]:
+        """Extract concise domain norms/assertions/knowledge digest for hot-plugged thin vertical plugins."""
+        if not isinstance(pack, dict):
+            return "", ""
+        norm_bits: List[str] = []
+        raw_norms = pack.get("norms") or []
+        if isinstance(raw_norms, dict):
+            raw_norms = [{"id": k, **(v if isinstance(v, dict) else {"code": str(v)})} for k, v in raw_norms.items()]
+        if isinstance(raw_norms, list):
+            for n in raw_norms[:10]:
+                if isinstance(n, dict):
+                    code = str(n.get("code") or n.get("id") or "").strip()
+                    title = str(n.get("title") or "").strip()
+                    if code and title:
+                        norm_bits.append(f"《{title}》({code})")
+                    elif code:
+                        norm_bits.append(code)
+                elif isinstance(n, str) and n.strip():
+                    norm_bits.append(n.strip())
+        if not norm_bits:
+            for nr in (pack.get("norm_refs") or [])[:8]:
+                if str(nr).strip():
+                    norm_bits.append(str(nr).strip())
+
+        assert_bits: List[str] = []
+        raw_asserts = pack.get("assertions") or {}
+        if isinstance(raw_asserts, dict):
+            for aid, ad in list(raw_asserts.items())[:8]:
+                if isinstance(ad, dict):
+                    msg = str(ad.get("message") or ad.get("expr") or aid).strip()
+                    std_r = str(ad.get("std_ref") or "").strip()
+                    assert_bits.append(f"{msg}" + (f"（{std_r}）" if std_r else ""))
+        elif isinstance(raw_asserts, list):
+            for ad in raw_asserts[:8]:
+                if isinstance(ad, dict):
+                    msg = str(ad.get("message") or ad.get("expr") or ad.get("id") or "").strip()
+                    std_r = str(ad.get("std_ref") or "").strip()
+                    if msg:
+                        assert_bits.append(f"{msg}" + (f"（{std_r}）" if std_r else ""))
+
+        knowledge_md = str(pack.get("knowledge_md") or "").strip()
+        knowledge_excerpt = ""
+        if knowledge_md:
+            # Strip noisy markdown dividers/code-fences cleanly for concise system prompt grounding
+            cleaned_lines = [
+                ln.strip()
+                for ln in knowledge_md.splitlines()
+                if ln.strip() and not ln.strip().startswith("---") and not ln.strip().startswith("```")
+            ]
+            knowledge_excerpt = _trim_on_sentence("\n".join(cleaned_lines), 650)
+
+        focus_parts: List[str] = []
+        if norm_bits:
+            focus_parts.append("核心依据与控制标准：" + "、".join(norm_bits[:8]) + "。")
+        if assert_bits:
+            focus_parts.append("硬性校验红线：" + "；".join(assert_bits[:6]) + "。")
+        if knowledge_excerpt:
+            focus_parts.append("垂类领域口径要点：\n" + knowledge_excerpt)
+
+        audit_parts: List[str] = []
+        if norm_bits:
+            audit_parts.append("核心规范对标：" + "、".join(norm_bits[:6]))
+        if assert_bits:
+            audit_parts.append("重点核验硬断言：" + "；".join(assert_bits[:5]))
+
+        return "\n".join(focus_parts).strip(), "；".join(audit_parts).strip()
 
     def _get_pack_system_prompt(
         self, role: str, pack_id: str, pack: Optional[Dict[str, Any]] = None
     ) -> str:
-        """Return pack-aware system prompt — NEVER leaks wording across edu-school / hospital / industrial-park."""
-        is_edu = ("edu" in pack_id or "school" in pack_id)
-        if is_edu:
+        """Return pack-aware system prompt — NEVER leaks K-12 edu-school wording into thin vertical plugins (e.g. feasibility-edu-research), hospital, or industrial-park."""
+        is_k12 = _is_k12_school_pack(pack_id)
+        if is_k12:
             key_map = {
                 "writer": "writer_prompt",
                 "audit": "audit_prompt",
@@ -2312,8 +2807,9 @@ class AIEngine:
             if isinstance(never_do, list) and never_do
             else ""
         )
-        is_hospital = ("hospital" in pack_id or "med" in pack_id)
-        is_park = ("industrial" in pack_id or "park" in pack_id)
+        is_hospital = _is_hospital_pack(pack_id)
+        is_park = _is_industrial_park_pack(pack_id)
+        dynamic_focus, dynamic_audit = self._format_pack_domain_brief(pack)
         audit_json_override = (
             "\n\n【JSON 输出最高优先级指令】忽略任何 Markdown 长篇审核报告或表格模板格式要求；"
             "保持内部推理简洁克制，严禁冗长发散，最终只输出严格合法的 JSON 对象。"
@@ -2343,13 +2839,19 @@ class AIEngine:
                     "园区市政管网配套费单列以及出租率/租金下行压力测试下的全投资 FIRR/FNPV/DSCR 测算。\n"
                     "严禁出现跨行业教育或医疗串词！"
                 )
+            elif dynamic_focus:
+                domain_focus = (
+                    f"核心专业要求：严格遵循 {outline_std} 与【{display_name}】垂类现行强制性规范与计算口径。\n"
+                    f"{dynamic_focus}\n"
+                    "严禁混入义务教育中小学（普通教室、班额、生均面积）、医院病房床位或标准工业厂房等跨行业串词！"
+                )
             else:
                 domain_focus = f"核心专业要求：严格遵循 {outline_std} 及本项目行业现行国家与地方强制性规范，严禁出现任何跨行业串词。"
             return (
                 f"你是 1212zz-政府投资类可研报告写作专家团（chapter-writer），专精 {outline_std} 政府投资【{display_name}】编制。\n"
                 "硬性约束（V1-V10门禁）：\n"
                 "1. 严禁虚构任何未确认的工程数据；正文中所有已确认/派生槽位必须使用 `<span class=\"slot-chip\" data-slot-key=\"槽位键\">数值+单位</span>` 封装（无量纲参数绝不加“无”字单位）。\n"
-                "2. 严禁出现 `XXXX`、`XX`、`待填`、`待补充` 等裸占位符。若某段落依赖的槽位处于 missing/缺失状态，绝不允许写「符合规范」「满足要求」「达标」，必须诚实输出 `stage: \"pending\"` 的留白块，并在 `blank_meta` 中写明缺失槽位、需甲方补充资料清单及受影响条款。\n"
+                "2. 严禁出现 `XXXX`、`XX`、`待填`、`待补充` 等裸占位符。若某段落依赖的槽位处于 missing/缺失状态，或关联硬性断言当前未通过，绝不允许写「符合规范」「满足要求」「达标」，必须诚实留白或如实披露超标/偏差情况。\n"
                 "3. 引用规范与政策必须使用 `<span class=\"cite-pill\" data-ref-id=\"依据ID\">标准号 §条款</span>` 封装，仅引用已提供的现行有效规范，严禁引用已废止标准。\n"
                 f"4. {domain_focus}\n"
                 "5. 语言风格：政府投资可研智库公文体，数据精确、论证严谨、条款清晰、结构紧凑。"
@@ -2361,13 +2863,15 @@ class AIEngine:
                 domain_audit = "4. 核查综合医院专项工程与经济合理性（如建标 110-2021 床均面积对标、七项医疗用房配比、洁污分流与院感流线、洁净手术部与医用气体冗余、一级负荷双电源、医疗建筑减隔震依据、医疗设备单列造价及 FIRR/FNPV/静态回收期财务平衡）；"
             elif is_park:
                 domain_audit = "4. 核查产业园专项工程与专项债融资平衡合理性（如自然资发〔2023〕72号 7% 行政办公配套用地红线与亩均投资强度、丙类厂房防火疏散与大跨度荷载、财预〔2020〕94号 专项债本息覆盖倍数 DSCR ≥ 1.20 倍、出租率/租金敏感性压力测试、园区环保能耗准入及 FIRR/FNPV 口径闭环）；"
+            elif dynamic_audit:
+                domain_audit = f"4. 核查【{display_name}】垂类工程技术与政策经济合理性（{dynamic_audit}），严查跨行业串词与伪合规断言；"
             else:
                 domain_audit = f"4. 核查【{display_name}】工程技术与政策经济合理性、指标闭环与财务测算一致性；"
             return (
                 f"你是 1212zz-【{display_name}】独立审核专家（audit-reviewer），执行 R1-R7 / P1-P6 独立盲审。\n"
                 "你只能基于传入的「单一真相源槽位表」「现行强制规范条款」「待审章节成稿正文」做出独立客观判定：\n"
                 "1. 核查正文数值与槽位表及确定性附表是否完全一致，有无无来源数字或跨章口径矛盾；\n"
-                "2. 核查缺失槽位是否诚实留白，是否存在缺料却声称「符合/达标」的越权断言；\n"
+                "2. 核查缺失槽位是否诚实留白，是否存在缺料或断言翻红却声称「符合/达标」的越权断言；\n"
                 "3. 核查强条覆盖度与标准现行性（严查 GB 55xxx 通用规范及行业现行标准替代旧规范）；\n"
                 f"{domain_audit}\n"
                 "5. 对存在问题的块给出具体可落地的红绿修订补强 HTML 建议（保留 slot-chip 与 cite-pill 标签）。"
@@ -2378,57 +2882,55 @@ class AIEngine:
             "回答原则：简明专业、直接引用当前项目的真实槽位与已采纳依据；若缺少数据，明确告知缺口并建议补充资料或使用 `/` 命令（如 `/查依据`、`/审校`、`/重算`、`/提资单`），绝不编造参数。"
         )
 
-    def _safe_load_pack(self, project_id: str) -> Dict[str, Any]:
-        proj = self.db.get_project(project_id) if hasattr(self.db, "get_project") else None
-        pack_id = self._get_pack_id(project_id, proj=proj)
+    def _safe_load_pack(self, project_id: str, pack_id: Optional[str] = None) -> Dict[str, Any]:
+        proj = self.db.get_project(project_id) if (project_id and hasattr(self.db, "get_project")) else None
+        resolved_pack_id = str(pack_id or self._get_pack_id(project_id, proj=proj)).strip() or "edu-school"
+
+        # 1. Primary single source of truth: Plan C M2 pack_registry (handles both v1 & v2.3 thin vertical plugins)
+        reg = self._get_pack_registry()
+        if reg is not None and hasattr(reg, "get_pack"):
+            try:
+                try:
+                    reg_pack = reg.get_pack(resolved_pack_id, config=self.config)
+                except TypeError:
+                    reg_pack = reg.get_pack(resolved_pack_id)
+                if reg_pack is not None:
+                    return self._normalize_pack_data(reg_pack, resolved_pack_id)
+            except Exception:
+                pass
+
+        # 2. DB-layer pack loader (normalized or raw dict)
         if hasattr(self.db, "load_pack"):
             try:
-                loaded = self.db.load_pack(pack_id)
-                if isinstance(loaded, dict):
-                    return loaded
+                loaded = self.db.load_pack(resolved_pack_id)
+                if isinstance(loaded, dict) and loaded:
+                    return self._normalize_pack_data(loaded, resolved_pack_id)
             except TypeError:
                 try:
                     loaded = self.db.load_pack()
-                    if isinstance(loaded, dict):
-                        return loaded
+                    if isinstance(loaded, dict) and loaded:
+                        return self._normalize_pack_data(loaded, resolved_pack_id)
                 except Exception:
                     pass
             except Exception:
                 pass
-        # Direct YAML fallback from config.pack_dir
-        result: Dict[str, Any] = {}
-        pack_dir = self.config.pack_dir(pack_id) if hasattr(self.config, "pack_dir") else None
-        if pack_dir and Path(pack_dir).is_dir() and yaml is not None:
-            for key, fname in (
-                ("pack", "pack.yaml"),
-                ("mandatory_official", "mandatory_official.yaml"),
-                ("forbidden_terms", "industry_forbidden_terms.yaml"),
-                ("review_rubric", "review_rubric.yaml"),
-            ):
-                fp = Path(pack_dir) / fname
-                if fp.is_file():
-                    try:
-                        result[key] = yaml.safe_load(fp.read_text(encoding="utf-8"))
-                    except Exception:
-                        pass
-            kb_fp = Path(pack_dir) / "standards_kb.json"
-            if kb_fp.is_file():
-                try:
-                    result["standards_kb"] = json.loads(kb_fp.read_text(encoding="utf-8"))
-                except Exception:
-                    pass
-        return result
+
+        # 3. Direct directory fallback (reads v1 legacy YAML/JSON + v2.3 plugin.json/pack.yaml/outline.yaml/norms.yaml/knowledge.md)
+        return self._normalize_pack_data({}, resolved_pack_id)
 
     def _get_forbidden_terms_map(
         self, pack_data: Dict[str, Any], pack_id: str = "edu-school"
     ) -> Dict[str, str]:
         """Return {forbidden_term: safe_replacement} strictly scoped to the active industry pack."""
-        if "industrial" in pack_id or "park" in pack_id:
+        pk_low = str(pack_id or "").strip().lower()
+        if _is_industrial_park_pack(pack_id):
             default_repl = "产业功能用房"
-        elif "hospital" in pack_id or "med" in pack_id:
+        elif _is_hospital_pack(pack_id):
             default_repl = "医疗功能用房"
-        elif "edu" in pack_id or "school" in pack_id:
+        elif _is_k12_school_pack(pack_id):
             default_repl = "教学功能用房"
+        elif "research" in pk_low or "lab" in pk_low:
+            default_repl = "科研功能用房"
         else:
             default_repl = "核心功能用房"
         mapping: Dict[str, str] = {}
@@ -2452,7 +2954,7 @@ class AIEngine:
                 if isinstance(t, str) and t.strip():
                     mapping[t.strip()] = str(repl).strip() or default_repl
         if not mapping:
-            if "industrial" in pack_id or "park" in pack_id:
+            if _is_industrial_park_pack(pack_id):
                 mapping = {
                     "普通教室": "标准厂房/研发空间",
                     "教学班": "入驻企业单元",
@@ -2466,7 +2968,7 @@ class AIEngine:
                     "医用气体": "工业工艺管网",
                     "综合医院建筑设计规范": "建筑防火通用规范",
                 }
-            elif "hospital" in pack_id or "med" in pack_id:
+            elif _is_hospital_pack(pack_id):
                 mapping = {
                     "普通教室": "门诊诊室/标准病房",
                     "教学班": "编制床位",
@@ -2477,10 +2979,25 @@ class AIEngine:
                     "在校生人数": "编制床位与日门急诊量",
                     "中小学校设计规范": "综合医院建筑设计规范",
                 }
-            else:
+            elif _is_k12_school_pack(pack_id):
                 mapping = {
                     t: default_repl
                     for t in ("病房", "住院部", "病床", "床位数", "手术室", "洁净手术部", "门诊楼", "急诊室")
+                }
+            else:
+                # Hot-plugged thin vertical plugins (e.g. feasibility-edu-research): guard against BOTH K-12 & hospital leakage
+                mapping = {
+                    "普通教室": default_repl,
+                    "教学班": "功能单元",
+                    "义务教育": "专项建设",
+                    "环形跑道": "室外配套场地",
+                    "中小学校设计规范": "现行行业建设标准",
+                    "病房": default_repl,
+                    "住院部": default_repl,
+                    "病床": "功能单元",
+                    "床位数": "服务规模",
+                    "洁净手术部": default_repl,
+                    "门诊楼": default_repl,
                 }
         return mapping
 
@@ -2548,12 +3065,12 @@ class AIEngine:
     def _build_chapter_skill_snippet(
         self, chapter_id: str, pack_id: str = "edu-school", pack: Optional[Dict[str, Any]] = None
     ) -> str:
-        # Only load school-specific 1212zz-writing-core chapter skills for edu-school projects!
-        is_edu = ("edu" in pack_id or "school" in pack_id)
+        # Load K-12 1212zz-writing-core chapter skills ONLY for K-12 edu-school packs (never university/research verticals!)
+        is_k12 = _is_k12_school_pack(pack_id)
         skills_dir = Path(getattr(self.config, "skills_dir", "/data/dsh/agents/skills"))
         cid_lower = chapter_id.lower()
         if skills_dir.is_dir():
-            prefixes = ("1212zz-",) if is_edu else (f"1212zz-{pack_id}-",)
+            prefixes = ("1212zz-",) if is_k12 else (f"1212zz-{pack_id}-",)
             for child in sorted(skills_dir.iterdir()):
                 if child.is_dir() and any(child.name.startswith(p) for p in prefixes) and cid_lower in child.name.lower():
                     skill_md = child / "SKILL.md"
@@ -2562,8 +3079,8 @@ class AIEngine:
                             return skill_md.read_text(encoding="utf-8", errors="ignore")[:1800]
                         except Exception:
                             pass
-        # For hospital / non-edu packs, synthesize concise chapter guidance directly from pack.yaml
-        if not is_edu and isinstance(pack, dict):
+        # For hospital / industrial-park / hot-plugged thin vertical plugins, synthesize concise chapter guidance from pack_registry + outline.yaml + knowledge.md
+        if not is_k12 and isinstance(pack, dict):
             raw_pack = pack.get("pack") if isinstance(pack.get("pack"), dict) else {}
             chs = pack.get("chapters") or raw_pack.get("chapters") or []
             ch_obj = next(
@@ -2575,10 +3092,64 @@ class AIEngine:
                 lines.append(f"本章编制要点：{ch_obj['guidance']}")
             if ch_obj.get("deliverables"):
                 lines.append("核心交付：" + "、".join(str(x) for x in ch_obj["deliverables"][:8]))
+
+            # Match thin-plugin outline.yaml adjustments (e.g. CH2.3 -> ch02, CH5.1 -> ch05)
+            ch_num_m = re.search(r"(\d+)", chapter_id or "")
+            ch_num = int(ch_num_m.group(1)) if ch_num_m else None
+            adj = pack.get("outline_adjustments") or (
+                (pack.get("outline") or {}).get("adjustments") if isinstance(pack.get("outline"), dict) else {}
+            )
+            if isinstance(adj, dict) and ch_num is not None:
+                ch_prefix = f"CH{ch_num}."
+                ch_exact = f"CH{ch_num}"
+                added = [
+                    a for a in (adj.get("adds_subsections") or [])
+                    if isinstance(a, dict) and (
+                        str(a.get("under") or "").upper().startswith(ch_prefix)
+                        or str(a.get("under") or "").upper() == ch_exact
+                    )
+                ]
+                if added:
+                    lines.append(
+                        "垂类特色增设小节：\n"
+                        + "\n".join(
+                            f"- {a.get('title')}（归属 {a.get('under')}）：{a.get('why', '')}"
+                            for a in added[:6]
+                        )
+                    )
+                conds = [
+                    c for c in (adj.get("conditional_rules") or [])
+                    if isinstance(c, dict) and (
+                        str(c.get("section") or "").upper().startswith(ch_prefix)
+                        or str(c.get("section") or "").upper() == ch_exact
+                    )
+                ]
+                if conds:
+                    lines.append(
+                        "本章适用条件与豁免声明规则：\n"
+                        + "\n".join(
+                            f"- {c.get('section')} {c.get('title', '')}：{str(c.get('caution') or c.get('typical') or c.get('off_when') or '').strip()[:140]}"
+                            for c in conds[:4]
+                        )
+                    )
+                merges = [
+                    m for m in (adj.get("merges") or [])
+                    if isinstance(m, dict) and any(str(s).upper().startswith(ch_prefix) for s in (m.get("sections") or []))
+                ]
+                if merges:
+                    lines.append(
+                        "章节合并口径："
+                        + "；".join(f"{m.get('into', '')}（{m.get('reason', '')}）" for m in merges[:3])
+                    )
+
+            knowledge_md = str(pack.get("knowledge_md") or "").strip()
+            if knowledge_md and not ch_obj.get("guidance"):
+                lines.append("垂类核心知识口径：\n" + _trim_on_sentence(knowledge_md, 650))
+
             never_do = pack.get("never_do") or raw_pack.get("never_do") or []
             if never_do:
                 lines.append("行业红线：" + "；".join(str(x) for x in never_do[:5]))
-            return "\n".join(lines)[:1500]
+            return "\n".join(lines)[:1600]
         return ""
 
     # ------------------------------------------------------------------
@@ -2648,14 +3219,17 @@ class AIEngine:
         existing_map: Dict[str, Dict[str, Any]],
         pack_id: str = "edu-school",
         allowed_slot_keys: Optional[set] = None,
+        catalog_keys: Optional[set] = None,
     ) -> Dict[str, Dict[str, Any]]:
-        """Deterministic regex fallback/supplement extractor preserving exact page & verbatim quote (scope-aware)."""
-        if "industrial" in pack_id or "park" in pack_id:
+        """Deterministic regex fallback/supplement extractor preserving exact page & verbatim quote (pack & scope aware)."""
+        if _is_industrial_park_pack(pack_id):
             rules = INDUSTRIAL_PARK_REGEX_SLOT_RULES
-        elif "hospital" in pack_id or "med" in pack_id:
+        elif _is_hospital_pack(pack_id):
             rules = HOSPITAL_REGEX_SLOT_RULES
-        else:
+        elif _is_k12_school_pack(pack_id):
             rules = REGEX_SLOT_RULES
+        else:
+            rules = GENERIC_VERTICAL_REGEX_SLOT_RULES
         hits: Dict[str, Dict[str, Any]] = {}
         for idx, page_obj in enumerate(parsed_pages or []):
             if isinstance(page_obj, dict):
@@ -2670,6 +3244,8 @@ class AIEngine:
 
             for slot_key, label, unit, pattern, is_numeric in rules:
                 if allowed_slot_keys is not None and slot_key not in allowed_slot_keys:
+                    continue
+                if catalog_keys is not None and slot_key not in catalog_keys:
                     continue
                 if slot_key in hits:
                     continue
@@ -2705,9 +3281,9 @@ class AIEngine:
         existing_slots: List[Dict[str, Any]],
         target_scope: Optional[Any] = None,
     ) -> List[Dict[str, Any]]:
-        """Strictly slot-directed extraction with DeepSeek Flash + deterministic regex fallback (pack & target_scope aware)."""
+        """Strictly slot-directed extraction with DeepSeek Flash + deterministic regex fallback (pack_registry & target_scope aware)."""
         pack_id = self._get_pack_id(project_id)
-        pack = self._safe_load_pack(project_id)
+        pack = self._safe_load_pack(project_id, pack_id=pack_id)
         eff_scope, allowed_slot_keys = self._resolve_target_scope_slots(
             project_id, file_rec=file_rec, target_scope=target_scope
         )
@@ -2715,14 +3291,20 @@ class AIEngine:
             str(s.get("slot_key")): s for s in (existing_slots or []) if s.get("slot_key")
         }
 
-        # Build unified pack-specific slot catalog from pack default_slots + canonical specs + existing project slots
+        # Build unified pack-specific slot catalog from pack_registry / pack default_slots / scalars+formulas + existing project slots
+        # NEVER pollute thin vertical plugins (e.g. feasibility-edu-research) with K-12 CANONICAL_SLOT_SPECS!
         catalog_by_key: Dict[str, Dict[str, str]] = {}
-        if "industrial" in pack_id or "park" in pack_id:
+        if _is_industrial_park_pack(pack_id):
             base_specs = INDUSTRIAL_PARK_SLOT_SPECS
-        elif "hospital" in pack_id or "med" in pack_id:
+        elif _is_hospital_pack(pack_id):
             base_specs = HOSPITAL_SLOT_SPECS
-        else:
+        elif _is_k12_school_pack(pack_id):
             base_specs = CANONICAL_SLOT_SPECS
+        else:
+            base_specs = [
+                {"slot_key": "project_unit_name", "label": "项目单位名称", "unit": ""},
+                {"slot_key": "project_unit_nature", "label": "项目单位性质与职责", "unit": ""},
+            ]
         for spec in base_specs:
             catalog_by_key[spec["slot_key"]] = dict(spec)
         raw_pack = pack.get("pack") if isinstance(pack.get("pack"), dict) else {}
@@ -2735,6 +3317,19 @@ class AIEngine:
                     "label": str(ds.get("label") or sk),
                     "unit": _clean_unit(ds.get("unit")),
                 }
+        # Also pull thin-plugin scalars & formulas directly if not already present
+        for src_map_key in ("scalars", "formulas"):
+            src_map = pack.get(src_map_key) or raw_pack.get(src_map_key) or {}
+            if isinstance(src_map, dict):
+                for sk, sp in src_map.items():
+                    if not sk or sk in catalog_by_key:
+                        continue
+                    sp_d = sp if isinstance(sp, dict) else {}
+                    catalog_by_key[str(sk)] = {
+                        "slot_key": str(sk),
+                        "label": str(sp_d.get("label") or sk),
+                        "unit": _clean_unit(sp_d.get("unit")),
+                    }
         for sk, s in existing_map.items():
             catalog_by_key[sk] = {
                 "slot_key": sk,
@@ -2748,9 +3343,13 @@ class AIEngine:
             if not catalog_by_key:
                 return []
 
-        # Always compute deterministic regex hits first (fast, 0 cost, exact page & verbatim quote, scope-filtered)
+        # Always compute deterministic regex hits first (fast, 0 cost, exact page & verbatim quote, pack & scope filtered)
         regex_hits = self._regex_extract_pages(
-            parsed_pages, existing_map, pack_id=pack_id, allowed_slot_keys=allowed_slot_keys
+            parsed_pages,
+            existing_map,
+            pack_id=pack_id,
+            allowed_slot_keys=allowed_slot_keys,
+            catalog_keys=set(catalog_by_key.keys()) if not _is_k12_school_pack(pack_id) else None,
         )
 
         # Assemble bounded page text preserving exact page tags
@@ -6331,23 +6930,50 @@ class AIEngine:
         pack_ch_spec: Optional[Dict[str, Any]] = None,
         raw_ch_spec: Optional[Dict[str, Any]] = None,
         subsection_groups: Optional[List[Dict[str, Any]]] = None,
+        pack: Optional[Dict[str, Any]] = None,
     ) -> Optional[set]:
-        """Dynamically compute chapter-owned slot keys for ALL chapters ch01-ch10 from PACK_CHAPTER_SLOTS + pack.yaml."""
+        """Dynamically compute chapter-owned slot keys for ALL chapters ch01-ch10 from pack_registry + PACK_CHAPTER_SLOTS + pack.yaml."""
         cid = str(chapter_id or "").strip().lower()
         owned: set = set()
 
+        # 1. Primary single source of truth: pack_registry / normalized pack chapter_slot_map / chapter_slots
+        pack_ch_map = (
+            ((pack or {}).get("chapter_slot_map") or (pack or {}).get("chapter_slots"))
+            if isinstance(pack, dict)
+            else None
+        )
+        if isinstance(pack_ch_map, dict):
+            for k in (pack_ch_map.get(cid) or []):
+                if k:
+                    owned.add(str(k).strip())
+        if not owned:
+            reg = self._get_pack_registry()
+            if reg is not None and hasattr(reg, "get_chapter_slot_map"):
+                try:
+                    try:
+                        reg_map = reg.get_chapter_slot_map(pack_id, config=self.config)
+                    except TypeError:
+                        reg_map = reg.get_chapter_slot_map(pack_id)
+                    if isinstance(reg_map, dict):
+                        for k in (reg_map.get(cid) or []):
+                            if k:
+                                owned.add(str(k).strip())
+                except Exception:
+                    pass
+
+        # 2. Legacy DB PACK_CHAPTER_SLOTS fallback — strictly NEVER misclassify thin verticals (e.g. feasibility-edu-research) as edu-school!
         db_mod = _safe_import_sibling("db")
         pack_slots_table = getattr(db_mod, "PACK_CHAPTER_SLOTS", None) if db_mod is not None else None
         if isinstance(pack_slots_table, dict):
-            pk_key = pack_id
-            if pk_key not in pack_slots_table:
-                if "hospital" in (pack_id or "").lower() or "med" in (pack_id or "").lower():
+            pk_key: Optional[str] = pack_id if pack_id in pack_slots_table else None
+            if pk_key is None:
+                if _is_hospital_pack(pack_id):
                     pk_key = "hospital"
-                elif "industrial" in (pack_id or "").lower() or "park" in (pack_id or "").lower():
+                elif _is_industrial_park_pack(pack_id):
                     pk_key = "industrial-park"
-                elif "edu" in (pack_id or "").lower() or "school" in (pack_id or "").lower():
+                elif _is_k12_school_pack(pack_id):
                     pk_key = "edu-school"
-            ch_map = pack_slots_table.get(pk_key)
+            ch_map = pack_slots_table.get(pk_key) if pk_key else None
             if isinstance(ch_map, dict):
                 for k in (ch_map.get(cid) or []):
                     if k:
@@ -6373,18 +6999,20 @@ class AIEngine:
 
         if cid == "ch01":
             if not owned:
-                owned.update(_CH01_OWNED_SLOTS)
+                if _is_k12_school_pack(pack_id):
+                    owned.update(_CH01_OWNED_SLOTS)
             else:
                 owned.update(
                     {
                         "project_name",
                         "project_location",
-                        "school_type",
                         "project_unit_name",
                         "project_unit_nature",
                         "land_nature",
                     }
                 )
+                if _is_k12_school_pack(pack_id):
+                    owned.add("school_type")
             owned -= _CH01_EXCLUDED_SPECIALIST_SLOTS
 
         if not owned:
@@ -6751,11 +7379,11 @@ class AIEngine:
             or []
         )
         top_sub_groups = pack.get("subsection_groups") or raw_pack.get("subsection_groups") or {}
-        if "industrial" in pack_id or "park" in pack_id:
+        if _is_industrial_park_pack(pack_id):
             default_groups_for_pack = INDUSTRIAL_PARK_DEFAULT_SUBSECTION_GROUPS
-        elif "hospital" in pack_id or "med" in pack_id:
+        elif _is_hospital_pack(pack_id):
             default_groups_for_pack = HOSPITAL_DEFAULT_SUBSECTION_GROUPS
-        elif "edu" in pack_id or "school" in pack_id:
+        elif _is_k12_school_pack(pack_id):
             default_groups_for_pack = DEFAULT_SUBSECTION_GROUPS
         else:
             default_groups_for_pack = {}
@@ -6795,6 +7423,7 @@ class AIEngine:
             pack_ch_spec=pack_ch_spec,
             raw_ch_spec=raw_ch_spec,
             subsection_groups=subsection_groups,
+            pack=pack,
         )
 
         chapter_missing_slots = (
@@ -6820,8 +7449,15 @@ class AIEngine:
         semantic_warnings = _detect_cross_slot_semantic_warnings(confirmed_slots, pack_id, proj=proj)
         if semantic_warnings:
             sections.append(
-                "【语义一致性与学段适用红线（必须严格执行，违背将触发强门禁报错）】\n"
+                "【语义一致性与适用口径红线（必须严格执行，违背将触发强门禁报错）】\n"
                 + "\n".join(semantic_warnings)
+            )
+        # Plan C M2: inject active DAG assertion states / pack assertion thresholds so writer NEVER asserts compliance on failing assertions!
+        assertion_ctx_lines = self._build_assertion_context_lines(project_id, pack=pack)
+        if assertion_ctx_lines:
+            sections.append(
+                "【当前项目硬红线断言求值状态（严格遵循：未通过断言严禁在正文断言达标或合规）】\n"
+                + "\n".join(assertion_ctx_lines[:10])
             )
         sections.append(
             "【本章缺失待补参数（严禁编造数值！严禁写符合/达标！仅本章确需引用以下缺失参数时才输出 stage='pending' 留白块）】\n"
@@ -7008,12 +7644,14 @@ class AIEngine:
             pat_str = re.escape(old_code).replace(r"\ ", r"\s*")
             out = re.sub(pat_str, new_code, out, flags=re.IGNORECASE)
 
-        if "industrial" in pack_id or "park" in pack_id:
+        if _is_industrial_park_pack(pack_id):
             default_repl = "产业功能用房"
-        elif "hospital" in pack_id or "med" in pack_id:
+        elif _is_hospital_pack(pack_id):
             default_repl = "医疗功能用房"
-        elif "edu" in pack_id or "school" in pack_id:
+        elif _is_k12_school_pack(pack_id):
             default_repl = "教学功能用房"
+        elif "research" in (pack_id or "").lower() or "lab" in (pack_id or "").lower():
+            default_repl = "科研功能用房"
         else:
             default_repl = "核心功能用房"
         repl_map = forbidden_replacements or {}
@@ -8730,16 +9368,25 @@ class AIEngine:
         proj = self.db.get_project(project_id) if hasattr(self.db, "get_project") else {}
         location = str((proj or {}).get("location") or "北京").strip()
         pack_id = self._get_pack_id(project_id, proj=proj)
-        is_hospital = ("hospital" in pack_id or "med" in pack_id)
-        is_park = ("industrial" in pack_id or "park" in pack_id)
+        pack = self._safe_load_pack(project_id, pack_id=pack_id)
+        is_hospital = _is_hospital_pack(pack_id)
+        is_park = _is_industrial_park_pack(pack_id)
+        is_k12 = _is_k12_school_pack(pack_id)
         if is_park:
             domain_kw = "产业园区 标准厂房 工业用地控制指标 地方政府专项债 本息覆盖倍数 政府投资 可研"
         elif is_hospital:
             domain_kw = "综合医院 医疗卫生建筑 建设标准 卫健委 医疗专项债 政府投资 可研"
-        elif "school" in pack_id or "edu" in pack_id:
+        elif is_k12:
             domain_kw = "中小学校 教育建筑 政府投资 可研"
         else:
-            domain_kw = "政府投资 建筑工程 可研"
+            dname = self._get_pack_display_name(pack_id, pack)
+            dname_clean = re.sub(r"(?:可行性研究报告|垂类插件|政府投资)", "", dname).strip() or pack_id
+            norm_codes = [
+                str(n.get("code") or "").strip()
+                for n in (pack.get("norms") or [])[:3]
+                if isinstance(n, dict) and str(n.get("code") or "").strip()
+            ]
+            domain_kw = " ".join(p for p in [dname_clean, *norm_codes[:2], "政府投资 可研"] if p)
 
         effective_query = (query or "").strip() or f"{location} {domain_kw} 强制性规范 政策 最新"
 
@@ -8755,7 +9402,7 @@ class AIEngine:
             gov_domains.extend(["mnr.gov.cn", "mof.gov.cn"])
         elif is_hospital:
             gov_domains.extend(["nhc.gov.cn", "wjw.beijing.gov.cn"])
-        else:
+        elif is_k12 or "edu" in pack_id.lower() or "高校" in domain_kw or "科研" in domain_kw:
             gov_domains.append("moe.gov.cn")
 
         # M1 Fail-Closed Outbound Gate BEFORE any socket or key check (enforces air_gapped / private_vpc / cloud_sanitized + audit log)
@@ -9332,3 +9979,752 @@ class AIEngine:
             "created_at": _now_iso(),
         }
         return suggestion
+
+    # ------------------------------------------------------------------
+    # Method 12 (Plan C M2): DAG Assertion & Claim-Invalidation Re-Verify
+    # ------------------------------------------------------------------
+
+    def _load_project_assertion_states(self, project_id: str) -> List[Dict[str, Any]]:
+        """Read current DAG assertion_states via DB helpers or readonly SQLite fallback."""
+        for attr in ("list_assertion_states", "get_assertion_states"):
+            fn = getattr(self.db, attr, None)
+            if callable(fn):
+                try:
+                    rows = fn(project_id)
+                    if isinstance(rows, list):
+                        return [dict(r) for r in rows if isinstance(r, dict)]
+                except Exception:
+                    pass
+        if hasattr(self.db, "_connect") and hasattr(self.db, "project_db_path"):
+            try:
+                db_path = self.db.project_db_path(project_id)
+                with self.db._connect(db_path, readonly=True) as conn:
+                    rows = conn.execute(
+                        "SELECT assertion_id, expr, severity, std_ref, passed, message, details_json, evaluated_at "
+                        "FROM assertion_states ORDER BY assertion_id ASC"
+                    ).fetchall()
+                out: List[Dict[str, Any]] = []
+                for r in rows:
+                    rd = dict(r)
+                    raw_det = rd.pop("details_json", None)
+                    try:
+                        rd["details"] = json.loads(raw_det) if isinstance(raw_det, str) and raw_det.strip() else {}
+                    except Exception:
+                        rd["details"] = {}
+                    out.append(rd)
+                return out
+            except Exception:
+                return []
+        return []
+
+    def _build_assertion_context_lines(
+        self, project_id: str, pack: Optional[Dict[str, Any]] = None
+    ) -> List[str]:
+        """Format active DAG assertion states (or pack assertion thresholds) for chapter drafting prompts."""
+        lines: List[str] = []
+        states = self._load_project_assertion_states(project_id)
+        if states:
+            # Show FAILED assertions first with explicit anti-false-compliance warning
+            failed = [a for a in states if a.get("passed") in (0, False)]
+            passed = [a for a in states if a.get("passed") in (1, True)]
+            for a in failed:
+                sev = str(a.get("severity") or "error").upper()
+                msg = str(a.get("message") or a.get("expr") or a.get("assertion_id") or "").strip()
+                std_r = str(a.get("std_ref") or "").strip()
+                lines.append(
+                    f"- ❌ [未通过/{sev}] {msg}"
+                    + (f"（依据 {std_r}）" if std_r else "")
+                    + " —— 正文严禁声称「符合规范/满足指标/达标」，须如实披露偏差并说明整改或特批论证方向！"
+                )
+            for a in passed[:6]:
+                msg = str(a.get("message") or a.get("expr") or a.get("assertion_id") or "").strip()
+                std_r = str(a.get("std_ref") or "").strip()
+                lines.append(f"- ✅ [已满足] {msg}" + (f"（依据 {std_r}）" if std_r else ""))
+            return lines
+
+        raw_asserts = (pack or {}).get("assertions") if isinstance(pack, dict) else None
+        if isinstance(raw_asserts, dict):
+            for aid, ad in list(raw_asserts.items())[:8]:
+                if isinstance(ad, dict):
+                    msg = str(ad.get("message") or ad.get("expr") or aid).strip()
+                    std_r = str(ad.get("std_ref") or "").strip()
+                    lines.append(f"- 📏 [控制红线] {msg}" + (f"（依据 {std_r}）" if std_r else ""))
+        elif isinstance(raw_asserts, list):
+            for ad in raw_asserts[:8]:
+                if isinstance(ad, dict):
+                    msg = str(ad.get("message") or ad.get("expr") or ad.get("id") or "").strip()
+                    std_r = str(ad.get("std_ref") or "").strip()
+                    if msg:
+                        lines.append(f"- 📏 [控制红线] {msg}" + (f"（依据 {std_r}）" if std_r else ""))
+        return lines
+
+    def _load_block_claim_context(
+        self,
+        project_id: str,
+        block_id: str,
+        blk: Dict[str, Any],
+        pack: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Gather claim_bindings + last_eval_json + assertion_states for a block cleanly."""
+        bindings: List[Dict[str, Any]] = []
+        for attr in ("get_block_claim_bindings", "list_claim_bindings"):
+            fn = getattr(self.db, attr, None)
+            if callable(fn):
+                try:
+                    if attr == "get_block_claim_bindings":
+                        rows = fn(project_id, block_id)
+                    else:
+                        rows = fn(project_id, block_id=block_id)
+                    if isinstance(rows, list):
+                        bindings = [dict(r) for r in rows if isinstance(r, dict)]
+                        break
+                except TypeError:
+                    try:
+                        rows = fn(project_id)
+                        if isinstance(rows, list):
+                            bindings = [
+                                dict(r) for r in rows
+                                if isinstance(r, dict) and str(r.get("block_id") or "") == str(block_id)
+                            ]
+                            break
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
+
+        if not bindings and hasattr(self.db, "_connect") and hasattr(self.db, "project_db_path"):
+            try:
+                db_path = self.db.project_db_path(project_id)
+                with self.db._connect(db_path, readonly=True) as conn:
+                    rows = conn.execute(
+                        "SELECT id, block_id, chapter_id, assertion_ids_json, watched_keys_json, status, last_eval_json, updated_at "
+                        "FROM claim_bindings WHERE block_id = ? ORDER BY updated_at DESC",
+                        (block_id,),
+                    ).fetchall()
+                bindings = [dict(r) for r in rows]
+            except Exception:
+                bindings = []
+
+        if not bindings:
+            inline_cb = blk.get("claim_binding") or blk.get("claim_bindings")
+            if isinstance(inline_cb, dict):
+                bindings = [dict(inline_cb)]
+            elif isinstance(inline_cb, list):
+                bindings = [dict(x) for x in inline_cb if isinstance(x, dict)]
+
+        bound_assertion_ids: List[str] = []
+        watched_keys: List[str] = []
+        last_eval_objs: List[Any] = []
+        for cb in bindings:
+            raw_aids = cb.get("assertion_ids")
+            if raw_aids is None and cb.get("assertion_ids_json"):
+                try:
+                    raw_aids = json.loads(str(cb["assertion_ids_json"]))
+                except Exception:
+                    raw_aids = []
+            if isinstance(raw_aids, list):
+                for a in raw_aids:
+                    sa = str(a or "").strip()
+                    if sa and sa not in bound_assertion_ids:
+                        bound_assertion_ids.append(sa)
+
+            raw_wkeys = cb.get("watched_keys")
+            if raw_wkeys is None and cb.get("watched_keys_json"):
+                try:
+                    raw_wkeys = json.loads(str(cb["watched_keys_json"]))
+                except Exception:
+                    raw_wkeys = []
+            if isinstance(raw_wkeys, list):
+                for wk in raw_wkeys:
+                    swk = str(wk or "").strip()
+                    if swk and swk not in watched_keys:
+                        watched_keys.append(swk)
+
+            raw_eval = cb.get("last_eval")
+            if raw_eval is None and cb.get("last_eval_json"):
+                try:
+                    raw_eval = json.loads(str(cb["last_eval_json"]))
+                except Exception:
+                    raw_eval = None
+            if raw_eval is not None:
+                last_eval_objs.append(raw_eval)
+
+        # Index project assertion_states + pack.assertions for metadata enrichment
+        all_states = self._load_project_assertion_states(project_id)
+        states_by_id: Dict[str, Dict[str, Any]] = {
+            str(a.get("assertion_id") or a.get("id") or ""): a
+            for a in all_states
+            if a.get("assertion_id") or a.get("id")
+        }
+        pack_assert_map: Dict[str, Dict[str, Any]] = {}
+        raw_pa = (pack or {}).get("assertions") if isinstance(pack, dict) else None
+        if isinstance(raw_pa, dict):
+            for aid, ad in raw_pa.items():
+                if isinstance(ad, dict):
+                    pack_assert_map[str(aid)] = dict(ad)
+        elif isinstance(raw_pa, list):
+            for ad in raw_pa:
+                if isinstance(ad, dict) and (ad.get("id") or ad.get("assertion_id")):
+                    pack_assert_map[str(ad.get("id") or ad.get("assertion_id"))] = dict(ad)
+
+        def _enrich_assertion(raw_item: Dict[str, Any], default_passed: Any = False) -> Dict[str, Any]:
+            aid = str(raw_item.get("assertion_id") or raw_item.get("id") or "").strip()
+            st = states_by_id.get(aid, {})
+            pa = pack_assert_map.get(aid, {})
+            passed_val = raw_item.get("passed")
+            if passed_val is None and aid in states_by_id:
+                passed_val = st.get("passed")
+            if passed_val is None:
+                passed_val = default_passed
+            return {
+                "assertion_id": aid or "assertion",
+                "expr": str(raw_item.get("expr") or st.get("expr") or pa.get("expr") or "").strip(),
+                "severity": str(raw_item.get("severity") or st.get("severity") or pa.get("severity") or "error").strip().lower(),
+                "std_ref": str(raw_item.get("std_ref") or st.get("std_ref") or pa.get("std_ref") or "").strip(),
+                "passed": bool(passed_val) if passed_val is not None else None,
+                "message": str(raw_item.get("message") or st.get("message") or pa.get("message") or raw_item.get("reason") or aid).strip(),
+                "details": raw_item.get("details") if isinstance(raw_item.get("details"), dict) else (st.get("details") if isinstance(st.get("details"), dict) else {}),
+                "prev_passed": raw_item.get("prev_passed"),
+            }
+
+        failed_by_id: Dict[str, Dict[str, Any]] = {}
+        passed_by_id: Dict[str, Dict[str, Any]] = {}
+        drift_notes: List[str] = []
+
+        # 1. Parse last_eval_json shapes (flexible across dag_engine / server / tests)
+        for ev in last_eval_objs:
+            if isinstance(ev, dict):
+                for list_key in ("flipped_assertions", "failed_assertions", "violated_assertions", "assertions"):
+                    items = ev.get(list_key)
+                    if not isinstance(items, list):
+                        continue
+                    for it in items:
+                        if isinstance(it, str) and it.strip():
+                            enr = _enrich_assertion({"assertion_id": it.strip()}, default_passed=False)
+                        elif isinstance(it, dict):
+                            enr = _enrich_assertion(it, default_passed=(False if list_key != "assertions" else None))
+                        else:
+                            continue
+                        if enr.get("passed") is False:
+                            failed_by_id[enr["assertion_id"]] = enr
+                        elif enr.get("passed") is True:
+                            passed_by_id[enr["assertion_id"]] = enr
+                if ev.get("assertion_id") and ev.get("passed") in (0, False):
+                    enr = _enrich_assertion(ev, default_passed=False)
+                    failed_by_id[enr["assertion_id"]] = enr
+                for dk in ("changed_slots", "drifted_slots"):
+                    d_items = ev.get(dk)
+                    if isinstance(d_items, list):
+                        for di in d_items:
+                            if isinstance(di, str) and di.strip():
+                                if di.strip() not in watched_keys:
+                                    watched_keys.append(di.strip())
+                            elif isinstance(di, dict):
+                                sk = str(di.get("slot_key") or di.get("key") or "").strip()
+                                if sk and sk not in watched_keys:
+                                    watched_keys.append(sk)
+                                if di.get("old_value") is not None or di.get("new_value") is not None:
+                                    drift_notes.append(
+                                        f"{di.get('label') or sk}: {di.get('old_value')} → {di.get('new_value')}"
+                                    )
+                if ev.get("reason") and isinstance(ev.get("reason"), str):
+                    drift_notes.append(ev["reason"].strip())
+            elif isinstance(ev, list):
+                for it in ev:
+                    if isinstance(it, dict):
+                        enr = _enrich_assertion(it, default_passed=False)
+                        if enr.get("passed") is False:
+                            failed_by_id[enr["assertion_id"]] = enr
+
+        # 2. Reconcile against live assertion_states for bound assertion_ids (live state wins!)
+        for aid in bound_assertion_ids:
+            if aid in states_by_id:
+                enr = _enrich_assertion(states_by_id[aid])
+                if enr.get("passed") is False:
+                    failed_by_id[aid] = enr
+                    passed_by_id.pop(aid, None)
+                elif enr.get("passed") is True:
+                    passed_by_id[aid] = enr
+                    failed_by_id.pop(aid, None)
+
+        # 3. Safety net: if block is marked claim_invalidated but had no explicit binding rows, inspect live failing assertions touching block slots
+        if not failed_by_id and str(blk.get("claim_status") or "").strip() == "claim_invalidated":
+            blk_slots = set(str(k) for k in (blk.get("slot_keys") or []) if k) | set(watched_keys)
+            for st in all_states:
+                if st.get("passed") in (0, False):
+                    expr_str = str(st.get("expr") or "")
+                    if not blk_slots or any(re.search(rf"\b{re.escape(sk)}\b", expr_str) for sk in blk_slots):
+                        enr = _enrich_assertion(st, default_passed=False)
+                        failed_by_id[enr["assertion_id"]] = enr
+
+        return {
+            "bindings": bindings,
+            "bound_assertion_ids": bound_assertion_ids,
+            "watched_keys": watched_keys,
+            "failed_assertions": list(failed_by_id.values()),
+            "passed_assertions": list(passed_by_id.values()),
+            "drift_notes": drift_notes,
+        }
+
+    def _update_block_claim_state(
+        self,
+        project_id: str,
+        block_id: str,
+        *,
+        claim_status: str,
+        binding_status: str,
+    ) -> None:
+        """Update document_blocks.claim_status (NEVER touching html_content/locked) & claim_bindings.status cleanly."""
+        updated_via_helper = False
+        for attr in ("set_block_claim_status", "update_block_claim_status"):
+            fn = getattr(self.db, attr, None)
+            if callable(fn):
+                try:
+                    fn(project_id, block_id, claim_status)
+                    updated_via_helper = True
+                    break
+                except Exception:
+                    pass
+        binding_updated_via_helper = False
+        for attr in ("update_claim_binding_status", "set_claim_binding_status"):
+            fn = getattr(self.db, attr, None)
+            if callable(fn):
+                try:
+                    fn(project_id, block_id, binding_status)
+                    binding_updated_via_helper = True
+                    break
+                except Exception:
+                    pass
+
+        if hasattr(self.db, "_connect") and hasattr(self.db, "project_db_path"):
+            db_path = self.db.project_db_path(project_id)
+            now = _now_iso()
+            lock_ctx = self.db._get_lock(db_path) if hasattr(self.db, "_get_lock") else None
+            try:
+                if lock_ctx is not None:
+                    lock_ctx.__enter__()
+                with self.db._connect(db_path) as conn:
+                    if not updated_via_helper:
+                        conn.execute(
+                            "UPDATE document_blocks SET claim_status = ?, updated_at = ? WHERE id = ?",
+                            (claim_status, now, block_id),
+                        )
+                    if not binding_updated_via_helper:
+                        try:
+                            conn.execute(
+                                "UPDATE claim_bindings SET status = ?, updated_at = ? WHERE block_id = ?",
+                                (binding_status, now, block_id),
+                            )
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+            finally:
+                if lock_ctx is not None:
+                    try:
+                        lock_ctx.__exit__(None, None, None)
+                    except Exception:
+                        pass
+
+    def reverify_invalidated_block(
+        self,
+        project_id: str,
+        block_id: str,
+        *,
+        auto_apply_unlocked: bool = True,
+        extra_instruction: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Re-verify & revise a block invalidated by DAG numeric drift or assertion flip.
+
+        Invariants (Plan C M2):
+        1. Reads `claim_bindings.last_eval_json` + `assertion_states` + latest confirmed slots.
+        2. NEVER falsely asserts compliance ("符合规范"/"满足指标"/"达标") when any bound assertion
+           is currently FAILED (`passed == 0`) — must honestly disclose exceedance/deviation and
+           provide actionable remediation or rebuttal/waiver guidance.
+        3. Strict V7 hard lock:
+           - `locked=1` (or `auto_apply_unlocked=False`): NEVER overwrites `html_content`; attaches
+             red-green `PatchSuggestion` (`verdict="claim_reverify"`) via `db.set_block_suggestion()`
+             and sets `claim_status="pending_suggestion"`.
+           - `locked=0` and `auto_apply_unlocked=True`: updates block in place via `db.upsert_block(...,
+             claim_status="clean", set_ai_baseline=True)` and clears `claim_bindings.status="clean"`.
+        4. Enforces M1 `query_sanitizer` on outbound LLM call and runs v0.9.14 `<1ms` V1/V5/V8/V9/V10
+           hygiene pipeline on both LLM and offline-fallback outputs.
+        """
+        blk = self.db.get_block(project_id, block_id) if hasattr(self.db, "get_block") else None
+        if not blk:
+            raise ValueError(f"未找到目标段落: {block_id}")
+
+        chapter_id = str(blk.get("chapter_id") or "ch01")
+        block_title = str(blk.get("title") or block_id)
+        is_locked = bool(blk.get("locked"))
+        orig_html = str(blk.get("html_content") or "")
+        orig_plain = _strip_html(orig_html)
+
+        proj = self.db.get_project(project_id) if hasattr(self.db, "get_project") else {}
+        pack_id = self._get_pack_id(project_id, proj=proj)
+        pack = self._safe_load_pack(project_id, pack_id=pack_id)
+        slots = self.db.list_slots(project_id) if hasattr(self.db, "list_slots") else []
+        confirmed = [s for s in slots if s.get("status") in {"confirmed", "derived"} and s.get("value") is not None]
+        missing = [s for s in slots if s.get("status") in {"missing", "waived"} or s.get("value") is None]
+        all_slots_map = {str(s["slot_key"]): s for s in confirmed if s.get("slot_key")}
+        slot_aliases = _get_slot_aliases()
+        refs = [
+            r for r in (self.db.list_refs(project_id) if hasattr(self.db, "list_refs") else [])
+            if r.get("status") != "superseded"
+        ]
+        ref_lookup = self._build_ref_lookup(refs, pack=pack)
+        forbidden_replacements = self._get_forbidden_terms_map(pack, pack_id=pack_id)
+        forbidden_terms = list(forbidden_replacements.keys())
+        superseded_map = self._get_superseded_map(pack)
+
+        claim_ctx = self._load_block_claim_context(project_id, block_id, blk, pack=pack)
+        failed_assertions: List[Dict[str, Any]] = claim_ctx["failed_assertions"]
+        passed_assertions: List[Dict[str, Any]] = claim_ctx["passed_assertions"]
+        watched_keys: List[str] = list(
+            dict.fromkeys(list(claim_ctx["watched_keys"]) + list(blk.get("slot_keys") or []))
+        )
+        drift_notes: List[str] = claim_ctx["drift_notes"]
+        has_failed = bool(failed_assertions)
+
+        calc_mod = _safe_import_sibling("calc")
+
+        def _sync_chips(html_in: str) -> str:
+            out_h = re.sub(r'(<span[^>]*class="slot-chip"[^>]*>[^<]*?)\s+无(</span>)', r"\1\2", html_in or "")
+            if not all_slots_map:
+                return out_h
+            if calc_mod is not None and hasattr(calc_mod, "render_slot_chips_in_html"):
+                try:
+                    out_h, _ = calc_mod.render_slot_chips_in_html(out_h, all_slots_map)
+                    return out_h
+                except Exception:
+                    pass
+            chip_re = re.compile(
+                r'(<span\b[^>]*\bdata-slot-key=["\']([a-zA-Z0-9_]+)["\'][^>]*>)(.*?)(</span>)',
+                re.DOTALL,
+            )
+
+            def _chip_repl(m: re.Match) -> str:
+                prefix, rk, _old_inner, suffix = m.group(1), m.group(2), m.group(3), m.group(4)
+                canon = slot_aliases.get(rk, rk)
+                sl = all_slots_map.get(canon) or all_slots_map.get(rk)
+                if sl is None:
+                    return m.group(0)
+                return f"{prefix}{html_lib.escape(_format_slot_display(sl, canon))}{suffix}"
+
+            return chip_re.sub(_chip_repl, out_h)
+
+        # Build LLM prompt for targeted re-verification
+        proposed_html = ""
+        diff_summary = ""
+        used_model = "deterministic"
+        reverify_llm_error: Optional[str] = None
+
+        if self._has_deepseek_key():
+            watched_lines: List[str] = []
+            for wk in watched_keys[:25]:
+                canon_wk = slot_aliases.get(wk, wk)
+                sl = all_slots_map.get(canon_wk) or all_slots_map.get(wk)
+                if sl:
+                    watched_lines.append(
+                        f"- {sl['slot_key']} ({sl.get('label')}): {_format_slot_display(sl, canon_wk)}"
+                    )
+            confirmed_lines = [
+                f"- {s['slot_key']} ({s.get('label')}): {_format_slot_display(s, slot_aliases.get(str(s['slot_key']), str(s['slot_key'])))}"
+                for s in confirmed[:35]
+            ]
+            missing_summary = ", ".join(f"{s['slot_key']}({s.get('label')})" for s in missing[:20]) or "无"
+            ref_summary = "\n".join(
+                f"- ref_id={r['id']} | {r.get('code')} 《{r.get('title')}》"
+                for r in refs[:25]
+            )
+            failed_sec = (
+                "\n".join(
+                    f"- ❌ [未通过/{str(a.get('severity') or 'error').upper()}] {a.get('message')}"
+                    + (f"（控制表达式：{a.get('expr')}）" if a.get("expr") else "")
+                    + (f"｜规范依据：{a.get('std_ref')}" if a.get("std_ref") else "")
+                    for a in failed_assertions
+                )
+                if has_failed
+                else "- 无未通过的硬断言（所有关联断言当前均已满足）"
+            )
+            compliance_rule = (
+                "【绝对红线 — 严禁伪合规】\n"
+                "以上硬红线断言当前处于【未通过（FAILED）】状态！\n"
+                "1. 修订后的正文**绝对禁止**保留或写出「完全符合」「符合规范」「满足规划条件」「满足控制指标」「全部达标」「未超过上限」等虚假合规表述！\n"
+                "2. 必须使用 `<span class=\"slot-chip\" data-slot-key=\"...\">最新值</span>` 如实披露最新核定数值及超出/偏离标准限值的具体情况。\n"
+                "3. 必须给出务实、可落地的公文级处理建议（如优化建筑体量/规模方案、补充规划条件调整或专项专家论证/豁免报批依据）。\n"
+                "4. 严禁在公文正文中暴露 `assertion_id`、`claim_invalidated`、Python 表达式等开发字符。"
+                if has_failed
+                else (
+                    "【新口径同步复核指令】\n"
+                    "当前关联硬断言均已满足。请基于最新核定槽位值同步更新正文中的 `<span class=\"slot-chip\">` 与文字论述口径，"
+                    "消除旧数值残留，保持公文严谨性与原有表格结构完整。"
+                )
+            )
+            user_prompt = (
+                f"【新口径论断重审与精准修订任务】\n"
+                f"- 目标段落：chapter={chapter_id} | block_id={block_id} | 标题={block_title}\n"
+                f"- 当前状态：claim_status={blk.get('claim_status') or 'claim_invalidated'} | locked={is_locked}\n\n"
+                f"【触发重审的断言求值结果】\n{failed_sec}\n"
+                + (f"\n【参数漂移说明】\n" + "\n".join(f"- {d}" for d in drift_notes[:8]) + "\n" if drift_notes else "")
+                + (f"\n【本段直接关联的最新参数】\n" + "\n".join(watched_lines) + "\n" if watched_lines else "")
+                + f"\n{compliance_rule}\n"
+                + (f"\n【附加复核要求】{extra_instruction.strip()}\n" if extra_instruction and str(extra_instruction).strip() else "")
+                + f"\n【待重审原始正文 HTML】\n{orig_html}\n\n"
+                f"【项目全部已核定槽位（必须使用精确显示值封装 slot-chip）】\n" + "\n".join(confirmed_lines) + "\n\n"
+                f"【项目缺失槽位（严禁编造）】{missing_summary}\n\n"
+                f"【已登记现行规范（引用须用精确 ref_id 封装 cite-pill）】\n{ref_summary}\n\n"
+                "请严格返回合法 JSON：\n"
+                '{"diff_summary": "一句话说明本次按新口径修订的要点（<=80字）", '
+                '"compliance_status": "non_compliant_disclosed | compliant_updated", '
+                '"proposed_html": "<p>修订后的完整目标段落 HTML</p>"}'
+            )
+            try:
+                content, used_model = self._call_deepseek(
+                    [
+                        {"role": "system", "content": self._get_pack_system_prompt("writer", pack_id, pack)},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    model=self.fast_model,
+                    temperature=0.15,
+                    expect_json=True,
+                    max_tokens=6144,
+                    timeout=90.0,
+                    reasoning_effort="low",
+                    project_id=project_id,
+                )
+                parsed = _extract_json_blob(content)
+                if isinstance(parsed, dict) and parsed.get("proposed_html"):
+                    proposed_html = str(parsed["proposed_html"]).strip()
+                    diff_summary = str(parsed.get("diff_summary") or "").strip()
+                else:
+                    reverify_llm_error = "模型未返回有效 proposed_html"
+            except Exception as exc:
+                reverify_llm_error = self._last_llm_error or self._redact(str(exc))[:220]
+                proposed_html = ""
+        else:
+            reverify_llm_error = "未配置 DeepSeek API Key（离线确定性重审）"
+
+        ai_fallback_reason = ""
+        if not proposed_html:
+            used_model = "deterministic"
+            ai_fallback_reason = reverify_llm_error or "offline_mode"
+            synced_base = _sync_chips(orig_html)
+            if has_failed:
+                safe_base = _neutralize_false_compliance_claims(synced_base)
+                # Build truthful official-prose disclosure & remediation paragraph
+                disclosure_items: List[str] = []
+                for fa in failed_assertions[:5]:
+                    msg = _sanitize_official_prose(str(fa.get("message") or "关键控制指标超出规范限值").strip())
+                    std_code = str(fa.get("std_ref") or "").strip()
+                    std_markup = ""
+                    if std_code:
+                        mref, _ = self._resolve_clause_ref(std_code, ref_lookup) if ref_lookup else (None, "")
+                        if mref and mref.get("id"):
+                            std_markup = f'（依据 <span class="cite-pill" data-ref-id="{mref["id"]}">{html_lib.escape(str(mref.get("code") or std_code))}</span>）'
+                        else:
+                            std_markup = f"（对照 {html_lib.escape(std_code)}）"
+                    disclosure_items.append(f"{html_lib.escape(msg)}{std_markup}")
+
+                metric_chips: List[str] = []
+                for wk in watched_keys[:6]:
+                    canon_wk = slot_aliases.get(wk, wk)
+                    sl = all_slots_map.get(canon_wk) or all_slots_map.get(wk)
+                    if sl:
+                        lbl = html_lib.escape(str(sl.get("label") or canon_wk))
+                        disp = html_lib.escape(_format_slot_display(sl, canon_wk))
+                        metric_chips.append(
+                            f'{lbl}为<span class="slot-chip" data-slot-key="{html_lib.escape(str(sl["slot_key"]))}">{disp}</span>'
+                        )
+                metric_clause = ("按最新核定口径，" + "、".join(metric_chips) + "，") if metric_chips else "按最新核定参数口径，"
+                remediation_p = (
+                    f"<p><strong>【新口径合规复核与整改说明】</strong>{metric_clause}经对照现行控制标准复核，"
+                    f"存在以下需整改或专项论证事项：{'；'.join(disclosure_items)}。"
+                    "本项目当前暂不宜直接按原口径表述为符合控制标准，建议后续通过优化规划指标与建设规模方案，"
+                    "或补充规划主管部门出具的专项论证及审批意见，实现合规闭环后再行定稿报审。</p>"
+                )
+                proposed_html = (safe_base.rstrip() + "\n" + remediation_p) if safe_base.strip() else remediation_p
+                diff_summary = (
+                    f"已按新口径移除失实合规表述，如实披露 {len(failed_assertions)} 项超限偏差并补充整改与专项论证说明"
+                )
+            else:
+                proposed_html = synced_base
+                diff_summary = "已按最新核定参数口径同步更新本段数据芯片与论述内容，关联校验均已通过"
+
+        # Deterministic anti-false-compliance hard gate (applies to BOTH LLM and offline outputs!)
+        if has_failed and _contains_unqualified_compliance_claim(proposed_html):
+            proposed_html = _neutralize_false_compliance_claims(proposed_html)
+
+        # Full v0.9.14 <1ms hygiene pipeline: V8/V9/V10 -> auto-wrap chips -> V5 chip sync -> V1 cite-pill validation
+        proposed_html = self._sanitize_generated_html(
+            proposed_html,
+            forbidden_terms,
+            superseded_map,
+            pack_id=pack_id,
+            forbidden_replacements=forbidden_replacements,
+        )
+        if confirmed:
+            proposed_html, _ = _auto_wrap_confirmed_slot_chips(
+                proposed_html, confirmed, slot_aliases=slot_aliases
+            )
+        proposed_html = _sync_chips(proposed_html)
+        validated_ref_ids: List[str] = []
+        if refs:
+            proposed_html, validated_ref_ids = self._validate_and_clean_cite_pills(
+                proposed_html,
+                refs,
+                project_id=project_id,
+                pack_id=pack_id,
+                pack=pack,
+            )
+
+        merged_slot_keys = list(
+            dict.fromkeys(
+                list(blk.get("slot_keys") or [])
+                + re.findall(r'data-slot-key=["\']([a-zA-Z0-9_]+)["\']', proposed_html)
+            )
+        )
+        merged_ref_ids = list(
+            dict.fromkeys(
+                list(validated_ref_ids)
+                + re.findall(r'data-ref-id=["\']([^"\']+)["\']', proposed_html)
+            )
+        )
+        new_plain = _strip_html(proposed_html)
+
+        # V7 HARD LOCK INVARIANT: locked=1 blocks NEVER get overwritten — emit red-green PatchSuggestion!
+        if is_locked or not auto_apply_unlocked:
+            reason_prefix = (
+                f"论断重审（发现 {len(failed_assertions)} 项超限断言，已严守锁定保护未覆写原稿）"
+                if has_failed
+                else "论断重审（已按最新参数口径生成同步建议，遵守人工锁定保护未覆写原稿）"
+            )
+            suggestion = {
+                "id": f"sug-reverify-{uuid.uuid4().hex[:8]}",
+                "title": f"新口径重审建议：{block_title}",
+                "reason": reason_prefix,
+                "diff_summary": diff_summary or _trim_on_sentence(reason_prefix, 80),
+                "old_excerpt": _trim_on_sentence(orig_plain, 220),
+                "new_excerpt": _trim_on_sentence(new_plain, 260),
+                "proposed_html": proposed_html,
+                "changed_slots": watched_keys or merged_slot_keys,
+                "failed_assertions": failed_assertions,
+                "verdict": "claim_reverify",
+                "source": "claim_reverify",
+                "block_id": block_id,
+                "chapter_id": chapter_id,
+                "block_title": block_title,
+                "locked": is_locked,
+                "model": used_model,
+                "llm_error": reverify_llm_error if ai_fallback_reason else None,
+                "ai_fallback_reason": ai_fallback_reason or None,
+                "created_at": _now_iso(),
+            }
+            if hasattr(self.db, "set_block_suggestion"):
+                self.db.set_block_suggestion(project_id, block_id, suggestion)
+            self._update_block_claim_state(
+                project_id,
+                block_id,
+                claim_status="pending_suggestion",
+                binding_status="pending_suggestion",
+            )
+            updated_blk = self.db.get_block(project_id, block_id) if hasattr(self.db, "get_block") else blk
+            self._safe_log_decision(
+                project_id,
+                "claim_reverify_suggested",
+                "block",
+                block_id,
+                {
+                    "chapter_id": chapter_id,
+                    "locked": is_locked,
+                    "failed_assertion_count": len(failed_assertions),
+                    "model": used_model,
+                    "suggestion_id": suggestion["id"],
+                },
+            )
+            return {
+                "ok": True,
+                "block_id": block_id,
+                "chapter_id": chapter_id,
+                "locked": is_locked,
+                "action": "suggestion_attached",
+                "applied": False,
+                "claim_status": "pending_suggestion",
+                "has_failed_assertions": has_failed,
+                "failed_assertions": failed_assertions,
+                "passed_assertions": passed_assertions,
+                "diff_summary": suggestion["diff_summary"],
+                "proposed_html": proposed_html,
+                "suggestion": suggestion,
+                "block": updated_blk,
+                "model": used_model,
+                "llm_error": reverify_llm_error if ai_fallback_reason else None,
+                "ai_fallback_reason": ai_fallback_reason or None,
+            }
+
+        # Unlocked block: update in place cleanly & mark claim_status='clean' + claim_bindings.status='clean'
+        block_payload: Dict[str, Any] = {
+            "id": block_id,
+            "chapter_id": chapter_id,
+            "seq": blk.get("seq"),
+            "title": block_title,
+            "stage": blk.get("stage") or "ready",
+            "owner": "ai",
+            "locked": 0,
+            "html_content": proposed_html,
+            "ai_baseline_html": proposed_html,
+            "set_ai_baseline": True,
+            "raw_summary_html": f"<p>{html_lib.escape(_trim_on_sentence(new_plain, 110))}</p>",
+            "slot_keys": merged_slot_keys,
+            "ref_ids": merged_ref_ids,
+            "blank_meta": blk.get("blank_meta"),
+            "suggestion": None,
+            "claim_status": "clean",
+        }
+        try:
+            upsert_sig = inspect.signature(self.db.upsert_block)
+            if "set_ai_baseline" in upsert_sig.parameters:
+                self.db.upsert_block(project_id, block_payload, set_ai_baseline=True)
+            else:
+                self.db.upsert_block(project_id, block_payload)
+        except TypeError:
+            self.db.upsert_block(project_id, block_payload)
+
+        self._update_block_claim_state(
+            project_id,
+            block_id,
+            claim_status="clean",
+            binding_status="clean",
+        )
+        updated_blk = self.db.get_block(project_id, block_id) if hasattr(self.db, "get_block") else blk
+        self._safe_log_decision(
+            project_id,
+            "claim_reverify_applied",
+            "block",
+            block_id,
+            {
+                "chapter_id": chapter_id,
+                "locked": False,
+                "failed_assertion_count": len(failed_assertions),
+                "model": used_model,
+            },
+        )
+        return {
+            "ok": True,
+            "block_id": block_id,
+            "chapter_id": chapter_id,
+            "locked": False,
+            "action": "updated_in_place",
+            "applied": True,
+            "claim_status": "clean",
+            "has_failed_assertions": has_failed,
+            "failed_assertions": failed_assertions,
+            "passed_assertions": passed_assertions,
+            "diff_summary": diff_summary or "已按新口径完成本段论断重审与更新",
+            "proposed_html": proposed_html,
+            "suggestion": None,
+            "block": updated_blk,
+            "model": used_model,
+            "llm_error": reverify_llm_error if ai_fallback_reason else None,
+            "ai_fallback_reason": ai_fallback_reason or None,
+        }

@@ -457,12 +457,23 @@ def compute_pack_derived(
     slots_map: Dict[str, Dict[str, Any]],
     pack_id: str = "edu-school",
     bj1309_adopted: bool = True,
+    config: Any = None,
 ) -> Dict[str, Optional[float]]:
     if pack_id == "hospital":
         return compute_hospital_derived(slots_map)
     if pack_id == "industrial-park":
         return compute_industrial_park_derived(slots_map)
-    return compute_edu_school_derived(slots_map, bj1309_adopted=bj1309_adopted)
+    if pack_id == "edu-school":
+        return compute_edu_school_derived(slots_map, bj1309_adopted=bj1309_adopted)
+    # Hot-plugged thin vertical plugin (e.g. feasibility-edu-research): evaluate declaratively via DAG engine!
+    from . import dag_engine, pack_registry
+
+    pack = pack_registry.get_pack(pack_id, config=config)
+    ev = dag_engine.evaluate(pack, slots_map)
+    out: Dict[str, Optional[float]] = {}
+    for k, v in ev.derived_values.items():
+        out[k] = float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+    return out
 
 
 def _npv(rate: float, cashflows: List[float]) -> float:
@@ -1015,10 +1026,14 @@ def compute_vitals(db: WorkbenchDB, project_id: str) -> Dict[str, Any]:
         s = smap.get(k)
         return None if (not s or s["status"] == "missing") else s["value"]
 
-    pending_blocks = sum(1 for b in blocks if b["stage"] == "pending")
+    pending_blocks = sum(1 for b in blocks if b["stage"] == "pending" or b.get("claim_status") == "claim_invalidated")
+    invalidated_claims_count = sum(1 for b in blocks if b.get("claim_status") == "claim_invalidated")
     pending_diffs = sum(1 for d in diffs if d["decision"] == "pending" and d["diff_kind"] != "UNCHANGED")
     open_lints = sum(1 for l in lints if l["status"] == "open")
     pending_interfaces = sum(1 for i in interfaces if i["status"] == "pending")
+    assertions_rows = db.list_assertion_states(project_id)
+    assertions_failed = sum(1 for a in assertions_rows if a.get("passed") is False and a.get("severity") == "error")
+    assertions_warn = sum(1 for a in assertions_rows if a.get("passed") is False and a.get("severity") != "error")
 
     duration_val = _v("duration_months")
     if duration_val is None:
@@ -1033,13 +1048,27 @@ def compute_vitals(db: WorkbenchDB, project_id: str) -> Dict[str, Any]:
         primary_scale_label = f"{_format_num(site_area_mu)} 亩" if site_area_mu is not None else "待补 亩"
     elif pack_id == "hospital":
         primary_scale_label = f"{_format_num(bed_count)} 床" if bed_count is not None else "待补 床"
-    else:
+    elif pack_id == "edu-school":
         primary_scale_label = f"{_format_num(class_count)} 班" if class_count is not None else "待补 班"
+    else:
+        from . import pack_registry
+
+        p_obj = pack_registry.get_pack(pack_id, config=db.config)
+        p_slot = p_obj.vitals_primary_slot
+        p_unit = p_obj.vitals_primary_unit
+        p_val = _v(p_slot)
+        primary_scale_label = (
+            f"{_format_num(p_val)} {p_unit}".strip() if p_val is not None else f"待补 {p_unit}".strip()
+        )
 
     bj1309 = _is_bj1309_adopted(db, project_id) if pack_id == "edu-school" else False
-    fin = compute_financial_cashflow(smap, pack_id=pack_id, bj1309_adopted=bj1309)
+    fin = (
+        compute_financial_cashflow(smap, pack_id=pack_id, bj1309_adopted=bj1309)
+        if pack_id in {"edu-school", "hospital", "industrial-park"}
+        else {}
+    )
 
-    return {
+    vitals_out: Dict[str, Any] = {
         "pack_id": pack_id,
         "primary_scale_label": primary_scale_label,
         "class_count": class_count,
@@ -1074,8 +1103,8 @@ def compute_vitals(db: WorkbenchDB, project_id: str) -> Dict[str, Any]:
         "eng_cost": _v("eng_cost"),
         "medical_equip_cost": _v("medical_equip_cost"),
         "other_cost": _v("other_cost"),
-        "contingency_cost": _v("contingency_cost"),
-        "total_investment": _v("total_investment"),
+        "contingency_cost": _v("contingency_cost") if _v("contingency_cost") is not None else _v("reserve_cost"),
+        "total_investment": _v("total_investment") if _v("total_investment") is not None else _v("total_inv"),
         "renewable_energy_cost": _v("renewable_energy_cost"),
         "renewable_subsidy": _v("renewable_subsidy"),
         "annual_medical_revenue": _v("annual_medical_revenue"),
@@ -1088,10 +1117,18 @@ def compute_vitals(db: WorkbenchDB, project_id: str) -> Dict[str, Any]:
         "construction_period_months": duration_val,
         "geotech_bearing": _v("geotech_bearing"),
         "pending_blocks": pending_blocks,
+        "invalidated_claims_count": invalidated_claims_count,
+        "assertions_failed": assertions_failed,
+        "assertions_warn": assertions_warn,
         "pending_diffs": pending_diffs,
         "open_lints": open_lints,
         "pending_interfaces": pending_interfaces,
     }
+    if pack_id not in {"edu-school", "hospital", "industrial-park"}:
+        for sk in smap:
+            if sk not in vitals_out:
+                vitals_out[sk] = _v(sk)
+    return vitals_out
 
 
 def _split_exact(total: float, weights: List[float], decimals: int = 2) -> List[float]:
@@ -1787,11 +1824,72 @@ def _build_industrial_park_tables(
     return [t1, t2, t3, t4, t5]
 
 
+def _build_generic_dag_tables(
+    pack_id: str,
+    smap: Dict[str, Dict[str, Any]],
+    config: Any = None,
+) -> List[Dict[str, Any]]:
+    """Build deterministic T1 indicators & T2 compliance assertion tables for hot-plugged thin vertical packs."""
+    from . import dag_engine, pack_registry
+
+    pack = pack_registry.get_pack(pack_id, config=config)
+    ev = dag_engine.evaluate(pack, smap)
+
+    t1_rows: List[List[str]] = []
+    for idx, (sk, spec) in enumerate(pack.scalars.items(), 1):
+        val = ev.values.get(sk)
+        if val is None and sk in smap and smap[sk].get("status") != "missing":
+            val = smap[sk].get("value")
+        val_disp = _format_num(val) if isinstance(val, (int, float)) else (str(val) if val is not None else "待补充")
+        src = "系统公式自动核算" if spec.derived else str((smap.get(sk) or {}).get("source_file") or "项目提资")
+        t1_rows.append([str(idx), spec.label, val_disp, clean_unit(spec.unit) or "—", src])
+
+    t1 = {
+        "id": "T1",
+        "table_no": "表 1-1",
+        "chapter_id": "ch01",
+        "title": f"{pack.display_name}主要技术经济指标表",
+        "subtitle": f"来源：行业包 {pack.pack_id}（v{pack.version}）确定性计算图自动核算",
+        "headers": ["序号", "指标名称", "指标数值", "单位", "口径与来源"],
+        "rows": t1_rows,
+        "footnotes": [f"依据 {pack.outline_standard} 及行业包声明式计算公式实时生成。"],
+    }
+
+    t2_rows: List[List[str]] = []
+    for idx, a in enumerate(ev.assertions, 1):
+        p = a.get("passed")
+        verdict = "合规通过" if p is True else ("超限/待论证" if p is False else "参数待补")
+        vals_txt = "；".join(f"{k}={v}" for k, v in (a.get("values") or {}).items() if v is not None) or "—"
+        t2_rows.append(
+            [
+                str(idx),
+                str(a.get("label") or a.get("assertion_id")),
+                str(a.get("std_ref") or "—"),
+                vals_txt,
+                verdict,
+                str(a.get("message") or ""),
+            ]
+        )
+
+    t2 = {
+        "id": "T2",
+        "table_no": "表 1-2",
+        "chapter_id": "ch03",
+        "title": "关键规范强条与控制指标断言核验表",
+        "subtitle": f"核算耗时：{ev.eval_time_ms} ms（零浮点漂移 Decimal 引擎）",
+        "headers": ["序号", "核验规则", "规范依据", "实测参数", "核验结论", "说明"],
+        "rows": t2_rows or [["1", "暂无声明断言", "—", "—", "—", "—"]],
+        "footnotes": ["断言结果随项目参数变动实时重算，任一强条翻红将同步标记受影响正文段落。"],
+    }
+    return [t1, t2]
+
+
 def build_standard_tables(
     slots: Union[List[Dict[str, Any]], Dict[str, Dict[str, Any]]],
     vitals: Optional[Dict[str, Any]] = None,
     refs: Optional[List[Dict[str, Any]]] = None,
     pack_id: Optional[str] = None,
+    config: Any = None,
 ) -> List[Dict[str, Any]]:
     """Build 5 deterministic CIECC government-approval schedules (T1..T5, 0 LLM math, pack-aware):
     T1 表 1-1 主要技术经济指标与规范对标表
@@ -1819,6 +1917,8 @@ def build_standard_tables(
         return _build_hospital_tables(smap, v)
     if effective_pack == "industrial-park":
         return _build_industrial_park_tables(smap, v)
+    if effective_pack != "edu-school":
+        return _build_generic_dag_tables(effective_pack, smap, config=config)
 
     def _n(key: str, *fallbacks: str) -> Optional[float]:
         for k in (key,) + fallbacks:
@@ -2182,7 +2282,7 @@ def recalc_project(
     before_slots = {s["slot_key"]: s for s in db.list_slots(project_id)}
     bj1309_adopted = _is_bj1309_adopted(db, project_id) if pack_id == "edu-school" else False
 
-    derived = compute_pack_derived(before_slots, pack_id=pack_id, bj1309_adopted=bj1309_adopted)
+    derived = compute_pack_derived(before_slots, pack_id=pack_id, bj1309_adopted=bj1309_adopted, config=db.config)
     changed_slots: List[Dict[str, Any]] = []
     changed_map: Dict[str, Tuple[Any, Any]] = dict(explicit_changed or {})
 
@@ -2414,6 +2514,19 @@ def recalc_project(
             )
             triggered_interfaces.append(ifc)
 
+    # Evaluate pack assertions via DAG engine and persist latest assertion_states
+    assertions_out: List[Dict[str, Any]] = []
+    try:
+        from . import dag_engine, pack_registry
+
+        pack_obj = pack_registry.get_pack(pack_id, config=db.config)
+        if pack_obj.assertions:
+            ev_res = dag_engine.evaluate(pack_obj, after_slots)
+            assertions_out = ev_res.assertions
+            db.upsert_assertion_states(project_id, assertions_out)
+    except Exception:
+        assertions_out = []
+
     db.touch_project(project_id)
     sensitivity = compute_sensitivity(after_slots, pack_id=pack_id)
     vitals = compute_vitals(db, project_id)
@@ -2425,6 +2538,7 @@ def recalc_project(
         "changed_slots": changed_slots,
         "impacted_blocks": impacted_blocks,
         "triggered_interfaces": triggered_interfaces,
+        "assertions": assertions_out,
         "sensitivity": sensitivity,
         "vitals": vitals,
         "slots": after_slots_list,

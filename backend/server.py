@@ -35,9 +35,12 @@ if __package__ in (None, ""):
 from . import __version__
 from . import calc as calc_mod
 from . import charts as charts_mod
+from . import dag_engine
 from . import doc_parser
 from . import excel_exporter
 from . import exporter
+from . import norm_watcher
+from . import pack_registry
 from . import provenance as provenance_mod
 from . import ref_engine
 from . import schemes as schemes_mod
@@ -289,10 +292,18 @@ def _validate_slot_input_value(sk: str, cur_slot: Optional[Dict[str, Any]], raw_
 
     canon = calc_mod.SLOT_ALIASES.get(sk, sk)
     unit = str((cur_slot or {}).get("unit") or "").strip()
+    cur_vtype = str((cur_slot or {}).get("value_type") or (cur_slot or {}).get("type") or "").strip().lower()
+    if cur_vtype in {"text", "enum", "boolean"}:
+        return
     is_numeric_slot = (
         canon not in _TEXT_SLOT_KEYS
         and sk not in _TEXT_SLOT_KEYS
-        and (canon in _NUMERIC_SLOT_KEYS or sk in _NUMERIC_SLOT_KEYS or unit in _NUMERIC_UNITS)
+        and (
+            cur_vtype in {"number", "int"}
+            or canon in _NUMERIC_SLOT_KEYS
+            or sk in _NUMERIC_SLOT_KEYS
+            or unit in _NUMERIC_UNITS
+        )
     )
     if not is_numeric_slot:
         return
@@ -1362,6 +1373,30 @@ class WorkbenchApp:
         if path == "/api/packs" and method == "GET":
             return _ok({"packs": self.db.list_packs()})
 
+        if path == "/api/packs/reload" and method == "POST":
+            res = pack_registry.reload_packs(self.config)
+            return _ok(res)
+
+        if path == "/api/norms/watch" and method == "GET":
+            pack_q = (query.get("pack_id", [""])[0] or "").strip() or None
+            proj_q = (query.get("project_id", [""])[0] or "").strip() or None
+            return _ok(norm_watcher.list_norm_watch(self.db, pack_id=pack_q, project_id=proj_q))
+
+        if path == "/api/norms/watch" and method == "POST":
+            data = _json_body()
+            pack_q = str(data.get("pack_id") or "").strip() or None
+            proj_q = str(data.get("project_id") or "").strip() or None
+            norm_ids = data.get("norm_ids") if isinstance(data.get("norm_ids"), list) else None
+            return _ok(
+                norm_watcher.run_norm_watch(
+                    self.db,
+                    pack_id=pack_q,
+                    norm_ids=norm_ids,
+                    project_id=proj_q,
+                    ai_engine=self.ai,
+                )
+            )
+
         if path == "/api/projects" and method == "GET":
             return _ok({"projects": self.db.list_projects()})
 
@@ -2011,6 +2046,52 @@ class WorkbenchApp:
             res = calc_mod.recalc_project(self.db, pid, create_suggestions_for_locked=True)
             return _ok(res)
 
+        if sub == "/dag/simulate" and method == "POST":
+            self._require_project(pid)
+            data = _json_body()
+            patch = data.get("patch") if isinstance(data.get("patch"), dict) else data
+            scenario_id = str(data.get("scenario_id") or "").strip() or None
+            try:
+                res = dag_engine.simulate_change(self.db, pid, patch, scenario_id=scenario_id)
+            except (dag_engine.CyclicFormulaError, dag_engine.UnsafeExpressionError, ValueError) as exc:
+                raise APIError(str(exc), status=400, code="DAG_EVAL_ERROR")
+            return _ok(res)
+
+        if sub == "/dag/commit" and method == "POST":
+            self._require_project(pid)
+            data = _json_body()
+            patch = data.get("patch") if isinstance(data.get("patch"), dict) else {}
+            base_versions = data.get("base_versions") if isinstance(data.get("base_versions"), dict) else None
+            actor = str(data.get("actor") or "human").strip() or "human"
+            reason = str(data.get("reason") or "").strip()
+            try:
+                res = dag_engine.commit_change(
+                    self.db,
+                    pid,
+                    patch,
+                    base_versions=base_versions,
+                    actor=actor,
+                    reason=reason,
+                )
+            except VersionConflictError as exc:
+                raise APIError(
+                    f"参数「{exc.server_record.get('label') or exc.entity_id}」已被其他成员更新（当前版本 v{exc.current_version}，提交基线 v{exc.base_version}）。",
+                    status=409,
+                    code="VERSION_CONFLICT",
+                    extra={
+                        "current_version": exc.current_version,
+                        "base_version": exc.base_version,
+                        "server_slot": exc.server_record,
+                        "diff_lines": [
+                            f"- 服务端当前值 (v{exc.current_version}): {exc.server_record.get('value')}",
+                            f"+ 提交基线版本: v{exc.base_version}",
+                        ],
+                    },
+                )
+            except (dag_engine.CyclicFormulaError, dag_engine.UnsafeExpressionError, ValueError) as exc:
+                raise APIError(str(exc), status=400, code="DAG_COMMIT_ERROR")
+            return _ok(res)
+
         if sub == "/tables" and method == "GET":
             proj = self._require_project(pid)
 
@@ -2023,6 +2104,7 @@ class WorkbenchApp:
                     vitals=vitals,
                     refs=refs,
                     pack_id=proj.get("pack_id") or "edu-school",
+                    config=self.config,
                 )
                 return {"tables": tables, "vitals": vitals}
 
@@ -2153,6 +2235,13 @@ class WorkbenchApp:
             if not ch:
                 raise APIError(f"章节不存在: {cid}", status=404, code="CHAPTER_NOT_FOUND")
             blocks = self.db.get_chapter_blocks(pid, cid)
+            bindings_map: Dict[str, Dict[str, Any]] = {}
+            for cb in self.db.list_claim_bindings(pid):
+                if cb.get("chapter_id") == cid or cb.get("block_id") in {b["id"] for b in blocks}:
+                    bindings_map[str(cb["block_id"])] = cb
+            for b in blocks:
+                if b["id"] in bindings_map:
+                    b["claim_binding"] = bindings_map[b["id"]]
             interfaces = [i for i in self.db.list_interfaces(pid) if i["from_chapter"] == cid or i["to_chapter"] == cid]
             return _ok(
                 {
@@ -2324,6 +2413,10 @@ class WorkbenchApp:
                     },
                 )
             self.db.log_decision(pid, "edit_block", "block", bid, {"keys": list(data.keys())}, actor="human")
+            if data.get("claim_status") == "clean":
+                for cb in self.db.list_claim_bindings(pid, block_id=bid):
+                    if cb.get("status") != "clean":
+                        self.db.upsert_claim_binding(pid, {**cb, "status": "clean"})
             return _ok({"block": blk, "vitals": calc_mod.compute_vitals(self.db, pid)})
 
         if m_blk and method == "DELETE":
@@ -2407,6 +2500,67 @@ class WorkbenchApp:
                     holder_id = ""
             res = self.db.release_soft_lock(pid, bid, holder_id=holder_id or None)
             return _ok(res)
+
+        m_blk_rev = re.match(r"^/blocks/([^/]+)/reverify$", sub)
+        if m_blk_rev and method == "POST":
+            self._require_project(pid)
+            bid = urllib.parse.unquote(m_blk_rev.group(1))
+            existing = self.db.get_block(pid, bid)
+            if not existing:
+                raise APIError(f"正文块不存在: {bid}", status=404, code="BLOCK_NOT_FOUND")
+            data = _json_body()
+            act = str(data.get("action") or "").strip().lower()
+            if act in {"mark_verified", "clear"}:
+                blk = self.db.set_block_claim_status(pid, bid, "clean") or existing
+                for cb in self.db.list_claim_bindings(pid, block_id=bid):
+                    self.db.upsert_claim_binding(pid, {**cb, "status": "clean"})
+                self.db.log_decision(pid, "reverify_block_manual", "block", bid, {"action": act}, actor="human")
+                return _ok({"ok": True, "mode": "manual_clear", "block": blk, "vitals": calc_mod.compute_vitals(self.db, pid)})
+
+            auto_apply = bool(data.get("auto_apply_unlocked", True))
+            extra_inst = str(data.get("instruction") or data.get("extra_instruction") or "").strip() or None
+            if self.ai is not None and hasattr(self.ai, "reverify_invalidated_block"):
+                try:
+                    res = self.ai.reverify_invalidated_block(
+                        pid,
+                        bid,
+                        auto_apply_unlocked=auto_apply,
+                        extra_instruction=extra_inst,
+                    )
+                except TypeError:
+                    res = self.ai.reverify_invalidated_block(pid, bid)
+                refreshed = self.db.get_block(pid, bid) or existing
+                return _ok(
+                    {
+                        **(res if isinstance(res, dict) else {}),
+                        "ok": True,
+                        "block": (res.get("block") if isinstance(res, dict) else None) or refreshed,
+                        "vitals": calc_mod.compute_vitals(self.db, pid),
+                    }
+                )
+            # Deterministic offline fallback when AI engine does not expose reverify_invalidated_block
+            smap = {s["slot_key"]: s for s in self.db.list_slots(pid)}
+            new_html, _ = calc_mod.render_slot_chips_in_html(existing.get("html_content") or "", smap)
+            if existing.get("locked") or not auto_apply:
+                sug = {
+                    "id": make_id("sug"),
+                    "reason": "按最新核定参数与断言口径生成的重审建议（锁段零覆盖保护）",
+                    "old_excerpt": re.sub(r"<[^>]+>", "", existing.get("html_content") or "")[:200],
+                    "new_excerpt": re.sub(r"<[^>]+>", "", new_html)[:200],
+                    "proposed_html": new_html,
+                    "verdict": "claim_reverify",
+                    "created_at": utc_now(),
+                }
+                self.db.set_block_suggestion(pid, bid, sug)
+                blk = self.db.set_block_claim_status(pid, bid, "pending_suggestion") or existing
+                return _ok({"ok": True, "mode": "suggestion", "block": blk, "suggestion": sug, "vitals": calc_mod.compute_vitals(self.db, pid)})
+            blk = self.db.upsert_block(
+                pid,
+                {"id": bid, "html_content": new_html, "claim_status": "clean", "stage": "ready"},
+            )
+            for cb in self.db.list_claim_bindings(pid, block_id=bid):
+                self.db.upsert_claim_binding(pid, {**cb, "status": "clean"})
+            return _ok({"ok": True, "mode": "in_place", "block": blk, "vitals": calc_mod.compute_vitals(self.db, pid)})
 
         m_blk_rw = re.match(r"^/blocks/([^/]+)/rewrite$", sub)
         if m_blk_rw and method == "POST":
@@ -2528,6 +2682,10 @@ class WorkbenchApp:
                 raise APIError(f"正文块不存在: {bid}", status=404, code="BLOCK_NOT_FOUND")
             if action == "accept":
                 blk = self.db.accept_block_suggestion(pid, bid)
+                if blk and blk.get("claim_status") in {"claim_invalidated", "pending_suggestion"}:
+                    blk = self.db.set_block_claim_status(pid, bid, "clean") or blk
+                    for cb in self.db.list_claim_bindings(pid, block_id=bid):
+                        self.db.upsert_claim_binding(pid, {**cb, "status": "clean"})
             else:
                 blk = self.db.dismiss_block_suggestion(pid, bid)
             return _ok({"block": blk, "vitals": calc_mod.compute_vitals(self.db, pid)})
@@ -3711,10 +3869,40 @@ class WorkbenchApp:
                 if not str(s.get("formula") or "").strip()
                 and (s.get("status") in {"missing", "waived"} or s.get("value") is None)
             )
-            blocker_count = len(undrafted_chapters) + open_lint_errors + pending_interfaces + pending_diffs + missing_slots
+            bindings_by_bid = {str(cb["block_id"]): cb for cb in self.db.list_claim_bindings(pid)}
+            invalidated_claims: List[Dict[str, Any]] = []
+            for b in all_blocks:
+                if b.get("claim_status") == "claim_invalidated":
+                    cb = bindings_by_bid.get(b["id"]) or {}
+                    last_ev = cb.get("last_eval") if isinstance(cb.get("last_eval"), dict) else {}
+                    invalidated_claims.append(
+                        {
+                            "block_id": b["id"],
+                            "chapter_id": b["chapter_id"],
+                            "title": b["title"],
+                            "reason": str(last_ev.get("reason") or "上游指标或强条翻红导致论断失效"),
+                            "assertions": list(last_ev.get("assertions") or []),
+                        }
+                    )
+            open_blocker_requirements = sum(
+                1
+                for req in self.db.list_requirements(pid, status="open")
+                if str(req.get("priority") or "").lower() == "blocker"
+            )
+            blocker_count = (
+                len(invalidated_claims)
+                + open_blocker_requirements
+                + len(undrafted_chapters)
+                + open_lint_errors
+                + pending_interfaces
+                + pending_diffs
+                + missing_slots
+            )
             return _ok(
                 {
                     "ready": blocker_count == 0,
+                    "invalidated_claims": invalidated_claims,
+                    "open_blocker_requirements": open_blocker_requirements,
                     "undrafted_chapters": undrafted_chapters,
                     "open_lint_errors": open_lint_errors,
                     "pending_interfaces": pending_interfaces,

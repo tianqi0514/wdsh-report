@@ -1045,6 +1045,15 @@ def _lint_blocks(
                     }
                 )
 
+    # C21_volatile_verified: check ONLY norms actually cited in report blocks for stale/superseded/repealed status
+    try:
+        from . import norm_watcher
+
+        c21_findings = norm_watcher.check_c21_cited_norms(db, project_id, blocks, refs, pack_id=pack_id)
+        findings.extend(c21_findings)
+    except Exception:
+        pass
+
     return findings
 
 

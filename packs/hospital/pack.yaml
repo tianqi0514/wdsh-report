@@ -855,3 +855,55 @@ chapter_specs:
     wave: 3
     context_token_budget: 28000
     required_clauses: ["发改投资规〔2023〕304号#总纲", "国务院令第712号#9"]
+
+formulas:
+  total_area:
+    label: 总建筑面积
+    expr: "round(above_ground_area + underground_area, 2)"
+    unit: m²
+    std_refs: ["建标 110-2021"]
+  far:
+    label: 容积率
+    expr: "round(above_ground_area / site_area, 2)"
+    unit: ""
+    std_refs: ["GB 51039-2014"]
+  area_per_bed:
+    label: 床均建筑面积
+    expr: "round(total_area / bed_count, 2)"
+    unit: m²/床
+    std_refs: ["建标 110-2021"]
+  civil_defense_area:
+    label: 配建人防面积
+    expr: "round(above_ground_area * 0.09, 2)"
+    unit: m²
+    std_refs: ["京人防发〔2020〕106号"]
+  contingency_cost:
+    label: 基本预备费(5%)
+    expr: "round((eng_cost + medical_equip_cost + other_cost) * 0.05, 2)"
+    unit: 万元
+    std_refs: ["CECA/GC 1-2015"]
+  total_investment:
+    label: 估算总投资
+    expr: "round(eng_cost + medical_equip_cost + other_cost + contingency_cost, 2)"
+    unit: 万元
+    std_refs: ["发改投资规〔2023〕304号"]
+
+assertions:
+  assert_area_per_bed_band:
+    label: 综合医院床均建筑面积区间
+    expr: "90.0 <= area_per_bed <= 180.0"
+    severity: error
+    std_ref: "建标 110-2021"
+    message: "床均建筑面积超出《建标 110-2021》90–180 m²/床控制区间，需说明教学科研/单列用房口径"
+  assert_far_limit:
+    label: 医疗用地容积率控制上限
+    expr: "far <= 3.0"
+    severity: warn
+    std_ref: "GB 51039-2014"
+    message: "综合医院容积率偏高（>3.0），需复核救护交通疏散与日照间距"
+  assert_positive_inv:
+    label: 估算总投资合理性
+    expr: "total_investment > 0"
+    severity: error
+    std_ref: "发改投资规〔2023〕304号"
+    message: "估算总投资必须大于 0"
