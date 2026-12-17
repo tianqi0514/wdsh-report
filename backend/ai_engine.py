@@ -336,6 +336,95 @@ def _strip_html(text: str) -> str:
     return html_lib.unescape(cleaned).strip()
 
 
+class LLMContentError(RuntimeError):
+    """LLM returned empty / truncated / chain-of-thought-polluted body text (never persisted)."""
+
+
+_COT_STRONG_PHRASES: Tuple[str, ...] = (
+    "let me understand the task",
+    "let me understand the",
+    "i'm the chapter-writer",
+    "i am the chapter-writer",
+    "i'm the chapter writer",
+    "wait \u2014",
+    "wait -",
+    "so i need to write",
+    "so i need to",
+    "i need to write",
+    "missing params:",
+    "constraints:",
+    "let's analyze",
+    "let me analyze",
+    "let me check",
+    "let me think",
+    "let me re-read",
+    "let me look at",
+    "the user wants",
+    "the user is asking",
+    "the user asked",
+    "first, i'll",
+    "first, i need to",
+    "okay, so",
+)
+_COT_STD_NO_RE = re.compile(r"\b[A-Z]{1,6}(?:/[A-Z]{1,2})?\s?\d[\d.\-/\u2014\u2013]*(?:\s?[\u00a7\u7b2c][^\s,;\uff0c\uff1b\u3002]*)?")
+_COT_UNIT_RE = re.compile(
+    r"\b(?:[kMGT]?(?:Pa|W|Wh|V|A|Hz|N|J|B)|mm|cm|km|kg|ha|dB|lx|lm|COP|IRR|NPV|BIM|[a-zA-Z]{1,2}[23\u00b2\u00b3])\b"
+    r"|[\u2103\u00b0\u00b2\u00b3%]"
+)
+_COT_ACRONYM_RE = re.compile(r"\b[A-Z][A-Z0-9]{1,7}\b")
+_COT_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_COT_LATIN_RE = re.compile(r"[A-Za-z]")
+
+
+def _detect_cot_leak(text: str) -> Optional[str]:
+    """Detect leaked English chain-of-thought in what should be Chinese feasibility-report body text.
+
+    Returns a short reason label when a leak is suspected, else None. Defensive and conservative:
+    HTML tags (slot-chip / cite-pill attrs), standard numbers (GB 50099-2011, DB11/685-2021),
+    engineering units (195 kPa, COP>2.5, m², kW) and acronyms (BIM/IRR) are stripped before scoring.
+    """
+    if not text or not isinstance(text, str):
+        return None
+    plain = re.sub(r"<[^>]*>", " ", text)
+    plain = html_lib.unescape(plain).replace("\u2019", "'").replace("\u2018", "'")
+    plain = re.sub(r"\s+", " ", plain).strip()
+    if not plain:
+        return None
+
+    scored = _COT_STD_NO_RE.sub(" ", plain)
+    scored = _COT_UNIT_RE.sub(" ", scored)
+    scored = _COT_ACRONYM_RE.sub(" ", scored)
+    compact = re.sub(r"\s+", "", scored)
+    total = len(compact)
+    cjk = len(_COT_CJK_RE.findall(compact))
+    latin = len(_COT_LATIN_RE.findall(compact))
+    han_ratio = (cjk / total) if total else 0.0
+    latin_ratio = (latin / total) if total else 0.0
+
+    lowered = plain.lower()
+    hits = [ph for ph in _COT_STRONG_PHRASES if ph in lowered]
+    # phrases that are substrings of other hit phrases must not double count
+    distinct = [h for h in hits if not any(h != o and h in o for o in hits)]
+    if distinct:
+        head = re.sub(r"\s+", "", _COT_STD_NO_RE.sub(" ", plain[:200]))
+        head_han = (len(_COT_CJK_RE.findall(head)) / len(head)) if head else 0.0
+        if len(distinct) >= 2 and han_ratio < 0.6:
+            return f"cot_phrases:{'|'.join(distinct[:3])}"
+        if han_ratio < 0.3 or head_han < 0.1:
+            return f"cot_phrase:{distinct[0]}"
+
+    if total > 100 and latin_ratio > 0.55 and han_ratio < 0.20:
+        return f"english_ratio:{latin_ratio:.2f}/han:{han_ratio:.2f}"
+    return None
+
+
+def _looks_like_json_payload(text: str) -> bool:
+    t = (text or "").lstrip()
+    if t.startswith("```"):
+        t = re.sub(r"^```[a-zA-Z]*\s*", "", t)
+    return t.startswith("{") or t.startswith("[")
+
+
 DIMENSIONLESS_UNITS = {"", "无", "—", "-", "无量纲", "None", "none", "N/A"}
 
 
@@ -2348,11 +2437,40 @@ class AIEngine:
                         raise RuntimeError(
                             f"DeepSeek JSON 输出不完整或被截断 (finish_reason={finish_reason}, content_len={len(content)}, reasoning_len={len(reasoning)})"
                         )
-                elif not content and reasoning:
-                    content = reasoning
+                else:
+                    # NEVER fall back to reasoning_content: it is internal chain-of-thought, not body text.
+                    bad_reason: Optional[str] = None
+                    if not content:
+                        bad_reason = "empty_content"
+                    elif finish_reason == "length" and len(content) < 60:
+                        bad_reason = "truncated_short_content"
+                    elif not _looks_like_json_payload(content):
+                        leak = _detect_cot_leak(content)
+                        if leak:
+                            bad_reason = "cot_leak"
+                    if bad_reason:
+                        if attempt == 0:
+                            payload["max_tokens"] = max(int(payload.get("max_tokens", 4096)) * 2, 6144)
+                            if not is_legacy_reasoner:
+                                payload["reasoning_effort"] = "low"
+                            payload["messages"] = list(send_messages) + [
+                                {
+                                    "role": "user",
+                                    "content": "请大幅精简内部思考过程，避免思考耗尽输出长度，直接输出最终的中文正文（不要输出分析过程、英文自言自语或任何解释）。",
+                                }
+                            ]
+                            continue
+                        raise LLMContentError(
+                            f"DeepSeek 未返回有效中文正文，已拒绝使用内部思考内容 "
+                            f"(reason={bad_reason}, finish_reason={finish_reason}, content_len={len(content)}, reasoning_len={len(reasoning)})"
+                        )
                 self._last_llm_status = "ok"
                 self._last_llm_error = None
                 return content, chosen_model
+            except LLMContentError as exc:
+                self._last_llm_status = "error"
+                self._last_llm_error = self._redact(str(exc))[:220]
+                raise
             except Exception as exc:
                 last_err = exc
                 err_str = self._redact(str(exc))
@@ -4044,7 +4162,8 @@ class AIEngine:
                     model=self.fast_model,
                     temperature=0.2,
                     expect_json=False,
-                    max_tokens=3072,
+                    max_tokens=4096,
+                    reasoning_effort="low",
                     project_id=project_id,
                 )
                 return {
@@ -4917,7 +5036,8 @@ class AIEngine:
                 ],
                 model=self.fast_model,
                 temperature=0.2,
-                max_tokens=1500,
+                max_tokens=2048,
+                reasoning_effort="low",
                 project_id=project_id,
             )
             condensed_html = re.sub(r"^```(?:html)?\s*|\s*```$", "", resp.strip(), flags=re.IGNORECASE)
@@ -5033,7 +5153,8 @@ class AIEngine:
                 ],
                 model=self.fast_model,
                 temperature=0.2,
-                max_tokens=2000,
+                max_tokens=4096,
+                reasoning_effort="low",
                 project_id=project_id,
             )
             expanded_html = re.sub(r"^```(?:html)?\s*|\s*```$", "", resp.strip(), flags=re.IGNORECASE)
@@ -5501,7 +5622,7 @@ class AIEngine:
                 + f"\n【目标块（{cid} | {blk.get('title', '')}）】\n{orig_html}\n\n"
                 "请只输出精炼摘要的纯 HTML（`<p>...</p>`），不要 Markdown 代码块。"
             )
-            max_toks = 1024
+            max_toks = 2048
         elif act == "fill_blank":
             bm = blk.get("blank_meta") or {}
             bm_reason = str(bm.get("reason") or bm.get("prompt") or "").strip()
@@ -5520,7 +5641,7 @@ class AIEngine:
                 f"【已采纳规范】\n{ref_lines}{graph_sec}\n\n"
                 "请只输出补全后的完整正文 HTML（`<p>`/`<ul>`/`<table>`），不要 Markdown 代码块。"
             )
-            max_toks = 3072
+            max_toks = 4096
         elif act == "expand":
             user_prompt = (
                 "请基于下方已确认项目参数、已采纳规范及条文图谱，对目标正文段进行深度专业可研论证展开（补充技术方案比选、定额指标对标与合规核验）。\n"
@@ -5533,7 +5654,7 @@ class AIEngine:
                 f"【已采纳规范】\n{ref_lines}{graph_sec}\n\n"
                 "请只输出展开后的完整正文 HTML（`<p>`/`<ul>`/`<table>`），不要 Markdown 代码块。"
             )
-            max_toks = 3072
+            max_toks = 4096
         elif act == "continue":
             user_prompt = (
                 "请紧承目标可研正文段末尾（或用户划词位置）进行逻辑连贯的政府投资可研专业续写，深化定量指标分析与实施保障论证。\n"
@@ -5546,7 +5667,7 @@ class AIEngine:
                 f"【已采纳规范】\n{ref_lines}{graph_sec}\n\n"
                 "请只输出包含原文与续写部分的完整正文 HTML（`<p>`/`<ul>`/`<table>`），不要 Markdown 代码块。"
             )
-            max_toks = 3072
+            max_toks = 4096
         elif act == "polish":
             user_prompt = (
                 "请将目标可研正文段（重点针对用户划词片段）润色为中咨/发改委报批级规范公文表述：逻辑严密、用词精准客观、消除口语化与冗余。\n"
@@ -5558,7 +5679,7 @@ class AIEngine:
                 f"【已采纳规范】\n{ref_lines}{graph_sec}\n\n"
                 "请只输出润色后的完整正文 HTML（`<p>`/`<ul>`/`<table>`），不要 Markdown 代码块。"
             )
-            max_toks = 3072
+            max_toks = 4096
         elif act == "compliance_rewrite":
             user_prompt = (
                 "请严格依据下方权威标准条文图谱（遵循「地方严于国标优先」与最新强条替代规则），对目标可研正文段进行合规改写，彻底清除废止标准号、过时口径或禁用词，并补充规范符合性结论。\n"
@@ -5596,7 +5717,7 @@ class AIEngine:
                 f"【已采纳规范】\n{ref_lines}{graph_sec}\n\n"
                 "请只输出改写后的完整正文 HTML（`<p>`/`<ul>`/`<table>`），不要 Markdown 代码块。"
             )
-            max_toks = 3072
+            max_toks = 4096
 
         return {
             "blk": blk,
@@ -5625,6 +5746,9 @@ class AIEngine:
         """Sanitize LLM block HTML into backend SSOT + Plate lossless HTML contract."""
         cleaned = re.sub(r"^```(?:html)?\s*|\s*```$", "", (raw_html or "").strip(), flags=re.IGNORECASE)
         cleaned = cleaned.replace("\u200b", "").replace("\ufeff", "")
+        leak = _detect_cot_leak(cleaned)
+        if leak:
+            raise LLMContentError("模型输出疑似英文内部思考过程（cot_leak），已拦截，未写入文档")
         cleaned = self._sanitize_generated_html(
             cleaned,
             ctx["forbidden_terms"],
@@ -5684,6 +5808,7 @@ class AIEngine:
                 model=self.fast_model,
                 temperature=0.2,
                 max_tokens=ctx["max_tokens"],
+                reasoning_effort="low",
                 project_id=project_id,
             )
             new_html = self._postprocess_block_html(resp or "", ctx)
@@ -5936,7 +6061,13 @@ class AIEngine:
                 return
 
         raw_out = "".join(chunks).strip()
-        new_html = self._postprocess_block_html(raw_out, ctx)
+        leak_err: Optional[str] = None
+        try:
+            new_html = self._postprocess_block_html(raw_out, ctx)
+        except LLMContentError as exc:
+            # Chain-of-thought leaked into content deltas: discard it, try one clean recovery below.
+            leak_err = self._redact(str(exc))[:220]
+            new_html = ""
 
         # Edge-case guard: if thinking stream exhausted budget with 0 content delta chunks,
         # automatically recover once with a concise direct-output non-streaming call.
@@ -5960,12 +6091,18 @@ class AIEngine:
                 recovered = self._postprocess_block_html(retry_resp or "", ctx)
                 if _strip_html(recovered):
                     new_html = recovered
-                    yield {"type": "delta", "text": new_html}
-            except Exception:
-                pass
+                    evt_rec: Dict[str, Any] = {"type": "delta", "text": new_html}
+                    if leak_err:
+                        evt_rec["reset"] = True  # tell clients to discard previously streamed (polluted) deltas
+                    yield evt_rec
+            except Exception as rec_exc:
+                if leak_err is None and isinstance(rec_exc, LLMContentError):
+                    leak_err = self._redact(str(rec_exc))[:220]
 
         if not _strip_html(new_html):
-            yield {"type": "error", "ok": False, "llm_error": "模型未返回有效正文内容", "message": "模型未返回有效正文内容"}
+            err_text = leak_err or "模型未返回有效正文内容"
+            # Hard stop: NEVER touch SQLite (no upsert_block / set_block_suggestion) on failure.
+            yield {"type": "error", "ok": False, "llm_error": err_text, "message": err_text, "discard_deltas": bool(leak_err)}
             return
 
         elapsed_ms = int((time.monotonic() - t0) * 1000)
