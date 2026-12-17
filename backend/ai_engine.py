@@ -6418,6 +6418,136 @@ class AIEngine:
                         ref_ids.append(m.group(1))
         return stage, clean_html, plain_text, filtered_missing, raw_blank_meta, slot_keys, ref_ids
 
+    _CORE_DEEP_CHAPTERS: Tuple[str, ...] = ("ch03", "ch05", "ch07")
+
+    def _build_chapter_depth_guidance(
+        self,
+        chapter_id: str,
+        mode: str,
+        sub_groups: Optional[List[Dict[str, Any]]] = None,
+        ref_lookup: Optional[Dict[str, Dict[str, Any]]] = None,
+    ) -> Tuple[str, str, int, float, str]:
+        """Build intelligent chapter-tiered depth guidance for unified default mode='full' (keeping detailed/fill_blanks backward-compatible).
+
+        Returns: (depth_hint, core_section_directive, max_tokens, timeout_s, depth_tier)
+        - mode == 'detailed' (legacy explicit API compatibility): multi-subsection deep drafting.
+        - mode == 'fill_blanks': prioritize completing existing pending blank blocks.
+        - mode == 'full' (unified default):
+            * Core chapters (ch03 / ch05 / ch07): single efficient LLM call covering all subsection_groups
+              with 3,500-5,200 Chinese chars + multi-option comparison + >=2 HTML tables + benchmark alignment.
+            * Standard chapters (ch01/ch02/ch04/ch06/ch08/ch09/ch10): concise, rigorous 2,200-3,500 Chinese chars
+              + key structured HTML tables.
+        """
+        cid = str(chapter_id or "").strip().lower()
+        norm_mode = str(mode or "full").strip().lower()
+        if norm_mode == "detailed":
+            return (
+                "详稿深化模式：每个小节展开为详尽、论证严谨的政府报批可研级论述（单章不少于 4,000–6,000 汉字，多方案比选、定额指标核算与合规条文逐条核验齐全），严禁空泛概括！",
+                "",
+                24576,
+                150.0,
+                "detailed",
+            )
+        if norm_mode == "fill_blanks":
+            return (
+                "留白补全模式：优先补全已有 pending 留白块并保持与已确认参数、现行强条完全闭合；未缺失的既有正文块保持稳定。",
+                "",
+                20480,
+                120.0,
+                "fill_blanks",
+            )
+
+        if cid in self._CORE_DEEP_CHAPTERS:
+            outline_lines: List[str] = []
+            clause_lines: List[str] = []
+            seen_clauses: set = set()
+            for g_idx, grp in enumerate(sub_groups or [], start=1):
+                if not isinstance(grp, dict):
+                    continue
+                g_id = str(grp.get("group") or grp.get("group_id") or grp.get("id") or f"G{g_idx}")
+                g_title = str(grp.get("name") or grp.get("title") or f"第{g_idx}分节组").strip()
+                g_secs = grp.get("subsections") or grp.get("sections") or []
+                g_guidance = str(grp.get("guidance") or "").strip()
+                outline_lines.append(f"- 分节组 {g_id}（{g_title}）：")
+                if g_secs:
+                    for sec in g_secs:
+                        if str(sec or "").strip():
+                            outline_lines.append(f"  · {str(sec).strip()}")
+                else:
+                    outline_lines.append(f"  · {g_title}")
+                if g_guidance:
+                    outline_lines.append(f"  （本组写作要点：{_trim_on_sentence(g_guidance, 160)}）")
+                for gcl in (grp.get("required_clauses") or [])[:8]:
+                    gcl_s = str(gcl or "").strip()
+                    if not gcl_s or gcl_s in seen_clauses:
+                        continue
+                    seen_clauses.add(gcl_s)
+                    mref, cno = self._resolve_clause_ref(gcl_s, ref_lookup or {})
+                    if mref and mref.get("id"):
+                        rid = str(mref["id"])
+                        code = str(mref.get("code") or rid)
+                        lbl = f"{code} §{cno}" if cno else code
+                        clause_lines.append(f'  · `{gcl_s}` → `<span class="cite-pill" data-ref-id="{rid}">{lbl}</span>`')
+                    else:
+                        clause_lines.append(f"  · `{gcl_s}`")
+
+            if not outline_lines:
+                fallback_outlines = {
+                    "ch03": [
+                        "- 3.1 区域需求现状与供需缺口预测",
+                        "- 3.2 建设规模与核心产出指标论证",
+                        "- 3.3 功能用房/空间面积分配与国标地标定额对标",
+                        "- 3.4 建设产出清单与关键指标闭合校核",
+                    ],
+                    "ch05": [
+                        "- 5.1 总平面布局与建筑设计方案（含多方案比选）",
+                        "- 5.2 结构体系与抗震设防专项",
+                        "- 5.3 给排水与海绵城市专项",
+                        "- 5.4 暖通空调与可再生能源方案",
+                        "- 5.5 电气智能化与供配电负荷方案",
+                        "- 5.6 绿色建筑与节能低碳专篇",
+                        "- 5.7 人防工程、无障碍设施与建设工期统筹",
+                    ],
+                    "ch07": [
+                        "- 7.1 投资估算编制依据与建安工程费明细",
+                        "- 7.2 工程建设其他费与基本预备费测算",
+                        "- 7.3 资金筹措方案与专项补助/融资结构",
+                        "- 7.4 分年投入计划、财务测算与敏感性分析",
+                    ],
+                }
+                outline_lines = fallback_outlines.get(cid, [])
+
+            core_directive = (
+                "\n\n【核心专章深度写作指令（智能分层深度 · 单次全分节成稿）】\n"
+                "本章属政府投资可研核心重头章，须在本次单次生成中完整覆盖以下全部分节清单并给足专业深度"
+                "（目标全章 3,500–5,200 汉字，节号唯一且按升序排列）：\n"
+                + "\n".join(outline_lines)
+                + "\n深化要求：\n"
+                "1. 每个主要分节须展开实质性工程/经济/合规论证，结合已核定参数芯片做定量核算与国标/地标定额对标，避免空泛概括；\n"
+                "2. 全章至少包含 2 张结构化原生 HTML `<table>`（如功能面积分配对标表、多方案技术经济比选表、设备负荷/投资估算明细表或敏感性分析表）；\n"
+                "3. 保持精炼高效，紧扣项目真实参数与已登记现行规范，切勿堆砌无关套话或跨章输出其他专章留白块。"
+            )
+            if clause_lines:
+                core_directive += (
+                    "\n本专章分节重点必覆条款（须原样引用精确 data-ref-id）：\n"
+                    + "\n".join(clause_lines[:16])
+                )
+            return (
+                "核心专章智能深化深度（目标 3,500–5,200 汉字）：单次覆盖全部分节清单，给足定额指标对标、多方案对比与至少 2 张结构化 HTML 测算/对比表；对本章确缺原件参数输出独立 pending 留白块。",
+                core_directive,
+                24576,
+                140.0,
+                "core_deep",
+            )
+
+        return (
+            "标准报批智能深度（目标 2,200–3,500 汉字）：生成本章完整 3–5 个精炼扎实、逻辑严密的结构化正文块并附关键 HTML 附表，论据直击已核定参数与强制性规范；对本章确缺原件参数输出独立 pending 留白块。",
+            "",
+            20480,
+            120.0,
+            "standard",
+        )
+
     def _chapter_extra_draft_guidance(self, chapter_id: str) -> str:
         """Return chapter-specific structural guidance appended to draft_instruction."""
         guides = {
@@ -7402,12 +7532,16 @@ class AIEngine:
         heal_rounds = 0
         total_suggestions = 0
 
-        # Draft schema instruction (encouraging native HTML <table> / <h3> / <ul> for rich Word export)
-        is_detailed = (mode == "detailed")
-        depth_hint = (
-            "报批详稿深度要求：每个小节展开为详尽、论证严谨的政府报批可研级论述（单章不少于 4,000–6,000 汉字，多方案比选、定额指标核算与合规条文逐条核验齐全），严禁空泛概括！"
-            if is_detailed
-            else "full=生成本章完整 3-5 个充实的结构化正文块，对缺失槽位输出独立 pending 留白块；fill_blanks=优先补全已有 pending 留白块。"
+        # Intelligent chapter-tiered depth (v0.9.15 Plan A): core chapters (ch03/ch05/ch07) auto-deepen in a single efficient call
+        sub_groups = ctx.get("subsection_groups") or []
+        is_detailed = (str(mode or "").strip().lower() == "detailed")
+        depth_hint, core_section_directive, single_max_tokens, single_timeout_s, depth_tier = (
+            self._build_chapter_depth_guidance(
+                chapter_id,
+                mode,
+                sub_groups=sub_groups,
+                ref_lookup=ctx.get("ref_lookup"),
+            )
         )
         draft_instruction = (
             "请严格输出 JSON 对象，格式如下：\n"
@@ -7417,7 +7551,7 @@ class AIEngine:
             '"raw_summary_html": "<p>一句话完整摘要（以句号结尾）</p>", '
             '"slot_keys": ["引用的slot_key"], "ref_ids": ["引用的已登记精确ref_id"], '
             '"blank_meta": null 或 {"missing_slots": [...], "reason": "...", "action_hint": "..."}}]}\n'
-            f"写作模式说明：`{mode}`（{depth_hint}）\n"
+            f"写作深度说明：`{mode}` / `{depth_tier}`（{depth_hint}）\n"
             "富文本与表格规范：\n"
             "- 凡涉及主要技术经济指标、建筑规模对比、多方案比选、投资估算构成、风险矩阵或实施进度等结构化数据时，"
             "请直接使用标准 HTML `<table><thead><tr><th>...</th></tr></thead><tbody><tr><td>...</td></tr></tbody></table>`"
@@ -7428,11 +7562,12 @@ class AIEngine:
             "- 对于标记为 🔒LOCKED 的已有块，如内容有需调整之处请在 blocks 中保留原 id 输出建议正文，后端会自动转为红绿建议卡绝不覆盖人工原稿。\n"
             "- 严禁在正文、小标题或表注中出现任何系统内部开发用语（如 calc.py、确定性计算引擎、LLM、0 算术误差、唯一/单一真相源、槽位、无量纲指标不附带多余单位后缀、P-id 或裸内部章号 ch01–ch10，跨章引用一律写「第1章」至「第10章」），表格表注请统一使用规范公文表述（如「注：各项主要技术经济指标依据规划条件及方案设计参数汇总核定。」）。"
         )
+        if core_section_directive:
+            draft_instruction += core_section_directive
         draft_instruction += self._chapter_extra_draft_guidance(chapter_id)
 
         candidate_blocks: List[Dict[str, Any]] = []
         llm_error: Optional[str] = None
-        sub_groups = ctx.get("subsection_groups") or []
         pack_id = ctx.get("pack_id", "edu-school")
         writer_sys_prompt = self._get_pack_system_prompt("writer", pack_id, ctx.get("pack"))
 
@@ -7529,8 +7664,8 @@ class AIEngine:
                         model=self.fast_model,
                         temperature=0.2,
                         expect_json=True,
-                        max_tokens=24576 if is_detailed else 20480,
-                        timeout=150.0 if is_detailed else 120.0,
+                        max_tokens=single_max_tokens,
+                        timeout=single_timeout_s,
                         reasoning_effort="low",
                     )
                     parsed = _extract_json_blob(content)
@@ -7730,6 +7865,7 @@ class AIEngine:
         return {
             "chapter_id": chapter_id,
             "mode": mode,
+            "depth_tier": depth_tier,
             "model": used_model,
             "heal_rounds": heal_rounds,
             "lint_summary": lint_summary,
@@ -7780,7 +7916,7 @@ class AIEngine:
         ]
 
         job_id = f"wave-{uuid.uuid4().hex[:8]}"
-        mode_label = "报批详稿（分节深化）" if effective_mode == "detailed" else "精炼初稿"
+        mode_label = "分节深化模式" if effective_mode == "detailed" else "智能分层深度"
         job_state: Dict[str, Any] = {
             "id": job_id,
             "project_id": project_id,

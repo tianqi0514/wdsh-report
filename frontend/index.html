@@ -234,11 +234,7 @@
           </button>
         </div>
         <div class="ws-tools-right">
-          <div class="segmented mode-pill" id="editor-draft-mode" title="精炼初稿（标准全篇 ~3–4万字）vs 报批详稿（第3/5/7章分节深化 ~5–8万字）">
-            <button class="seg-btn active" data-draft-mode="full" onclick="setDraftMode('full')">精炼初稿</button>
-            <button class="seg-btn" data-draft-mode="detailed" onclick="setDraftMode('detailed')">报批详稿</button>
-          </div>
-          <button class="btn btn-sm btn-slate" id="btn-ai-write-ch" onclick="triggerWriteCurrentChapter()" title="按所选模式结合现行强条与基准参数生成或补全本章">AI 写本章</button>
+          <button class="btn btn-sm btn-slate" id="btn-ai-write-ch" onclick="triggerWriteCurrentChapter()" title="结合现行强条与基准参数智能生成或补全本章（核心专章自动深化）">AI 写本章</button>
           <button class="btn btn-sm btn-terra" id="btn-diff-entry" onclick="openNextPendingDiff()" style="display:none;">审阅差异 (0)</button>
         </div>
       </div>
@@ -380,7 +376,6 @@
               <p class="view-sub">Wave 1（基础方案 ch02–ch05）→ Wave 2（评估测算 ch06–ch09）→ Wave 3（总纲收口 ch01/ch10），支持单章重跑与自动自愈升级</p>
             </div>
             <div class="view-actions">
-              <span class="progress-mode-note" id="progress-draft-mode-note">当前深度：精炼初稿</span>
               <button class="btn btn-sm" onclick="fetchWaveStatus(true)">刷新状态</button>
               <button class="btn btn-sm btn-dark" id="btn-start-waves" onclick="startAllWaves()">启动三波次全篇生成</button>
             </div>

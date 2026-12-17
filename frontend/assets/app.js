@@ -69,7 +69,7 @@
 
     stageFilter: 'all',      // all | pending | ready
     stdLens: 'all',
-    draftMode: 'full',       // full (精炼初稿) | detailed (报批详稿·分节深化)
+    draftMode: 'full',       // 统一智能分层深度模式（核心专章自动深化）
     paramsSubTab: 'slots',   // slots | tables | schemes
     standardTables: [],
     standardCharts: [],
@@ -1660,7 +1660,7 @@
 
   function syncPreWriteGateButtons() {
     const { preWriteBlockers } = computePendingCounts();
-    const baseLabel = STATE.draftMode === 'detailed' ? '✨ AI 深写本章' : '✨ AI 写本章';
+    const baseLabel = '✨ AI 写本章';
     const lockedLabel = `🔒 待处理 (${preWriteBlockers}) 后开写`;
     const lockedTitle = `尚有 ${preWriteBlockers} 项写前待处理项，点击打开清单处理完成后即可开写`;
 
@@ -1669,14 +1669,14 @@
       writeBtn.textContent = preWriteBlockers > 0 ? lockedLabel : baseLabel;
       writeBtn.classList.toggle('btn-gate-locked', preWriteBlockers > 0);
       writeBtn.classList.toggle('btn-slate', preWriteBlockers === 0);
-      writeBtn.title = preWriteBlockers > 0 ? lockedTitle : '按所选模式结合现行强条与基准参数生成/补全本章';
+      writeBtn.title = preWriteBlockers > 0 ? lockedTitle : '结合现行强条与基准参数智能生成/补全本章（核心专章自动深化）';
     }
     const editorWriteBtn = $('btn-editor-write-ch');
     if (editorWriteBtn && !STATE.isWritingChapter) {
       editorWriteBtn.textContent = preWriteBlockers > 0 ? lockedLabel : baseLabel;
       editorWriteBtn.classList.toggle('btn-gate-locked', preWriteBlockers > 0);
       editorWriteBtn.classList.toggle('btn-slate', preWriteBlockers === 0);
-      editorWriteBtn.title = preWriteBlockers > 0 ? lockedTitle : '按所选模式结合现行强条与基准参数生成/补全本章';
+      editorWriteBtn.title = preWriteBlockers > 0 ? lockedTitle : '结合现行强条与基准参数智能生成/补全本章（核心专章自动深化）';
     }
     const startWavesBtn = $('btn-start-waves');
     if (startWavesBtn && !startWavesBtn.disabled) {
@@ -4558,29 +4558,20 @@
     }
   }
 
-  function setDraftMode(mode) {
-    STATE.draftMode = mode === 'detailed' ? 'detailed' : 'full';
+  function setDraftMode(_mode) {
+    // 保留无害兼容入口：v0.9.15 起已取消前端二选一开关，统一走智能分层深度 mode="full"
+    STATE.draftMode = 'full';
     syncDraftModeUi();
-    toast(STATE.draftMode === 'detailed'
-      ? '已切换「报批详稿」模式：第 3/5/7 章将自动拆分子节深度扩写并融合 4 大附表'
-      : '已切换「精炼初稿」模式：快速生成全篇标准初稿');
   }
 
   function syncDraftModeUi() {
-    document.querySelectorAll('[data-draft-mode]').forEach((btn) => {
-      btn.classList.toggle('active', btn.getAttribute('data-draft-mode') === STATE.draftMode);
-    });
-    const progNote = $('progress-draft-mode-note');
-    if (progNote) {
-      progNote.textContent = `当前深度：${STATE.draftMode === 'detailed' ? '报批详稿（分节深化）' : '精炼初稿'}`;
-    }
     syncPreWriteGateButtons();
   }
 
   async function triggerWriteCurrentChapter() {
     if (!STATE.activeChapterId || STATE.isWritingChapter) return;
     ensurePreWriteReady(() => _execWriteCurrentChapter(), {
-      label: STATE.draftMode === 'detailed' ? '✨ 立即 AI 深写本章' : '✨ 立即 AI 写本章',
+      label: '✨ 立即 AI 写本章',
     });
   }
 
@@ -4588,11 +4579,10 @@
     if (!STATE.activeChapterId || STATE.isWritingChapter) return;
     await flushPlateDirtyBeforeNav();
     STATE.isWritingChapter = true;
-    const mode = STATE.draftMode || 'full';
-    const modeLabel = mode === 'detailed' ? '报批详稿（分节深化）' : '精炼初稿';
+    const mode = 'full';
     const btn = $('btn-ai-write-ch');
     if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> AI 写稿中...'; }
-    toast(`正在调用 ${getFastModelName()} 以「${modeLabel}」模式生成第 ${STATE.activeChapter?.num || ''} 章并进行 V1–V10 校验...`, 5000);
+    toast(`正在调用 ${getFastModelName()} 生成第 ${STATE.activeChapter?.num || ''} 章并进行 V1–V10 校验...`, 5000);
     try {
       const res = await apiFetch(projApi('ai/write-chapter'), {
         method: 'POST',
@@ -4611,9 +4601,9 @@
       if (res && (res.llm_error || res.model === 'deterministic')) {
         toast(`⚠ AI 写章模型异常（${res.llm_error || '降级响应'}），已保护既有正文未强行覆盖`, 5000);
       } else if (preservedCnt > 0) {
-        toast(`已保护 ${preservedCnt} 个人工锁定段（仅重写未锁定段）· ${modeLabel}${sugCnt ? `，生成 ${sugCnt} 条建议卡` : ''}`, 4600);
+        toast(`AI 写作完成 · 已保护 ${preservedCnt} 个人工锁定段（仅重写未锁定段）${sugCnt ? `，生成 ${sugCnt} 条建议卡` : ''}`, 4600);
       } else {
-        toast(`AI 写章完成（${modeLabel} · 模型：${res.model || getFastModelName()}，自愈 ${res.heal_rounds || 0} 轮${sugCnt ? `，为锁定段生成 ${sugCnt} 条建议卡` : ''}）`, 3800);
+        toast(`AI 写作完成（模型：${res.model || getFastModelName()}，自愈 ${res.heal_rounds || 0} 轮${sugCnt ? `，为锁定段生成 ${sugCnt} 条建议卡` : ''}）`, 3800);
       }
     } catch (err) {
       toast(`AI 写章失败：${err.message}`, 4000);
@@ -7302,15 +7292,14 @@
 
   async function _execStartAllWaves() {
     const btn = $('btn-start-waves');
-    const mode = STATE.draftMode || 'full';
-    const modeLabel = mode === 'detailed' ? '报批详稿（分节深化）' : '精炼初稿';
+    const mode = 'full';
     if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> 启动中...'; }
     try {
       const res = await apiFetch(projApi('ai/waves/start'), { method: 'POST', body: { mode } });
       STATE.waveJob = (res && res.job) || null;
       renderProgressView();
       startWavePolling();
-      toast(`已启动 Wave 1 → 2 → 3 三波次全篇生成（${modeLabel}）`);
+      toast('已启动 Wave 1 → 2 → 3 三波次全篇生成（核心专章自动深化）');
     } catch (err) {
       toast(`启动波次生成失败：${err.message}`, 3500);
     } finally {
@@ -7325,10 +7314,9 @@
   async function _execRunSingleChapterFromProgress(chapterId) {
     const btn = $(`btn-wave-ch-${chapterId}`);
     if (btn && btn.disabled) return;
-    const mode = STATE.draftMode || 'full';
-    const modeLabel = mode === 'detailed' ? '报批详稿' : '精炼初稿';
+    const mode = 'full';
     if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> 生成中…'; }
-    toast(`正在以「${modeLabel}」模式触发第 ${chapterId} 章单章生成...`, 4000);
+    toast(`正在触发第 ${chapterId} 章单章生成...`, 4000);
     try {
       const res = await apiFetch(projApi('ai/write-chapter'), {
         method: 'POST',
@@ -7349,9 +7337,9 @@
       if (res && (res.llm_error || res.model === 'deterministic')) {
         toast(`⚠ 章节 ${chapterId} AI 模型异常（${res.llm_error || '降级响应'}），已保留原有正文`, 5000);
       } else if (preservedCnt > 0) {
-        toast(`章节 ${chapterId} 完成 · 已保护 ${preservedCnt} 个人工锁定段（仅重写未锁定段）`, 4600);
+        toast(`章节 ${chapterId} AI 写作完成 · 已保护 ${preservedCnt} 个人工锁定段（仅重写未锁定段）`, 4600);
       } else {
-        toast(`章节 ${chapterId} 生成完成（${modeLabel} · 模型：${res.model || getFastModelName()}）`);
+        toast(`章节 ${chapterId} AI 写作完成（模型：${res.model || getFastModelName()}）`);
       }
     } catch (err) {
       toast(`单章生成失败：${err.message}`, 3500);
