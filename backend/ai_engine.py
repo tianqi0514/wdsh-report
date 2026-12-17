@@ -1772,7 +1772,46 @@ class AIEngine:
         self._assets_cache: Dict[str, Any] = {}
         self._wave_lock = threading.Lock()
         self._active_wave_threads: Dict[str, threading.Thread] = {}
+        self._tls = threading.local()
+        self._last_web_search_gate: Dict[str, Dict[str, Any]] = {}
         self._load_1212zz_assets()
+
+    # ------------------------------------------------------------------
+    # M1 Outbound Security Gateway Helpers (SECURITY_MODE / query_sanitizer)
+    # ------------------------------------------------------------------
+
+    def _get_data_dir(self) -> Optional[Path]:
+        d = getattr(self.config, "data_dir", None)
+        if d:
+            return Path(d)
+        env_d = os.environ.get("W1212_DATA_DIR", "").strip()
+        return Path(env_d) if env_d else None
+
+    def _get_query_sanitizer(self) -> Any:
+        return _safe_import_sibling("query_sanitizer")
+
+    def _effective_project_id(self, project_id: Optional[str] = None) -> Optional[str]:
+        if project_id:
+            return str(project_id)
+        return getattr(self._tls, "project_id", None)
+
+    def _check_outbound_llm_allowed(
+        self, url: str, *, project_id: Optional[str] = None, target_service: str = "deepseek"
+    ) -> Dict[str, Any]:
+        qs = self._get_query_sanitizer()
+        eff_pid = self._effective_project_id(project_id)
+        if qs is None:
+            return {"allowed": True, "code": "OK", "reason": "", "security_mode": "cloud_sanitized"}
+        eff_mode, _ = qs.get_effective_security_mode(self.db, eff_pid)
+        return qs.assert_outbound_allowed(
+            url,
+            kind="llm",
+            mode=eff_mode,
+            project_id=eff_pid,
+            db=self.db,
+            data_dir=self._get_data_dir(),
+            target_service=target_service,
+        )
 
     # ------------------------------------------------------------------
     # Secure Credential & 1212zz Asset Loading
@@ -2001,11 +2040,19 @@ class AIEngine:
             self._tavily_key = self._load_tavily_key()
         parsed_ep = urllib.parse.urlsplit(self.deepseek_url)
         safe_endpoint = f"{parsed_ep.scheme}://{parsed_ep.netloc}{parsed_ep.path}" if parsed_ep.netloc else self.deepseek_url
+        qs = self._get_query_sanitizer()
+        eff_sec_mode, sys_sec_floor = (
+            qs.get_effective_security_mode(self.db, None)
+            if qs is not None
+            else ("cloud_sanitized", "cloud_sanitized")
+        )
         return {
             "configured": bool(self._deepseek_key),
             "fast_model": self.fast_model,
             "strong_model": self.strong_model,
             "tavily_configured": bool(self._tavily_key),
+            "security_mode": eff_sec_mode,
+            "system_security_floor": sys_sec_floor,
             "llm_status": self._last_llm_status if self._deepseek_key else "unconfigured",
             "llm_diagnostic": self._last_llm_error,
             "llm_endpoint": safe_endpoint,
@@ -2022,8 +2069,36 @@ class AIEngine:
     # ------------------------------------------------------------------
 
     def _http_post_json(
-        self, url: str, headers: Dict[str, str], payload: Dict[str, Any], timeout: float
+        self,
+        url: str,
+        headers: Dict[str, str],
+        payload: Dict[str, Any],
+        timeout: float,
+        *,
+        kind: str = "llm",
+        project_id: Optional[str] = None,
+        skip_gate: bool = False,
     ) -> Dict[str, Any]:
+        if not skip_gate:
+            qs = self._get_query_sanitizer()
+            if qs is not None:
+                eff_pid = self._effective_project_id(project_id)
+                eff_mode, _ = qs.get_effective_security_mode(self.db, eff_pid)
+                gate = qs.assert_outbound_allowed(
+                    url,
+                    kind=kind,
+                    mode=eff_mode,
+                    query=str(payload.get("query") or "") if kind == "web" else "",
+                    include_domains=payload.get("include_domains") if kind == "web" else None,
+                    project_ctx=qs.build_project_sensitive_terms(self.db, eff_pid) if kind == "web" else None,
+                    project_id=eff_pid,
+                    db=self.db,
+                    data_dir=self._get_data_dir(),
+                    target_service="tavily" if kind == "web" else "deepseek",
+                )
+                if not gate.get("allowed"):
+                    raise qs.OutboundBlockedError(gate.get("code", "OUTBOUND_BLOCKED"), gate.get("reason", "出网请求已被安全策略阻断"), gate)
+
         if httpx is not None:
             with httpx.Client(timeout=timeout) as client:
                 resp = client.post(url, headers=headers, json=payload)
@@ -2060,8 +2135,19 @@ class AIEngine:
         max_tokens: int = 4096,
         timeout: Optional[float] = None,
         reasoning_effort: Optional[str] = None,
+        project_id: Optional[str] = None,
     ) -> Tuple[str, str]:
         """Call DeepSeek Chat Completions API. Returns (content_text, used_model)."""
+        eff_pid = self._effective_project_id(project_id)
+        gate = self._check_outbound_llm_allowed(self.deepseek_url, project_id=eff_pid)
+        if not gate.get("allowed"):
+            qs = self._get_query_sanitizer()
+            self._last_llm_status = "blocked"
+            self._last_llm_error = str(gate.get("reason") or "大模型出网已被安全模式拦截")[:220]
+            if qs is not None and hasattr(qs, "OutboundBlockedError"):
+                raise qs.OutboundBlockedError(gate.get("code", "OUTBOUND_BLOCKED"), self._last_llm_error, gate)
+            raise RuntimeError(self._last_llm_error)
+
         self._maybe_reload_credentials()
         if not self._deepseek_key:
             raise RuntimeError("DEEPSEEK_API_KEY 未配置")
@@ -2072,9 +2158,21 @@ class AIEngine:
         is_strong_model = is_legacy_reasoner or ("v4-pro" in lower_m) or ("pro" in lower_m)
         effective_timeout = timeout or (160.0 if is_strong_model else 85.0)
 
+        send_messages = list(messages)
+        anon_reverse: Dict[str, str] = {}
+        qs = self._get_query_sanitizer()
+        if (
+            qs is not None
+            and eff_pid
+            and gate.get("security_mode") == "cloud_sanitized"
+            and os.environ.get("W1212_ANONYMIZE_LLM_PROMPT", "").strip().lower() in {"1", "true", "yes"}
+        ):
+            pctx = qs.build_project_sensitive_terms(self.db, eff_pid)
+            send_messages, anon_reverse = qs.anonymize_messages(send_messages, pctx)
+
         payload: Dict[str, Any] = {
             "model": chosen_model,
-            "messages": list(messages),
+            "messages": send_messages,
             "max_tokens": max_tokens,
         }
         if not is_legacy_reasoner:
@@ -2093,7 +2191,13 @@ class AIEngine:
         for attempt in range(2):
             try:
                 data = self._http_post_json(
-                    self.deepseek_url, headers, payload, timeout=effective_timeout
+                    self.deepseek_url,
+                    headers,
+                    payload,
+                    timeout=effective_timeout,
+                    kind="llm",
+                    project_id=eff_pid,
+                    skip_gate=True,
                 )
                 choices = data.get("choices") or []
                 if not choices:
@@ -2102,6 +2206,8 @@ class AIEngine:
                 finish_reason = str(choice0.get("finish_reason") or "")
                 msg = choice0.get("message") or {}
                 content = (msg.get("content") or "").strip()
+                if anon_reverse and qs is not None:
+                    content = qs.restore_text(content, anon_reverse)
                 reasoning = (msg.get("reasoning_content") or "").strip()
 
                 if expect_json:
@@ -2704,6 +2810,7 @@ class AIEngine:
                     expect_json=True,
                     max_tokens=8192,
                     reasoning_effort="low",
+                    project_id=project_id,
                 )
                 parsed = _extract_json_blob(content)
                 items = (
@@ -3324,6 +3431,7 @@ class AIEngine:
                     temperature=0.2,
                     expect_json=False,
                     max_tokens=3072,
+                    project_id=project_id,
                 )
                 return {
                     "reply": reply,
@@ -3506,6 +3614,15 @@ class AIEngine:
                     thinking_buf.clear()
                 reply_chunks.append(c_chunk)
                 yield {"type": "delta", "text": c_chunk}
+
+        llm_gate = self._check_outbound_llm_allowed(self.deepseek_url, project_id=project_id)
+        if not llm_gate.get("allowed"):
+            yield {
+                "type": "error",
+                "code": str(llm_gate.get("code") or "OUTBOUND_BLOCKED"),
+                "message": str(llm_gate.get("reason") or "当前安全模式禁止访问公网大模型服务"),
+            }
+            return
 
         try:
             if httpx is not None:
@@ -4187,6 +4304,7 @@ class AIEngine:
                 model=self.fast_model,
                 temperature=0.2,
                 max_tokens=1500,
+                project_id=project_id,
             )
             condensed_html = re.sub(r"^```(?:html)?\s*|\s*```$", "", resp.strip(), flags=re.IGNORECASE)
             if not _strip_html(condensed_html):
@@ -4302,6 +4420,7 @@ class AIEngine:
                 model=self.fast_model,
                 temperature=0.2,
                 max_tokens=2000,
+                project_id=project_id,
             )
             expanded_html = re.sub(r"^```(?:html)?\s*|\s*```$", "", resp.strip(), flags=re.IGNORECASE)
             if not _strip_html(expanded_html):
@@ -4542,8 +4661,17 @@ class AIEngine:
         max_tokens: int = 3072,
         reasoning_effort: Optional[str] = "low",
         timeout_read: float = 120.0,
+        project_id: Optional[str] = None,
     ) -> Iterator[Dict[str, Any]]:
         """Low-level DeepSeek SSE streaming helper yielding {'kind': 'thinking'|'delta'|'error', ...}."""
+        llm_gate = self._check_outbound_llm_allowed(self.deepseek_url, project_id=project_id)
+        if not llm_gate.get("allowed"):
+            yield {
+                "kind": "error",
+                "code": str(llm_gate.get("code") or "OUTBOUND_BLOCKED"),
+                "message": str(llm_gate.get("reason") or "当前安全模式禁止访问公网大模型服务"),
+            }
+            return
         target_model = model or self.fast_model
         headers = {
             "Authorization": f"Bearer {self._deepseek_key}",
@@ -4942,6 +5070,7 @@ class AIEngine:
                 model=self.fast_model,
                 temperature=0.2,
                 max_tokens=ctx["max_tokens"],
+                project_id=project_id,
             )
             new_html = self._postprocess_block_html(resp or "", ctx)
             if not _strip_html(new_html):
@@ -5178,6 +5307,7 @@ class AIEngine:
             temperature=0.2,
             max_tokens=stream_max_tokens,
             reasoning_effort="low",
+            project_id=project_id,
         ):
             kind = evt.get("kind")
             if kind == "thinking":
@@ -5211,6 +5341,7 @@ class AIEngine:
                     temperature=0.15,
                     max_tokens=max(6144, stream_max_tokens),
                     reasoning_effort="low",
+                    project_id=project_id,
                 )
                 recovered = self._postprocess_block_html(retry_resp or "", ctx)
                 if _strip_html(recovered):
@@ -5538,6 +5669,7 @@ class AIEngine:
                     temperature=0.15,
                     max_tokens=1024,
                     expect_json=True,
+                    project_id=project_id,
                 )
                 raw_parsed = _extract_json_blob(resp or "")
                 parsed = raw_parsed if isinstance(raw_parsed, dict) else {}
@@ -5594,6 +5726,7 @@ class AIEngine:
                     temperature=0.1,
                     max_tokens=1536,
                     expect_json=True,
+                    project_id=project_id,
                 )
                 raw_parsed = _extract_json_blob(resp or "")
                 parsed = raw_parsed if isinstance(raw_parsed, dict) else {}
@@ -5763,6 +5896,7 @@ class AIEngine:
             temperature=0.2,
             max_tokens=2048,
             reasoning_effort="low",
+            project_id=project_id,
         ):
             kind = evt.get("kind")
             if kind == "delta":
@@ -5898,6 +6032,10 @@ class AIEngine:
         }
         if "reasoner" not in self.fast_model.lower():
             payload["reasoning_effort"] = "low"
+
+        llm_gate = self._check_outbound_llm_allowed(self.deepseek_url, project_id=project_id)
+        if not llm_gate.get("allowed"):
+            return "0"
 
         try:
             raw_text = ""
@@ -7632,6 +7770,7 @@ class AIEngine:
                             max_tokens=20480,
                             timeout=140.0,
                             reasoning_effort="low",
+                            project_id=project_id,
                         )
                         parsed = _extract_json_blob(content)
                         g_blocks = (
@@ -7667,6 +7806,7 @@ class AIEngine:
                         max_tokens=single_max_tokens,
                         timeout=single_timeout_s,
                         reasoning_effort="low",
+                        project_id=project_id,
                     )
                     parsed = _extract_json_blob(content)
                     if isinstance(parsed, dict) and isinstance(parsed.get("blocks"), list):
@@ -7803,6 +7943,7 @@ class AIEngine:
                     max_tokens=24576 if heal_rounds == 3 else 20480,
                     timeout=180.0 if heal_rounds == 3 else 120.0,
                     reasoning_effort="medium" if heal_rounds == 3 else "low",
+                    project_id=project_id,
                 )
                 healed = _extract_json_blob(resp_text)
                 healed_blocks = (
@@ -8277,6 +8418,7 @@ class AIEngine:
                     max_tokens=16384,
                     timeout=160.0,
                     reasoning_effort="medium",
+                    project_id=project_id,
                 )
                 parsed = _extract_json_blob(content)
                 raw_items = parsed.get("items") if isinstance(parsed, dict) else []
@@ -8520,6 +8662,7 @@ class AIEngine:
                     max_tokens=16384,
                     timeout=150.0,
                     reasoning_effort="medium",
+                    project_id=project_id,
                 )
                 parsed = _extract_json_blob(content)
                 if isinstance(parsed, dict):
@@ -8583,12 +8726,7 @@ class AIEngine:
     def tavily_policy_search(
         self, project_id: str, query: Optional[str] = None
     ) -> List[Dict[str, Any]]:
-        """Call Tavily Search API focused on gov.cn / policies / standards; return structured ref_type='web' candidates."""
-        if not self._tavily_key:
-            self._tavily_key = self._load_tavily_key()
-        if not self._tavily_key:
-            return []
-
+        """Call Tavily Search API focused on gov.cn / policies / standards through fail-closed query_sanitizer."""
         proj = self.db.get_project(project_id) if hasattr(self.db, "get_project") else {}
         location = str((proj or {}).get("location") or "北京").strip()
         pack_id = self._get_pack_id(project_id, proj=proj)
@@ -8620,6 +8758,38 @@ class AIEngine:
         else:
             gov_domains.append("moe.gov.cn")
 
+        # M1 Fail-Closed Outbound Gate BEFORE any socket or key check (enforces air_gapped / private_vpc / cloud_sanitized + audit log)
+        eff_mode = "cloud_sanitized"
+        sanitized_query = effective_query
+        enforced_domains = list(gov_domains)
+        qs = self._get_query_sanitizer()
+        if qs is not None:
+            eff_mode, _ = qs.get_effective_security_mode(self.db, project_id)
+            pctx = qs.build_project_sensitive_terms(self.db, project_id)
+            gate = qs.assert_outbound_allowed(
+                self.tavily_url,
+                kind="web",
+                mode=eff_mode,
+                query=effective_query,
+                include_domains=gov_domains,
+                project_ctx=pctx,
+                project_id=project_id,
+                db=self.db,
+                data_dir=self._get_data_dir(),
+                target_service="tavily",
+            )
+            self._last_web_search_gate[str(project_id or "")] = gate
+            if not gate.get("allowed"):
+                return []
+            sanitized_query = str(gate.get("sanitized_query") or effective_query)
+            if gate.get("enforced_domains"):
+                enforced_domains = list(gate["enforced_domains"])
+
+        if not self._tavily_key:
+            self._tavily_key = self._load_tavily_key()
+        if not self._tavily_key:
+            return []
+
         def _exec_search(q: str, use_domains: bool) -> List[Dict[str, Any]]:
             payload: Dict[str, Any] = {
                 "api_key": self._tavily_key,
@@ -8629,25 +8799,28 @@ class AIEngine:
                 "include_answer": False,
             }
             if use_domains:
-                payload["include_domains"] = gov_domains
+                payload["include_domains"] = enforced_domains
             data = self._http_post_json(
                 self.tavily_url,
                 {"Content-Type": "application/json"},
                 payload,
                 timeout=15.0,
+                kind="web",
+                project_id=project_id,
+                skip_gate=True,
             )
             return data.get("results") or []
 
         raw_results: List[Dict[str, Any]] = []
         try:
-            raw_results = _exec_search(effective_query, use_domains=True)
+            raw_results = _exec_search(sanitized_query, use_domains=True)
         except Exception:
             raw_results = []
 
-        if not raw_results:
-            # Independent fallback so filtered timeout or zero-hit cleanly retries unfiltered
+        # CRITICAL: In private_vpc mode, NEVER fall back to unfiltered public web search!
+        if not raw_results and eff_mode != "private_vpc":
             try:
-                raw_results = _exec_search(f"{effective_query} 政策 规范 标准", use_domains=False)
+                raw_results = _exec_search(f"{sanitized_query} 政策 规范 标准", use_domains=False)
             except Exception:
                 return []
 
@@ -8811,6 +8984,7 @@ class AIEngine:
                         max_tokens=6144,
                         timeout=90.0,
                         reasoning_effort="low",
+                        project_id=project_id,
                     )
                     parsed = _extract_json_blob(content)
                     if isinstance(parsed, dict) and parsed.get("proposed_html"):
@@ -9085,6 +9259,7 @@ class AIEngine:
                     max_tokens=6144,
                     timeout=90.0,
                     reasoning_effort="low",
+                    project_id=project_id,
                 )
                 parsed = _extract_json_blob(content)
                 if isinstance(parsed, dict) and parsed.get("proposed_html"):

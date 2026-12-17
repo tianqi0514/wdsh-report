@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 
 from . import calc as calc_mod
 from . import doc_parser
+from . import query_sanitizer as query_sanitizer_mod
 from .db import WorkbenchDB, build_fts_tokens, make_id
 
 
@@ -235,7 +236,7 @@ def run_web_policy_search(
     project_id: str,
     query: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Delegate live web policy search to ai_engine.tavily_policy_search and persist candidates as ref_type='web'."""
+    """Delegate live web policy search to ai_engine.tavily_policy_search through fail-closed query_sanitizer."""
     proj = db.get_project(project_id) or {}
     pack_id = str(proj.get("pack_id") or "edu-school").strip()
     effective_query = (query or "").strip()
@@ -248,9 +249,87 @@ def run_web_policy_search(
         else:
             effective_query = f"{loc} 政府投资 中小学 教育建筑 新能源供热 绿色建筑 政策 补助"
 
+    eff_mode, _ = query_sanitizer_mod.get_effective_security_mode(db, project_id)
+    pctx = query_sanitizer_mod.build_project_sensitive_terms(db, project_id)
+    tavily_url = getattr(ai_engine, "tavily_url", "https://api.tavily.com/search") if ai_engine is not None else "https://api.tavily.com/search"
+
+    # Hard air_gapped short-circuit before any delegation (even if ai_engine is mocked or None)
+    if eff_mode == "air_gapped":
+        gate = query_sanitizer_mod.assert_outbound_allowed(
+            tavily_url,
+            kind="web",
+            mode=eff_mode,
+            query=effective_query,
+            project_ctx=pctx,
+            project_id=project_id,
+            db=db,
+            target_service="tavily",
+        )
+        return {
+            "query": "",
+            "sanitized_query": "",
+            "security_mode": eff_mode,
+            "allowed": False,
+            "code": str(gate.get("code") or "AIR_GAPPED_BLOCKED"),
+            "reason": str(gate.get("reason") or "当前处于涉密纯内网模式（air_gapped），已物理禁止外网检索"),
+            "stripped_count": 0,
+            "stripped_categories": [],
+            "results": [],
+            "refs": search_refs(db, project_id, query="", ref_type="web", limit=30),
+        }
+
+    gate_meta: Optional[Dict[str, Any]] = None
     raw_results: List[Dict[str, Any]] = []
     if ai_engine is not None and hasattr(ai_engine, "tavily_policy_search"):
-        raw_results = ai_engine.tavily_policy_search(project_id, effective_query) or []
+        has_builtin_gate = isinstance(getattr(ai_engine, "_last_web_search_gate", None), dict)
+        if has_builtin_gate:
+            ai_engine._last_web_search_gate.pop(str(project_id or ""), None)
+            raw_results = ai_engine.tavily_policy_search(project_id, effective_query) or []
+            gate_meta = ai_engine._last_web_search_gate.get(str(project_id or ""))
+        else:
+            # Mock or custom ai_engine without built-in gate: enforce sanitizer here (zero bypass!)
+            gate_meta = query_sanitizer_mod.assert_outbound_allowed(
+                tavily_url,
+                kind="web",
+                mode=eff_mode,
+                query=effective_query,
+                include_domains=query_sanitizer_mod.PRIVATE_VPC_ALLOWED_DOMAINS if eff_mode == "private_vpc" else None,
+                project_ctx=pctx,
+                project_id=project_id,
+                db=db,
+                target_service="tavily",
+            )
+            if not gate_meta.get("allowed"):
+                return {
+                    "query": "",
+                    "sanitized_query": "",
+                    "security_mode": eff_mode,
+                    "allowed": False,
+                    "code": str(gate_meta.get("code") or "OUTBOUND_BLOCKED"),
+                    "reason": str(gate_meta.get("reason") or "出网检索已被安全策略拦截"),
+                    "stripped_count": int(gate_meta.get("stripped_count") or 0),
+                    "stripped_categories": list(gate_meta.get("stripped_categories") or []),
+                    "results": [],
+                    "refs": search_refs(db, project_id, query="", ref_type="web", limit=30),
+                }
+            raw_results = ai_engine.tavily_policy_search(project_id, gate_meta["sanitized_query"]) or []
+
+    if gate_meta is None:
+        gate_meta = query_sanitizer_mod.sanitize_outbound_query(effective_query, project_ctx=pctx, mode=eff_mode)
+
+    if not gate_meta.get("allowed", True):
+        return {
+            "query": "",
+            "sanitized_query": "",
+            "security_mode": eff_mode,
+            "allowed": False,
+            "code": str(gate_meta.get("code") or "OUTBOUND_BLOCKED"),
+            "reason": str(gate_meta.get("reason") or "出网检索已被安全策略拦截"),
+            "stripped_count": int(gate_meta.get("stripped_count") or 0),
+            "stripped_categories": list(gate_meta.get("stripped_categories") or []),
+            "results": [],
+            "refs": search_refs(db, project_id, query="", ref_type="web", limit=30),
+        }
 
     saved_refs: List[Dict[str, Any]] = []
     for idx, item in enumerate(raw_results, start=1):
@@ -277,8 +356,16 @@ def run_web_policy_search(
         )
         saved_refs.append(ref)
 
+    sanitized_q = str(gate_meta.get("sanitized_query") or effective_query)
     return {
-        "query": effective_query,
+        "query": sanitized_q,
+        "sanitized_query": sanitized_q,
+        "security_mode": eff_mode,
+        "allowed": True,
+        "code": "OK",
+        "reason": "",
+        "stripped_count": int(gate_meta.get("stripped_count") or 0),
+        "stripped_categories": list(gate_meta.get("stripped_categories") or []),
         "results": saved_refs,
         "refs": search_refs(db, project_id, query="", ref_type="web", limit=30),
     }

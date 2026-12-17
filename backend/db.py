@@ -5,6 +5,7 @@ import difflib
 import html as html_lib
 import json
 import math
+import os
 import re
 import shutil
 import sqlite3
@@ -12,7 +13,7 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
@@ -1066,9 +1067,551 @@ def _default_liangma_demo() -> Dict[str, Any]:
     }
 
 
+SCHEMA_VERSION_META = 2
+SCHEMA_VERSION_PROJECT = 2
+
+SECURITY_MODES: Tuple[str, ...] = ("cloud_sanitized", "private_vpc", "air_gapped")
+SECURITY_MODE_LEVEL: Dict[str, int] = {
+    "cloud_sanitized": 0,
+    "private_vpc": 1,
+    "air_gapped": 2,
+}
+
+
+class VersionConflictError(Exception):
+    """Raised when optimistic lock base_version does not match current DB version."""
+
+    def __init__(
+        self,
+        entity_type: str,
+        entity_id: str,
+        base_version: int,
+        current_version: int,
+        server_record: Dict[str, Any],
+    ):
+        super().__init__(
+            f"Version conflict on {entity_type} '{entity_id}': expected v{base_version}, current v{current_version}"
+        )
+        self.entity_type = entity_type
+        self.entity_id = entity_id
+        self.base_version = int(base_version)
+        self.current_version = int(current_version)
+        self.server_record = server_record
+
+
+class SecurityFloorViolationError(ValueError):
+    """Raised when attempting to set a project security_mode weaker than system floor."""
+
+    def __init__(self, requested_mode: str, system_floor: str):
+        super().__init__(
+            f"安全模式 '{requested_mode}' 低于系统安全地板 '{system_floor}'，不允许降级"
+        )
+        self.requested_mode = requested_mode
+        self.system_floor = system_floor
+
+
+def normalize_security_mode(mode: Any) -> str:
+    val = str(mode or "").strip().lower()
+    if val not in SECURITY_MODE_LEVEL:
+        raise ValueError(f"Unsupported security_mode: {mode!r} (expected one of {', '.join(SECURITY_MODES)})")
+    return val
+
+
+def resolve_effective_security_mode(system_mode: str, project_mode: Optional[str] = None) -> str:
+    sys_m = str(system_mode or "cloud_sanitized").strip().lower()
+    if sys_m not in SECURITY_MODE_LEVEL:
+        sys_m = "cloud_sanitized"
+    proj_m = str(project_mode or "cloud_sanitized").strip().lower()
+    if proj_m not in SECURITY_MODE_LEVEL:
+        proj_m = "cloud_sanitized"
+    return proj_m if SECURITY_MODE_LEVEL[proj_m] >= SECURITY_MODE_LEVEL[sys_m] else sys_m
+
+
+_META_TABLES_DDL: Tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS projects (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        pack_id TEXT NOT NULL DEFAULT 'edu-school',
+        location TEXT DEFAULT '北京市朝阳区',
+        stage_summary TEXT DEFAULT '',
+        export_settings_json TEXT DEFAULT '{}',
+        security_mode TEXT NOT NULL DEFAULT 'cloud_sanitized',
+        pack_version TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        is_demo INTEGER NOT NULL DEFAULT 0
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS system_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS outbound_audit_logs (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL DEFAULT '',
+        security_mode TEXT NOT NULL,
+        channel TEXT NOT NULL,
+        blocked INTEGER NOT NULL DEFAULT 0,
+        raw_query_hash TEXT NOT NULL,
+        sanitized_query TEXT NOT NULL DEFAULT '',
+        redacted_entities_json TEXT NOT NULL DEFAULT '[]',
+        stripped_count INTEGER NOT NULL DEFAULT 0,
+        reason TEXT NOT NULL DEFAULT '',
+        actor TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS norm_watch_status (
+        norm_id TEXT PRIMARY KEY,
+        pack_id TEXT NOT NULL DEFAULT '',
+        code TEXT NOT NULL,
+        title TEXT NOT NULL DEFAULT '',
+        volatility TEXT NOT NULL DEFAULT 'hard',
+        status TEXT NOT NULL DEFAULT 'in_use_unverified',
+        superseded_by TEXT NOT NULL DEFAULT '',
+        verified_at TEXT NOT NULL DEFAULT '',
+        verified_source TEXT NOT NULL DEFAULT '',
+        staleness_days INTEGER NOT NULL DEFAULT 90,
+        last_checked_at TEXT NOT NULL DEFAULT ''
+    )
+    """,
+)
+
+_META_ALTER_COLUMNS: Tuple[Tuple[str, str, str], ...] = (
+    ("projects", "export_settings_json", "TEXT DEFAULT '{}'"),
+    ("projects", "security_mode", "TEXT NOT NULL DEFAULT 'cloud_sanitized'"),
+    ("projects", "pack_version", "TEXT NOT NULL DEFAULT ''"),
+    ("outbound_audit_logs", "stripped_count", "INTEGER NOT NULL DEFAULT 0"),
+    ("outbound_audit_logs", "reason", "TEXT NOT NULL DEFAULT ''"),
+)
+
+_META_INDEXES_DDL: Tuple[str, ...] = (
+    "CREATE INDEX IF NOT EXISTS idx_audit_proj_time ON outbound_audit_logs(project_id, created_at)",
+)
+
+_PROJECT_TABLES_DDL: Tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS project_files (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        folder_cat TEXT NOT NULL DEFAULT '方案设计提资',
+        filename TEXT NOT NULL,
+        stored_path TEXT DEFAULT '',
+        ext TEXT DEFAULT '',
+        size_bytes INTEGER DEFAULT 0,
+        page_count INTEGER DEFAULT 0,
+        sha256 TEXT DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'active',
+        note TEXT DEFAULT '',
+        uploaded_at TEXT NOT NULL,
+        extracted_text_json TEXT DEFAULT '[]',
+        target_scope_json TEXT DEFAULT '{"mode":"all","chapters":[],"subsections":[]}'
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS file_intake_diffs (
+        id TEXT PRIMARY KEY,
+        file_id TEXT NOT NULL,
+        slot_key TEXT NOT NULL,
+        slot_label TEXT NOT NULL,
+        old_val TEXT,
+        old_file TEXT DEFAULT '',
+        new_val TEXT,
+        unit TEXT DEFAULT '',
+        page TEXT DEFAULT '',
+        quote TEXT DEFAULT '',
+        diff_kind TEXT NOT NULL DEFAULT 'CONFLICT',
+        decision TEXT NOT NULL DEFAULT 'pending',
+        decided_at TEXT
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS project_slots (
+        slot_key TEXT PRIMARY KEY,
+        group_name TEXT NOT NULL DEFAULT '基础参数',
+        label TEXT NOT NULL,
+        value TEXT,
+        num_value REAL,
+        unit TEXT DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'missing',
+        owner TEXT NOT NULL DEFAULT 'ai',
+        locked INTEGER NOT NULL DEFAULT 0,
+        source_file TEXT DEFAULT '',
+        source_page TEXT DEFAULT '',
+        source_quote TEXT DEFAULT '',
+        formula TEXT DEFAULT '',
+        version INTEGER NOT NULL DEFAULT 1,
+        value_type TEXT NOT NULL DEFAULT 'number',
+        meta_json TEXT NOT NULL DEFAULT '{}',
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS document_blocks (
+        id TEXT PRIMARY KEY,
+        chapter_id TEXT NOT NULL,
+        seq INTEGER NOT NULL DEFAULT 1,
+        title TEXT NOT NULL,
+        stage TEXT NOT NULL DEFAULT 'pending',
+        owner TEXT NOT NULL DEFAULT 'ai',
+        locked INTEGER NOT NULL DEFAULT 0,
+        locked_at TEXT DEFAULT '',
+        locked_by TEXT DEFAULT '',
+        lock_reason TEXT DEFAULT '',
+        html_content TEXT NOT NULL DEFAULT '',
+        ai_baseline_html TEXT DEFAULT '',
+        raw_summary_html TEXT DEFAULT '',
+        is_collapsed INTEGER NOT NULL DEFAULT 0,
+        slot_keys_json TEXT DEFAULT '[]',
+        ref_ids_json TEXT DEFAULT '[]',
+        blank_meta_json TEXT,
+        verdict_json TEXT,
+        suggestion_json TEXT,
+        version INTEGER NOT NULL DEFAULT 1,
+        claim_status TEXT NOT NULL DEFAULT 'clean',
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS ref_sources (
+        id TEXT PRIMARY KEY,
+        ref_type TEXT NOT NULL DEFAULT 'standard',
+        code TEXT NOT NULL,
+        title TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'current',
+        superseded_by TEXT DEFAULT '',
+        publisher TEXT DEFAULT '',
+        pub_date TEXT DEFAULT '',
+        url TEXT DEFAULT '',
+        adopted INTEGER NOT NULL DEFAULT 0,
+        clauses_json TEXT DEFAULT '[]',
+        summary TEXT DEFAULT '',
+        full_text TEXT DEFAULT '',
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE VIRTUAL TABLE IF NOT EXISTS ref_sources_fts USING fts5(
+        id UNINDEXED,
+        code,
+        title,
+        summary,
+        full_text,
+        search_tokens
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS interface_contracts (
+        id TEXT PRIMARY KEY,
+        from_discipline TEXT NOT NULL,
+        from_chapter TEXT NOT NULL,
+        to_discipline TEXT NOT NULL,
+        to_chapter TEXT NOT NULL,
+        param_key TEXT NOT NULL,
+        old_val TEXT DEFAULT '',
+        new_val TEXT DEFAULT '',
+        impact_note TEXT DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'pending',
+        signed_by TEXT DEFAULT '',
+        signed_at TEXT DEFAULT '',
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS review_rubrics (
+        id TEXT PRIMARY KEY,
+        category TEXT NOT NULL DEFAULT '专家审校',
+        question TEXT NOT NULL,
+        scope_chapters TEXT DEFAULT 'all',
+        status TEXT NOT NULL DEFAULT 'pending',
+        finding_detail TEXT DEFAULT '',
+        suggested_patch_block_id TEXT DEFAULT '',
+        suggested_patch_html TEXT DEFAULT '',
+        is_team_pinned INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS lint_findings (
+        id TEXT PRIMARY KEY,
+        rule_id TEXT NOT NULL,
+        severity TEXT NOT NULL DEFAULT 'error',
+        chapter_id TEXT DEFAULT '',
+        block_id TEXT DEFAULT '',
+        title TEXT NOT NULL,
+        detail TEXT DEFAULT '',
+        matched_text TEXT DEFAULT '',
+        fix_action TEXT DEFAULT '',
+        auto_fixable INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'open',
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS wave_jobs (
+        id TEXT PRIMARY KEY,
+        status TEXT NOT NULL DEFAULT 'idle',
+        current_wave INTEGER NOT NULL DEFAULT 0,
+        chapters_json TEXT DEFAULT '[]',
+        logs_json TEXT DEFAULT '[]',
+        started_at TEXT,
+        finished_at TEXT,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS decisions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        action TEXT NOT NULL,
+        entity_type TEXT DEFAULT '',
+        entity_id TEXT DEFAULT '',
+        detail_json TEXT DEFAULT '{}',
+        actor TEXT DEFAULT 'human',
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS chat_messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        role TEXT NOT NULL,
+        content TEXT NOT NULL,
+        chapter_id TEXT DEFAULT '',
+        block_id TEXT DEFAULT '',
+        meta_json TEXT DEFAULT '{}',
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS blind_reviews (
+        id TEXT PRIMARY KEY,
+        chapter_id TEXT DEFAULT '',
+        model TEXT DEFAULT 'deepseek-reasoner',
+        summary TEXT DEFAULT '',
+        items_json TEXT DEFAULT '[]',
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS project_snapshots (
+        id TEXT PRIMARY KEY,
+        label TEXT NOT NULL,
+        trigger_type TEXT NOT NULL DEFAULT 'manual',
+        summary_json TEXT DEFAULT '{}',
+        payload_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS block_lock_logs (
+        id TEXT PRIMARY KEY,
+        block_id TEXT NOT NULL,
+        chapter_id TEXT NOT NULL,
+        block_title TEXT DEFAULT '',
+        action TEXT NOT NULL,
+        actor TEXT DEFAULT 'human',
+        reason TEXT DEFAULT '',
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS project_schemes (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT DEFAULT '',
+        overrides_json TEXT NOT NULL DEFAULT '{}',
+        is_recommended INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS imported_docx_comments (
+        id TEXT PRIMARY KEY,
+        filename TEXT NOT NULL,
+        author TEXT NOT NULL DEFAULT '',
+        chapter_id TEXT NOT NULL DEFAULT '',
+        block_id TEXT NOT NULL DEFAULT '',
+        block_title TEXT NOT NULL DEFAULT '',
+        target_excerpt TEXT NOT NULL DEFAULT '',
+        comment_text TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'pending',
+        suggestion_id TEXT NOT NULL DEFAULT '',
+        ai_fallback_reason TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS block_discussions (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL DEFAULT '',
+        chapter_id TEXT NOT NULL DEFAULT '',
+        block_id TEXT NOT NULL DEFAULT '',
+        anchor_text TEXT NOT NULL DEFAULT '',
+        resolved INTEGER NOT NULL DEFAULT 0,
+        comments_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS semantic_table_rows (
+        table_name TEXT NOT NULL,
+        row_pk TEXT NOT NULL,
+        seq INTEGER NOT NULL DEFAULT 0,
+        row_json TEXT NOT NULL DEFAULT '{}',
+        formulas_json TEXT NOT NULL DEFAULT '{}',
+        source_ref TEXT NOT NULL DEFAULT '',
+        is_subtotal INTEGER NOT NULL DEFAULT 0,
+        version INTEGER NOT NULL DEFAULT 1,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (table_name, row_pk)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS claim_bindings (
+        id TEXT PRIMARY KEY,
+        block_id TEXT NOT NULL,
+        chapter_id TEXT NOT NULL,
+        assertion_ids_json TEXT NOT NULL DEFAULT '[]',
+        watched_keys_json TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'clean',
+        last_eval_json TEXT NOT NULL DEFAULT '{}',
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS assertion_states (
+        assertion_id TEXT PRIMARY KEY,
+        expr TEXT NOT NULL,
+        severity TEXT NOT NULL DEFAULT 'error',
+        std_ref TEXT NOT NULL DEFAULT '',
+        passed INTEGER,
+        message TEXT NOT NULL DEFAULT '',
+        details_json TEXT NOT NULL DEFAULT '{}',
+        evaluated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS requirements (
+        id TEXT PRIMARY KEY,
+        source_type TEXT NOT NULL DEFAULT 'docx_comment',
+        source_ref TEXT NOT NULL DEFAULT '',
+        author TEXT NOT NULL DEFAULT '',
+        chapter_id TEXT NOT NULL DEFAULT '',
+        block_id TEXT NOT NULL DEFAULT '',
+        content TEXT NOT NULL,
+        priority TEXT NOT NULL DEFAULT 'normal',
+        status TEXT NOT NULL DEFAULT 'open',
+        resolution_note TEXT NOT NULL DEFAULT '',
+        linked_suggestion_id TEXT NOT NULL DEFAULT '',
+        version INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS unmapped_notes (
+        id TEXT PRIMARY KEY,
+        source_file TEXT NOT NULL DEFAULT '',
+        source_page TEXT NOT NULL DEFAULT '',
+        chapter_id TEXT NOT NULL DEFAULT '',
+        block_id TEXT NOT NULL DEFAULT '',
+        summary TEXT NOT NULL,
+        raw_quote TEXT NOT NULL DEFAULT '',
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        promote_candidate INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'active',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS export_snapshots (
+        export_id TEXT PRIMARY KEY,
+        export_mode TEXT NOT NULL DEFAULT 'clean',
+        state_snapshot_id TEXT NOT NULL DEFAULT '',
+        filename TEXT NOT NULL DEFAULT '',
+        blocks_json TEXT NOT NULL DEFAULT '[]',
+        tables_json TEXT NOT NULL DEFAULT '[]',
+        slots_digest_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS soft_locks (
+        block_id TEXT PRIMARY KEY,
+        chapter_id TEXT NOT NULL DEFAULT '',
+        holder_id TEXT NOT NULL,
+        holder_name TEXT NOT NULL DEFAULT '',
+        acquired_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS argument_spines (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL DEFAULT '',
+        pack_id TEXT NOT NULL DEFAULT '',
+        version INTEGER NOT NULL DEFAULT 1,
+        model TEXT NOT NULL DEFAULT '',
+        spine_json TEXT NOT NULL DEFAULT '{}',
+        takeaways_json TEXT NOT NULL DEFAULT '{}',
+        input_hash TEXT NOT NULL DEFAULT '',
+        source_slots_hash TEXT NOT NULL DEFAULT '',
+        edited_by TEXT NOT NULL DEFAULT 'ai',
+        status TEXT NOT NULL DEFAULT 'draft',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS excel_header_mappings (
+        header_fingerprint TEXT PRIMARY KEY,
+        table_name TEXT NOT NULL,
+        mapping_json TEXT NOT NULL,
+        confirmed_by TEXT NOT NULL DEFAULT 'auto',
+        updated_at TEXT NOT NULL
+    )
+    """,
+)
+
+_PROJECT_ALTER_COLUMNS: Tuple[Tuple[str, str, str], ...] = (
+    ("project_files", "target_scope_json", """TEXT DEFAULT '{"mode":"all","chapters":[],"subsections":[]}'"""),
+    ("project_slots", "version", "INTEGER NOT NULL DEFAULT 1"),
+    ("project_slots", "value_type", "TEXT NOT NULL DEFAULT 'number'"),
+    ("project_slots", "meta_json", "TEXT NOT NULL DEFAULT '{}'"),
+    ("document_blocks", "ai_baseline_html", "TEXT DEFAULT ''"),
+    ("document_blocks", "locked_at", "TEXT DEFAULT ''"),
+    ("document_blocks", "locked_by", "TEXT DEFAULT ''"),
+    ("document_blocks", "lock_reason", "TEXT DEFAULT ''"),
+    ("document_blocks", "version", "INTEGER NOT NULL DEFAULT 1"),
+    ("document_blocks", "claim_status", "TEXT NOT NULL DEFAULT 'clean'"),
+)
+
+_PROJECT_INDEXES_DDL: Tuple[str, ...] = (
+    "CREATE INDEX IF NOT EXISTS idx_blocks_ch_seq ON document_blocks(chapter_id, seq)",
+    "CREATE INDEX IF NOT EXISTS idx_diffs_file_decision ON file_intake_diffs(file_id, decision)",
+    "CREATE INDEX IF NOT EXISTS idx_lint_ch_status ON lint_findings(chapter_id, status, severity)",
+    "CREATE INDEX IF NOT EXISTS idx_ifc_status ON interface_contracts(status, to_chapter)",
+    "CREATE INDEX IF NOT EXISTS idx_claim_blk_status ON claim_bindings(block_id, status)",
+    "CREATE INDEX IF NOT EXISTS idx_req_ch_status ON requirements(chapter_id, status)",
+    "CREATE INDEX IF NOT EXISTS idx_unmapped_ch ON unmapped_notes(chapter_id, status)",
+    "CREATE INDEX IF NOT EXISTS idx_softlocks_exp ON soft_locks(expires_at)",
+)
+
+
 _PROCESS_DB_LOCKS: Dict[str, threading.RLock] = {}
 _PROCESS_LOCKS_GUARD = threading.Lock()
 _WAL_INITIALIZED: set = set()
+_META_SCHEMA_MIGRATED: set = set()
 _BLOCK_SCHEMA_MIGRATED: set = set()
 _PACK_SLOTS_SYNCED: set = set()
 
@@ -1189,115 +1732,132 @@ class WorkbenchDB:
                 _PROCESS_DB_LOCKS[key] = lock
             return lock
 
-    def _ensure_block_columns(self, conn: sqlite3.Connection, db_key: str) -> None:
+    @staticmethod
+    def _backup_before_v2(conn: sqlite3.Connection, db_path: Path) -> Optional[Path]:
+        """Create a consistent SQLite online backup (<db>.pre_v2.bak) before upgrading legacy v0/v1 DBs."""
+        if not db_path.exists() or db_path.stat().st_size <= 0:
+            return None
+        existing_tables = [
+            r[0]
+            for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            ).fetchall()
+        ]
+        if not existing_tables:
+            return None
+        bak_path = db_path.with_name(f"{db_path.name}.pre_v2.bak")
+        if bak_path.exists():
+            return bak_path
+        tmp_bak = db_path.with_name(f".{db_path.name}.pre_v2.{uuid.uuid4().hex[:8]}.bak")
+        bak_conn = sqlite3.connect(str(tmp_bak))
+        try:
+            conn.backup(bak_conn)
+        except Exception:
+            bak_conn.close()
+            try:
+                tmp_bak.unlink(missing_ok=True)
+            except Exception:
+                pass
+            raise
+        bak_conn.close()
+        os.replace(tmp_bak, bak_path)
+        return bak_path
+
+    @staticmethod
+    def _run_schema_migration_tx(
+        conn: sqlite3.Connection,
+        tables_ddl: Tuple[str, ...],
+        alter_columns: Tuple[Tuple[str, str, str], ...],
+        indexes_ddl: Tuple[str, ...],
+        target_version: int,
+    ) -> None:
+        """Apply DDL, idempotent column upgrades, indexes, and PRAGMA user_version in one atomic transaction."""
+        old_iso = conn.isolation_level
+        conn.isolation_level = None
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                for stmt in tables_ddl:
+                    conn.execute(stmt)
+                cols_cache: Dict[str, Set[str]] = {}
+                for tbl, col_name, col_def in alter_columns:
+                    if tbl not in cols_cache:
+                        cols_cache[tbl] = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
+                    if cols_cache[tbl] and col_name not in cols_cache[tbl]:
+                        conn.execute(f"ALTER TABLE {tbl} ADD COLUMN {col_name} {col_def}")
+                        cols_cache[tbl].add(col_name)
+                for idx_stmt in indexes_ddl:
+                    conn.execute(idx_stmt)
+                conn.execute(f"PRAGMA user_version = {int(target_version)}")
+                conn.execute("COMMIT")
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+        finally:
+            conn.isolation_level = old_iso
+
+    def _migrate_meta_db(self, conn: sqlite3.Connection, db_path: Path, db_key: str) -> None:
+        if db_key in _META_SCHEMA_MIGRATED:
+            return
+        current_ver = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        if current_ver >= SCHEMA_VERSION_META:
+            _META_SCHEMA_MIGRATED.add(db_key)
+            return
+        self._backup_before_v2(conn, db_path)
+        self._run_schema_migration_tx(
+            conn,
+            _META_TABLES_DDL,
+            _META_ALTER_COLUMNS,
+            _META_INDEXES_DDL,
+            SCHEMA_VERSION_META,
+        )
+        _META_SCHEMA_MIGRATED.add(db_key)
+
+    def _migrate_project_db(self, conn: sqlite3.Connection, db_path: Path, db_key: str) -> None:
         if db_key in _BLOCK_SCHEMA_MIGRATED:
             return
-        try:
-            cols = {r[1] for r in conn.execute("PRAGMA table_info(document_blocks)").fetchall()}
-            if cols:
-                if "ai_baseline_html" not in cols:
-                    conn.execute("ALTER TABLE document_blocks ADD COLUMN ai_baseline_html TEXT DEFAULT ''")
-                if "locked_at" not in cols:
-                    conn.execute("ALTER TABLE document_blocks ADD COLUMN locked_at TEXT DEFAULT ''")
-                if "locked_by" not in cols:
-                    conn.execute("ALTER TABLE document_blocks ADD COLUMN locked_by TEXT DEFAULT ''")
-                if "lock_reason" not in cols:
-                    conn.execute("ALTER TABLE document_blocks ADD COLUMN lock_reason TEXT DEFAULT ''")
-            fcols = {r[1] for r in conn.execute("PRAGMA table_info(project_files)").fetchall()}
-            if fcols and "target_scope_json" not in fcols:
-                conn.execute(
-                    """ALTER TABLE project_files ADD COLUMN target_scope_json TEXT DEFAULT '{"mode":"all","chapters":[],"subsections":[]}'"""
-                )
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS project_snapshots (
-                    id TEXT PRIMARY KEY,
-                    label TEXT NOT NULL,
-                    trigger_type TEXT NOT NULL DEFAULT 'manual',
-                    summary_json TEXT DEFAULT '{}',
-                    payload_json TEXT NOT NULL,
-                    created_at TEXT NOT NULL
-                )
-                """
-            )
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS block_lock_logs (
-                    id TEXT PRIMARY KEY,
-                    block_id TEXT NOT NULL,
-                    chapter_id TEXT NOT NULL,
-                    block_title TEXT DEFAULT '',
-                    action TEXT NOT NULL,
-                    actor TEXT DEFAULT 'human',
-                    reason TEXT DEFAULT '',
-                    created_at TEXT NOT NULL
-                )
-                """
-            )
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS project_schemes (
-                    id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL,
-                    name TEXT NOT NULL,
-                    description TEXT DEFAULT '',
-                    overrides_json TEXT NOT NULL DEFAULT '{}',
-                    is_recommended INTEGER NOT NULL DEFAULT 0,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                )
-                """
-            )
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS imported_docx_comments (
-                    id TEXT PRIMARY KEY,
-                    filename TEXT NOT NULL,
-                    author TEXT NOT NULL DEFAULT '',
-                    chapter_id TEXT NOT NULL DEFAULT '',
-                    block_id TEXT NOT NULL DEFAULT '',
-                    block_title TEXT NOT NULL DEFAULT '',
-                    target_excerpt TEXT NOT NULL DEFAULT '',
-                    comment_text TEXT NOT NULL DEFAULT '',
-                    status TEXT NOT NULL DEFAULT 'pending',
-                    suggestion_id TEXT NOT NULL DEFAULT '',
-                    ai_fallback_reason TEXT NOT NULL DEFAULT '',
-                    created_at TEXT NOT NULL
-                )
-                """
-            )
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS block_discussions (
-                    id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL DEFAULT '',
-                    chapter_id TEXT NOT NULL DEFAULT '',
-                    block_id TEXT NOT NULL DEFAULT '',
-                    anchor_text TEXT NOT NULL DEFAULT '',
-                    resolved INTEGER NOT NULL DEFAULT 0,
-                    comments_json TEXT NOT NULL DEFAULT '[]',
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                )
-                """
-            )
-            if cols and fcols:
+        current_ver = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        if current_ver >= SCHEMA_VERSION_PROJECT:
+            tables = {
+                r[0]
+                for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+            blk_cols = {r[1] for r in conn.execute("PRAGMA table_info(document_blocks)").fetchall()}
+            file_cols = {r[1] for r in conn.execute("PRAGMA table_info(project_files)").fetchall()}
+            if (
+                {"block_lock_logs", "soft_locks", "claim_bindings", "project_schemes"}.issubset(tables)
+                and {"locked_at", "lock_reason", "version", "claim_status"}.issubset(blk_cols)
+                and "target_scope_json" in file_cols
+            ):
                 _BLOCK_SCHEMA_MIGRATED.add(db_key)
-        except sqlite3.OperationalError:
-            pass
+                return
+        if current_ver < SCHEMA_VERSION_PROJECT:
+            self._backup_before_v2(conn, db_path)
+        self._run_schema_migration_tx(
+            conn,
+            _PROJECT_TABLES_DDL,
+            _PROJECT_ALTER_COLUMNS,
+            _PROJECT_INDEXES_DDL,
+            SCHEMA_VERSION_PROJECT,
+        )
+        _BLOCK_SCHEMA_MIGRATED.add(db_key)
 
     @contextmanager
     def _connect(self, db_path: Path, readonly: bool = False):
         db_path.parent.mkdir(parents=True, exist_ok=True)
         key = str(db_path.resolve())
         is_meta = db_path.name == "workbench.db"
+        migrated_set = _META_SCHEMA_MIGRATED if is_meta else _BLOCK_SCHEMA_MIGRATED
 
-        # Fast lock-free concurrent WAL reader path once WAL & schema are initialized
+        # Fast lock-free concurrent WAL reader path once WAL & v2 schema are initialized
         if (
             readonly
             and db_path.exists()
             and key in _WAL_INITIALIZED
-            and (is_meta or key in _BLOCK_SCHEMA_MIGRATED)
+            and key in migrated_set
         ):
             conn = sqlite3.connect(str(db_path), timeout=5.0, check_same_thread=False)
             conn.row_factory = sqlite3.Row
@@ -1311,17 +1871,23 @@ class WorkbenchDB:
 
         lock = self._get_lock(db_path)
         with lock:
+            existed_before_open = db_path.exists()
+            if not existed_before_open:
+                _WAL_INITIALIZED.discard(key)
+                migrated_set.discard(key)
             conn = sqlite3.connect(str(db_path), timeout=30.0, check_same_thread=False)
             conn.row_factory = sqlite3.Row
             try:
-                if key not in _WAL_INITIALIZED or not db_path.exists():
+                if key not in _WAL_INITIALIZED or not existed_before_open:
                     conn.execute("PRAGMA journal_mode=WAL")
                     _WAL_INITIALIZED.add(key)
                 conn.execute("PRAGMA synchronous=NORMAL")
                 conn.execute("PRAGMA busy_timeout=30000")
                 conn.execute("PRAGMA foreign_keys=ON")
-                if not is_meta:
-                    self._ensure_block_columns(conn, key)
+                if is_meta:
+                    self._migrate_meta_db(conn, db_path, key)
+                else:
+                    self._migrate_project_db(conn, db_path, key)
                 if readonly:
                     conn.execute("PRAGMA query_only=ON")
                 yield conn
@@ -1331,7 +1897,7 @@ class WorkbenchDB:
                     if pid_for_db:
                         self.bump_project_rev(pid_for_db)
             except Exception:
-                if not readonly:
+                if not readonly and conn.in_transaction:
                     conn.rollback()
                 raise
             finally:
@@ -1389,264 +1955,13 @@ class WorkbenchDB:
     # ==================== SCHEMA INITIALIZATION ====================
 
     def _init_meta_db(self) -> None:
-        with self._connect(self.config.meta_db_path) as conn:
-            conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS projects (
-                    id TEXT PRIMARY KEY,
-                    name TEXT NOT NULL,
-                    pack_id TEXT NOT NULL DEFAULT 'edu-school',
-                    location TEXT DEFAULT '北京市朝阳区',
-                    stage_summary TEXT DEFAULT '',
-                    export_settings_json TEXT DEFAULT '{}',
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    is_demo INTEGER NOT NULL DEFAULT 0
-                );
-                """
-            )
-            cols = {r[1] for r in conn.execute("PRAGMA table_info(projects)").fetchall()}
-            if cols and "export_settings_json" not in cols:
-                conn.execute("ALTER TABLE projects ADD COLUMN export_settings_json TEXT DEFAULT '{}'")
+        with self._connect(self.config.meta_db_path):
+            pass
 
     def init_project_db(self, project_id: str) -> None:
         db_path = self.project_db_path(project_id)
-        with self._connect(db_path) as conn:
-            # Preserve any pre-existing tables from _template/报告上下文.db, and ensure workbench tables exist
-            conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS project_files (
-                    id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL,
-                    folder_cat TEXT NOT NULL DEFAULT '方案设计提资',
-                    filename TEXT NOT NULL,
-                    stored_path TEXT DEFAULT '',
-                    ext TEXT DEFAULT '',
-                    size_bytes INTEGER DEFAULT 0,
-                    page_count INTEGER DEFAULT 0,
-                    sha256 TEXT DEFAULT '',
-                    status TEXT NOT NULL DEFAULT 'active',
-                    note TEXT DEFAULT '',
-                    uploaded_at TEXT NOT NULL,
-                    extracted_text_json TEXT DEFAULT '[]',
-                    target_scope_json TEXT DEFAULT '{"mode":"all","chapters":[],"subsections":[]}'
-                );
-
-                CREATE TABLE IF NOT EXISTS file_intake_diffs (
-                    id TEXT PRIMARY KEY,
-                    file_id TEXT NOT NULL,
-                    slot_key TEXT NOT NULL,
-                    slot_label TEXT NOT NULL,
-                    old_val TEXT,
-                    old_file TEXT DEFAULT '',
-                    new_val TEXT,
-                    unit TEXT DEFAULT '',
-                    page TEXT DEFAULT '',
-                    quote TEXT DEFAULT '',
-                    diff_kind TEXT NOT NULL DEFAULT 'CONFLICT',
-                    decision TEXT NOT NULL DEFAULT 'pending',
-                    decided_at TEXT
-                );
-
-                CREATE TABLE IF NOT EXISTS project_slots (
-                    slot_key TEXT PRIMARY KEY,
-                    group_name TEXT NOT NULL DEFAULT '基础参数',
-                    label TEXT NOT NULL,
-                    value TEXT,
-                    num_value REAL,
-                    unit TEXT DEFAULT '',
-                    status TEXT NOT NULL DEFAULT 'missing',
-                    owner TEXT NOT NULL DEFAULT 'ai',
-                    locked INTEGER NOT NULL DEFAULT 0,
-                    source_file TEXT DEFAULT '',
-                    source_page TEXT DEFAULT '',
-                    source_quote TEXT DEFAULT '',
-                    formula TEXT DEFAULT '',
-                    updated_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS document_blocks (
-                    id TEXT PRIMARY KEY,
-                    chapter_id TEXT NOT NULL,
-                    seq INTEGER NOT NULL DEFAULT 1,
-                    title TEXT NOT NULL,
-                    stage TEXT NOT NULL DEFAULT 'pending',
-                    owner TEXT NOT NULL DEFAULT 'ai',
-                    locked INTEGER NOT NULL DEFAULT 0,
-                    locked_at TEXT DEFAULT '',
-                    locked_by TEXT DEFAULT '',
-                    lock_reason TEXT DEFAULT '',
-                    html_content TEXT NOT NULL DEFAULT '',
-                    ai_baseline_html TEXT DEFAULT '',
-                    raw_summary_html TEXT DEFAULT '',
-                    is_collapsed INTEGER NOT NULL DEFAULT 0,
-                    slot_keys_json TEXT DEFAULT '[]',
-                    ref_ids_json TEXT DEFAULT '[]',
-                    blank_meta_json TEXT,
-                    verdict_json TEXT,
-                    suggestion_json TEXT,
-                    updated_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS ref_sources (
-                    id TEXT PRIMARY KEY,
-                    ref_type TEXT NOT NULL DEFAULT 'standard',
-                    code TEXT NOT NULL,
-                    title TEXT NOT NULL,
-                    status TEXT NOT NULL DEFAULT 'current',
-                    superseded_by TEXT DEFAULT '',
-                    publisher TEXT DEFAULT '',
-                    pub_date TEXT DEFAULT '',
-                    url TEXT DEFAULT '',
-                    adopted INTEGER NOT NULL DEFAULT 0,
-                    clauses_json TEXT DEFAULT '[]',
-                    summary TEXT DEFAULT '',
-                    full_text TEXT DEFAULT '',
-                    created_at TEXT NOT NULL
-                );
-
-                CREATE VIRTUAL TABLE IF NOT EXISTS ref_sources_fts USING fts5(
-                    id UNINDEXED,
-                    code,
-                    title,
-                    summary,
-                    full_text,
-                    search_tokens
-                );
-
-                CREATE TABLE IF NOT EXISTS interface_contracts (
-                    id TEXT PRIMARY KEY,
-                    from_discipline TEXT NOT NULL,
-                    from_chapter TEXT NOT NULL,
-                    to_discipline TEXT NOT NULL,
-                    to_chapter TEXT NOT NULL,
-                    param_key TEXT NOT NULL,
-                    old_val TEXT DEFAULT '',
-                    new_val TEXT DEFAULT '',
-                    impact_note TEXT DEFAULT '',
-                    status TEXT NOT NULL DEFAULT 'pending',
-                    signed_by TEXT DEFAULT '',
-                    signed_at TEXT DEFAULT '',
-                    created_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS review_rubrics (
-                    id TEXT PRIMARY KEY,
-                    category TEXT NOT NULL DEFAULT '专家审校',
-                    question TEXT NOT NULL,
-                    scope_chapters TEXT DEFAULT 'all',
-                    status TEXT NOT NULL DEFAULT 'pending',
-                    finding_detail TEXT DEFAULT '',
-                    suggested_patch_block_id TEXT DEFAULT '',
-                    suggested_patch_html TEXT DEFAULT '',
-                    is_team_pinned INTEGER NOT NULL DEFAULT 0,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS lint_findings (
-                    id TEXT PRIMARY KEY,
-                    rule_id TEXT NOT NULL,
-                    severity TEXT NOT NULL DEFAULT 'error',
-                    chapter_id TEXT DEFAULT '',
-                    block_id TEXT DEFAULT '',
-                    title TEXT NOT NULL,
-                    detail TEXT DEFAULT '',
-                    matched_text TEXT DEFAULT '',
-                    fix_action TEXT DEFAULT '',
-                    auto_fixable INTEGER NOT NULL DEFAULT 0,
-                    status TEXT NOT NULL DEFAULT 'open',
-                    created_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS wave_jobs (
-                    id TEXT PRIMARY KEY,
-                    status TEXT NOT NULL DEFAULT 'idle',
-                    current_wave INTEGER NOT NULL DEFAULT 0,
-                    chapters_json TEXT DEFAULT '[]',
-                    logs_json TEXT DEFAULT '[]',
-                    started_at TEXT,
-                    finished_at TEXT,
-                    updated_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS decisions (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    action TEXT NOT NULL,
-                    entity_type TEXT DEFAULT '',
-                    entity_id TEXT DEFAULT '',
-                    detail_json TEXT DEFAULT '{}',
-                    actor TEXT DEFAULT 'human',
-                    created_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS chat_messages (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    role TEXT NOT NULL,
-                    content TEXT NOT NULL,
-                    chapter_id TEXT DEFAULT '',
-                    block_id TEXT DEFAULT '',
-                    meta_json TEXT DEFAULT '{}',
-                    created_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS blind_reviews (
-                    id TEXT PRIMARY KEY,
-                    chapter_id TEXT DEFAULT '',
-                    model TEXT DEFAULT 'deepseek-reasoner',
-                    summary TEXT DEFAULT '',
-                    items_json TEXT DEFAULT '[]',
-                    created_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS project_snapshots (
-                    id TEXT PRIMARY KEY,
-                    label TEXT NOT NULL,
-                    trigger_type TEXT NOT NULL DEFAULT 'manual',
-                    summary_json TEXT DEFAULT '{}',
-                    payload_json TEXT NOT NULL,
-                    created_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS block_lock_logs (
-                    id TEXT PRIMARY KEY,
-                    block_id TEXT NOT NULL,
-                    chapter_id TEXT NOT NULL,
-                    block_title TEXT DEFAULT '',
-                    action TEXT NOT NULL,
-                    actor TEXT DEFAULT 'human',
-                    reason TEXT DEFAULT '',
-                    created_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS imported_docx_comments (
-                    id TEXT PRIMARY KEY,
-                    filename TEXT NOT NULL,
-                    author TEXT NOT NULL DEFAULT '',
-                    chapter_id TEXT NOT NULL DEFAULT '',
-                    block_id TEXT NOT NULL DEFAULT '',
-                    block_title TEXT NOT NULL DEFAULT '',
-                    target_excerpt TEXT NOT NULL DEFAULT '',
-                    comment_text TEXT NOT NULL DEFAULT '',
-                    status TEXT NOT NULL DEFAULT 'pending',
-                    suggestion_id TEXT NOT NULL DEFAULT '',
-                    ai_fallback_reason TEXT NOT NULL DEFAULT '',
-                    created_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS block_discussions (
-                    id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL DEFAULT '',
-                    chapter_id TEXT NOT NULL DEFAULT '',
-                    block_id TEXT NOT NULL DEFAULT '',
-                    anchor_text TEXT NOT NULL DEFAULT '',
-                    resolved INTEGER NOT NULL DEFAULT 0,
-                    comments_json TEXT NOT NULL DEFAULT '[]',
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                """
-            )
+        with self._connect(db_path):
+            pass
 
     # ==================== PACK LOADING ====================
 
@@ -2018,6 +2333,7 @@ class WorkbenchDB:
         return self.seed_demo_project(project_id="liangma-demo")
 
     def list_projects(self) -> List[Dict[str, Any]]:
+        system_floor = self.get_system_security_mode()
         with self._connect(self.config.meta_db_path, readonly=True) as conn:
             rows = conn.execute(
                 "SELECT * FROM projects ORDER BY is_demo DESC, updated_at DESC"
@@ -2026,6 +2342,10 @@ class WorkbenchDB:
         for r in rows:
             p = dict(r)
             p["is_demo"] = bool(p["is_demo"])
+            raw_sec = str(p.get("security_mode") or "cloud_sanitized")
+            p["project_security_mode"] = raw_sec
+            p["security_mode"] = resolve_effective_security_mode(system_floor, raw_sec)
+            p["pack_version"] = str(p.get("pack_version") or "")
             try:
                 p["stats"] = self.get_project_quick_stats(p["id"])
             except Exception:
@@ -2034,12 +2354,17 @@ class WorkbenchDB:
         return result
 
     def get_project(self, project_id: str) -> Optional[Dict[str, Any]]:
+        system_floor = self.get_system_security_mode()
         with self._connect(self.config.meta_db_path, readonly=True) as conn:
             row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
         if not row:
             return None
         p = dict(row)
         p["is_demo"] = bool(p["is_demo"])
+        raw_sec = str(p.get("security_mode") or "cloud_sanitized")
+        p["project_security_mode"] = raw_sec
+        p["security_mode"] = resolve_effective_security_mode(system_floor, raw_sec)
+        p["pack_version"] = str(p.get("pack_version") or "")
         self.ensure_pack_slots(project_id, pack_id=p.get("pack_id") or "edu-school")
         p["stats"] = self.get_project_quick_stats(project_id)
         return p
@@ -2128,89 +2453,272 @@ class WorkbenchDB:
         project_id: Optional[str] = None,
         is_demo: bool = False,
         stage_summary: str = "新建空白项目 · 待导入提资文件",
+        security_mode: Optional[str] = None,
     ) -> Dict[str, Any]:
         pid = project_id or make_id("proj")
         now = utc_now()
+        system_floor = self.get_system_security_mode()
+        if security_mode is not None:
+            proj_sec = normalize_security_mode(security_mode)
+            if SECURITY_MODE_LEVEL[proj_sec] < SECURITY_MODE_LEVEL[system_floor]:
+                raise SecurityFloorViolationError(proj_sec, system_floor)
+        else:
+            proj_sec = system_floor
+
+        pack_data = self.load_pack(pack_id)
+        pack_raw = pack_data.get("pack") if isinstance(pack_data.get("pack"), dict) else {}
+        pack_version = str(pack_raw.get("version") or pack_raw.get("pack_version") or "1.0.0")
+        primary_slot = pack_data.get("vitals_primary_slot") or "class_count"
+
+        # Prepare bulk rows in memory before touching disk
+        slot_rows: List[Tuple[Any, ...]] = []
+        for s in pack_data["default_slots"]:
+            sk = str(s["slot_key"])
+            vtype = str(s.get("type") or ("text" if sk in _TEXT_SLOT_KEYS else "number"))
+            slot_rows.append(
+                (
+                    sk,
+                    str(s.get("group_name") or "基础参数"),
+                    str(s.get("label") or sk),
+                    None,
+                    None,
+                    str(s.get("unit") or ""),
+                    "missing",
+                    "ai",
+                    0,
+                    "",
+                    "",
+                    "",
+                    str(s.get("formula") or ""),
+                    1,
+                    vtype,
+                    "{}",
+                    now,
+                )
+            )
+
+        block_rows: List[Tuple[Any, ...]] = []
+        for ch in pack_data["chapters"]:
+            cid = ch["id"]
+            html_content = sanitize_block_html(
+                f"<p><strong>{ch['num']}.1 {ch['title']}（骨架留白）：</strong>尚未导入项目基础提资文件，相关工程规模与投资参数资料不足。请先在左侧上传立项/规划/方案提资文件完成差异裁决，或点击「AI 写本章」启动生成。</p>"
+            )
+            raw_summary_html = sanitize_block_html(f"<p><strong>{ch['num']}.1 {ch['title']}：</strong>待提资与生成。</p>")
+            slot_keys = [primary_slot, "total_area", "total_investment"] if cid in ("ch01", "ch10") else []
+            ref_ids = list(ch.get("required_clauses", []))
+            blank_meta = {
+                "missing_slot": primary_slot if cid in ("ch01", "ch03", "ch05") else "",
+                "required_file": "立项规划与方案提资文件",
+                "impact_clauses": len(ref_ids),
+                "reason": "新建空白项目，尚无本项目实测提资数据",
+            }
+            block_rows.append(
+                (
+                    f"blk_{cid}_1",
+                    cid,
+                    1,
+                    f"{ch['num']}.1 {ch['title']}（待提资与生成）",
+                    "pending",
+                    "ai",
+                    0,
+                    "",
+                    "",
+                    "",
+                    html_content,
+                    html_content,
+                    raw_summary_html,
+                    0,
+                    _to_json(slot_keys),
+                    _to_json(ref_ids),
+                    _to_json(blank_meta),
+                    None,
+                    None,
+                    1,
+                    "clean",
+                    now,
+                )
+            )
+
+        rubric_rows: List[Tuple[Any, ...]] = []
+        for r in pack_data["review_rubrics"]:
+            if not r.get("is_team_pinned", 1):
+                continue
+            raw_scope = r.get("scope_chapters")
+            if isinstance(raw_scope, (list, tuple)):
+                scope_str = ",".join(str(x).strip() for x in raw_scope if str(x).strip()) or "all"
+            else:
+                scope_str = str(raw_scope or "all").strip() or "all"
+            rubric_rows.append(
+                (
+                    str(r["id"]),
+                    str(r.get("category") or "专家审校"),
+                    str(r.get("question") or ""),
+                    scope_str,
+                    "pending",
+                    "",
+                    "",
+                    "",
+                    1,
+                    now,
+                    now,
+                )
+            )
+
+        ref_rows: List[Tuple[Any, ...]] = []
+        fts_rows: List[Tuple[Any, ...]] = []
+        for ref in pack_data["standards_kb"]:
+            rid = str(ref.get("id") or make_id("ref"))
+            created = str(ref.get("created_at") or now)
+            code = str(ref.get("code") or rid)
+            title = str(ref.get("title") or code)
+            summary = str(ref.get("summary") or "")
+            clauses = ref.get("clauses") or []
+            full_text = str(ref.get("full_text") or "")
+            if not full_text:
+                parts = [code, title, summary]
+                for cl in clauses:
+                    if isinstance(cl, dict):
+                        parts.append(
+                            f"{cl.get('clause_no', '')} {cl.get('title', '')} {cl.get('text', '')} {cl.get('commentary', '')}"
+                        )
+                full_text = "\n".join(p for p in parts if p)
+            search_tokens = build_fts_tokens(f"{code} {title} {summary} {full_text}")
+            ref_rows.append(
+                (
+                    rid,
+                    str(ref.get("ref_type") or "standard"),
+                    code,
+                    title,
+                    str(ref.get("status") or "current"),
+                    str(ref.get("superseded_by") or ""),
+                    str(ref.get("publisher") or ""),
+                    str(ref.get("pub_date") or ""),
+                    str(ref.get("url") or ""),
+                    int(bool(ref.get("adopted", False))),
+                    _to_json(clauses),
+                    summary,
+                    full_text,
+                    created,
+                )
+            )
+            fts_rows.append((rid, code, title, summary, full_text, search_tokens))
+
+        # Build project DB atomically in a sibling temp dir on the same filesystem, then rename
+        self.config.projects_dir.mkdir(parents=True, exist_ok=True)
+        target_dir = self.project_dir(pid)
+        tmp_dir = self.config.projects_dir / f".tmp_{target_dir.name}_{uuid.uuid4().hex[:8]}"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        tmp_db = tmp_dir / "报告上下文.db"
+        try:
+            conn = sqlite3.connect(str(tmp_db), timeout=30.0)
+            try:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=NORMAL")
+                conn.execute("PRAGMA foreign_keys=ON")
+                self._run_schema_migration_tx(
+                    conn,
+                    _PROJECT_TABLES_DDL,
+                    _PROJECT_ALTER_COLUMNS,
+                    _PROJECT_INDEXES_DDL,
+                    SCHEMA_VERSION_PROJECT,
+                )
+                old_iso = conn.isolation_level
+                conn.isolation_level = None
+                try:
+                    conn.execute("BEGIN IMMEDIATE")
+                    try:
+                        if slot_rows:
+                            conn.executemany(
+                                """
+                                INSERT OR REPLACE INTO project_slots (
+                                    slot_key, group_name, label, value, num_value, unit, status, owner,
+                                    locked, source_file, source_page, source_quote, formula,
+                                    version, value_type, meta_json, updated_at
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                """,
+                                slot_rows,
+                            )
+                        if block_rows:
+                            conn.executemany(
+                                """
+                                INSERT OR REPLACE INTO document_blocks (
+                                    id, chapter_id, seq, title, stage, owner, locked, locked_at, locked_by, lock_reason,
+                                    html_content, ai_baseline_html, raw_summary_html, is_collapsed,
+                                    slot_keys_json, ref_ids_json, blank_meta_json, verdict_json, suggestion_json,
+                                    version, claim_status, updated_at
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                """,
+                                block_rows,
+                            )
+                        if rubric_rows:
+                            conn.executemany(
+                                """
+                                INSERT OR REPLACE INTO review_rubrics (
+                                    id, category, question, scope_chapters, status, finding_detail,
+                                    suggested_patch_block_id, suggested_patch_html, is_team_pinned, created_at, updated_at
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                """,
+                                rubric_rows,
+                            )
+                        if ref_rows:
+                            conn.executemany(
+                                """
+                                INSERT OR REPLACE INTO ref_sources (
+                                    id, ref_type, code, title, status, superseded_by, publisher,
+                                    pub_date, url, adopted, clauses_json, summary, full_text, created_at
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                """,
+                                ref_rows,
+                            )
+                            conn.executemany(
+                                "INSERT INTO ref_sources_fts (id, code, title, summary, full_text, search_tokens) VALUES (?, ?, ?, ?, ?, ?)",
+                                fts_rows,
+                            )
+                        conn.execute(
+                            """
+                            INSERT INTO decisions (action, entity_type, entity_id, detail_json, actor, created_at)
+                            VALUES (?, ?, ?, ?, ?, ?)
+                            """,
+                            ("create_project", "project", pid, _to_json({"name": name, "pack_id": pack_id}), "human", now),
+                        )
+                        conn.execute("COMMIT")
+                    except Exception:
+                        if conn.in_transaction:
+                            conn.execute("ROLLBACK")
+                        raise
+                finally:
+                    conn.isolation_level = old_iso
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            finally:
+                conn.close()
+
+            final_db_path = self.project_db_path(pid)
+            final_key = str(final_db_path.resolve())
+            _WAL_INITIALIZED.discard(final_key)
+            _BLOCK_SCHEMA_MIGRATED.discard(final_key)
+            for sk_pair in [k for k in _PACK_SLOTS_SYNCED if k[0] == final_key]:
+                _PACK_SLOTS_SYNCED.discard(sk_pair)
+            if target_dir.exists():
+                shutil.rmtree(target_dir)
+            os.replace(tmp_dir, target_dir)
+            _WAL_INITIALIZED.add(final_key)
+            _BLOCK_SCHEMA_MIGRATED.add(final_key)
+            _PACK_SLOTS_SYNCED.add((final_key, pack_id))
+        except Exception:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            raise
+
+        # Register in meta workbench.db only AFTER project DB is atomically in place
         with self._connect(self.config.meta_db_path) as conn:
             conn.execute(
                 """
-                INSERT OR REPLACE INTO projects (id, name, pack_id, location, stage_summary, created_at, updated_at, is_demo)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT OR REPLACE INTO projects (
+                    id, name, pack_id, location, stage_summary, security_mode, pack_version,
+                    created_at, updated_at, is_demo
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (pid, name, pack_id, location, stage_summary, now, now, 1 if is_demo else 0),
+                (pid, name, pack_id, location, stage_summary, proj_sec, pack_version, now, now, 1 if is_demo else 0),
             )
-        self.init_project_db(pid)
-        pack_data = self.load_pack(pack_id)
-
-        # 1. Seed pack-aware slot schema (all missing)
-        for s in pack_data["default_slots"]:
-            self.upsert_slot(
-                pid,
-                s["slot_key"],
-                group_name=s["group_name"],
-                label=s["label"],
-                value=None,
-                unit=s["unit"],
-                status="missing",
-                owner="ai",
-                locked=0,
-                source_file="",
-                source_page="",
-                source_quote="",
-                formula=s.get("formula", ""),
-                _touch=False,
-            )
-
-        # 2. Seed 304 outline 10 chapters with honest pending blank blocks (pack-aware primary slot)
-        primary_slot = pack_data.get("vitals_primary_slot") or "class_count"
-        for ch in pack_data["chapters"]:
-            cid = ch["id"]
-            self.upsert_block(
-                pid,
-                {
-                    "id": f"blk_{cid}_1",
-                    "chapter_id": cid,
-                    "seq": 1,
-                    "title": f"{ch['num']}.1 {ch['title']}（待提资与生成）",
-                    "stage": "pending",
-                    "owner": "ai",
-                    "locked": 0,
-                    "html_content": f"<p><strong>{ch['num']}.1 {ch['title']}（骨架留白）：</strong>尚未导入项目基础提资文件，相关工程规模与投资参数资料不足。请先在左侧上传立项/规划/方案提资文件完成差异裁决，或点击「AI 写本章」启动生成。</p>",
-                    "raw_summary_html": f"<p><strong>{ch['num']}.1 {ch['title']}：</strong>待提资与生成。</p>",
-                    "slot_keys": [primary_slot, "total_area", "total_investment"] if cid in ("ch01", "ch10") else [],
-                    "ref_ids": ch.get("required_clauses", []),
-                    "blank_meta": {
-                        "missing_slot": primary_slot if cid in ("ch01", "ch03", "ch05") else "",
-                        "required_file": "立项规划与方案提资文件",
-                        "impact_clauses": len(ch.get("required_clauses", [])),
-                        "reason": "新建空白项目，尚无本项目实测提资数据",
-                    },
-                    "_touch": False,
-                },
-            )
-
-        # 3. Seed team-pinned review rubrics from packs/edu-school/review_rubric.yaml
-        for r in pack_data["review_rubrics"]:
-            if r.get("is_team_pinned", 1):
-                self.upsert_rubric(
-                    pid,
-                    {
-                        "id": r["id"],
-                        "category": r["category"],
-                        "question": r["question"],
-                        "scope_chapters": r["scope_chapters"],
-                        "status": "pending",
-                        "finding_detail": "",
-                        "suggested_patch_block_id": "",
-                        "suggested_patch_html": "",
-                        "is_team_pinned": 1,
-                    },
-                )
-
-        # 4. Seed base ref_sources + FTS5 from standards_kb.json in a single transaction
-        self.bulk_upsert_refs(pid, pack_data["standards_kb"])
-
-        self.log_decision(pid, "create_project", "project", pid, {"name": name, "pack_id": pack_id}, actor="human")
         return self.get_project(pid) or {"id": pid, "name": name}
 
     def delete_project(self, project_id: str) -> bool:
@@ -2227,6 +2735,8 @@ class WorkbenchDB:
         pdir = self.project_dir(project_id)
         if pdir.exists():
             shutil.rmtree(pdir, ignore_errors=True)
+        with _PROCESS_LOCKS_GUARD:
+            _PROCESS_DB_LOCKS.pop(db_key, None)
         return deleted
 
     def touch_project(self, project_id: str, stage_summary: Optional[str] = None) -> None:
@@ -2324,13 +2834,18 @@ class WorkbenchDB:
             shutil.rmtree(pdir, ignore_errors=True)
 
         now = utc_now()
+        sys_sec = self.get_system_security_mode()
+        pack_raw = pack_data.get("pack") if isinstance(pack_data.get("pack"), dict) else {}
+        pack_ver = str(pack_raw.get("version") or pack_raw.get("pack_version") or "1.0.0")
         with self._connect(self.config.meta_db_path) as conn:
             conn.execute(
                 """
-                INSERT OR REPLACE INTO projects (id, name, pack_id, location, stage_summary, created_at, updated_at, is_demo)
-                VALUES (?, ?, 'edu-school', ?, ?, ?, ?, ?)
+                INSERT OR REPLACE INTO projects (
+                    id, name, pack_id, location, stage_summary, security_mode, pack_version,
+                    created_at, updated_at, is_demo
+                ) VALUES (?, ?, 'edu-school', ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (project_id, proj_name, location, stage_summary, now, now, 1 if is_demo else 0),
+                (project_id, proj_name, location, stage_summary, sys_sec, pack_ver, now, now, 1 if is_demo else 0),
             )
         self.init_project_db(project_id)
 
@@ -2561,6 +3076,11 @@ class WorkbenchDB:
             val = format_slot_value(d["value"])
         d["value"] = val
         d["locked"] = bool(d["locked"])
+        d["version"] = int(d.get("version") or 1)
+        default_vtype = "text" if str(d.get("slot_key") or "") in _TEXT_SLOT_KEYS else "number"
+        vtype = str(d.get("value_type") or default_vtype)
+        d["value_type"] = vtype
+        d["meta"] = _from_json(d.pop("meta_json", "{}"), {})
         raw_src = str(d.get("source_file") or "")
         if "calc.py" in raw_src:
             raw_src = re.sub(r"calc\.py\s*(?:确定性计算|自动计算|确定性汇总)?", "系统公式自动核算", raw_src).strip()
@@ -2568,7 +3088,9 @@ class WorkbenchDB:
             raw_src = raw_src.replace("资料不足（缺失传播）", "待补充基础参数")
         d["source_file"] = raw_src
         d["group"] = d.get("group_name") or "基础参数"
-        d["type"] = "text" if str(d.get("slot_key") or "") in _TEXT_SLOT_KEYS else "number"
+        d["type"] = "text" if (str(d.get("slot_key") or "") in _TEXT_SLOT_KEYS or vtype == "text") else (
+            "number" if vtype in {"number", "int"} else vtype
+        )
         d["waived"] = d.get("status") == "waived"
         d["required"] = not bool(d.get("formula"))
         return d
@@ -2588,6 +3110,12 @@ class WorkbenchDB:
         db_path = self.project_db_path(project_id)
         with self._get_lock(db_path):
             existing = self.get_slot(project_id, slot_key)
+            base_version = fields.get("base_version")
+            if base_version is not None:
+                expected_ver = int(base_version)
+                current_ver = int(existing.get("version") or 1) if existing else 0
+                if existing and current_ver != expected_ver:
+                    raise VersionConflictError("slot", slot_key, expected_ver, current_ver, existing)
             now = utc_now()
             group_name = fields.get("group_name", existing["group_name"] if existing else "基础参数")
             label = fields.get("label", existing["label"] if existing else slot_key)
@@ -2610,14 +3138,19 @@ class WorkbenchDB:
             source_page = fields.get("source_page", existing["source_page"] if existing else "")
             source_quote = fields.get("source_quote", existing["source_quote"] if existing else "")
             formula = fields.get("formula", existing["formula"] if existing else "")
+            default_vtype = "text" if slot_key in _TEXT_SLOT_KEYS else "number"
+            value_type = str(fields.get("value_type", existing.get("value_type", default_vtype) if existing else default_vtype))
+            meta_obj = fields.get("meta", existing.get("meta", {}) if existing else {})
+            meta_json = _to_json(meta_obj if isinstance(meta_obj, dict) else {})
 
             with self._connect(db_path) as conn:
                 conn.execute(
                     """
                     INSERT INTO project_slots (
                         slot_key, group_name, label, value, num_value, unit, status, owner,
-                        locked, source_file, source_page, source_quote, formula, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        locked, source_file, source_page, source_quote, formula,
+                        version, value_type, meta_json, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
                     ON CONFLICT(slot_key) DO UPDATE SET
                         group_name=excluded.group_name,
                         label=excluded.label,
@@ -2631,11 +3164,15 @@ class WorkbenchDB:
                         source_page=excluded.source_page,
                         source_quote=excluded.source_quote,
                         formula=excluded.formula,
+                        version=COALESCE(project_slots.version, 1) + 1,
+                        value_type=excluded.value_type,
+                        meta_json=excluded.meta_json,
                         updated_at=excluded.updated_at
                     """,
                     (
                         slot_key, group_name, label, str_val, num_val, unit, status, owner,
-                        locked, source_file, source_page, source_quote, formula, now,
+                        locked, source_file, source_page, source_quote, formula,
+                        value_type, meta_json, now,
                     ),
                 )
             saved = self.get_slot(project_id, slot_key) or {"slot_key": slot_key}
@@ -2658,27 +3195,32 @@ class WorkbenchDB:
                 status = item.get("status") or ("derived" if val is not None else "missing")
                 src = item.get("source_file") or ("系统公式自动核算" if val is not None else "待补充基础参数")
                 existing = conn.execute(
-                    "SELECT group_name, label, unit, locked, formula, status FROM project_slots WHERE slot_key = ?",
+                    "SELECT group_name, label, unit, locked, formula, status, value FROM project_slots WHERE slot_key = ?",
                     (sk,),
                 ).fetchone()
                 if existing:
+                    changed = (existing["value"] != str_val) or (existing["status"] != status)
                     conn.execute(
                         """
                         UPDATE project_slots
-                        SET value=?, num_value=?, status=?, owner='ai', source_file=?, updated_at=?
+                        SET value=?, num_value=?, status=?, owner='ai', source_file=?,
+                            version=CASE WHEN ? THEN COALESCE(version, 1) + 1 ELSE COALESCE(version, 1) END,
+                            updated_at=?
                         WHERE slot_key=?
                         """,
-                        (str_val, num_val, status, src, now, sk),
+                        (str_val, num_val, status, src, 1 if changed else 0, now, sk),
                     )
                 else:
+                    vtype = "text" if sk in _TEXT_SLOT_KEYS else "number"
                     conn.execute(
                         """
                         INSERT INTO project_slots (
                             slot_key, group_name, label, value, num_value, unit, status, owner,
-                            locked, source_file, source_page, source_quote, formula, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'ai', 0, ?, '', '', '', ?)
+                            locked, source_file, source_page, source_quote, formula,
+                            version, value_type, meta_json, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'ai', 0, ?, '', '', '', 1, ?, '{}', ?)
                         """,
-                        (sk, item.get("group_name", "派生指标"), item.get("label", sk), str_val, num_val, item.get("unit", ""), status, src, now),
+                        (sk, item.get("group_name", "派生指标"), item.get("label", sk), str_val, num_val, item.get("unit", ""), status, src, vtype, now),
                     )
 
     def bulk_update_block_html(self, project_id: str, updates: List[Tuple[str, str]]) -> None:
@@ -2690,8 +3232,14 @@ class WorkbenchDB:
         with self._connect(db_path) as conn:
             for bid, new_html in updates:
                 conn.execute(
-                    "UPDATE document_blocks SET html_content=?, updated_at=? WHERE id=?",
-                    (new_html, now, bid),
+                    """
+                    UPDATE document_blocks
+                    SET html_content=?,
+                        version=CASE WHEN html_content != ? THEN COALESCE(version, 1) + 1 ELSE COALESCE(version, 1) END,
+                        updated_at=?
+                    WHERE id=?
+                    """,
+                    (new_html, new_html, now, bid),
                 )
 
     def freeze_all_slots(self, project_id: str) -> int:
@@ -2721,6 +3269,8 @@ class WorkbenchDB:
         d["locked_by"] = str(d.get("locked_by") or "")
         d["lock_reason"] = str(d.get("lock_reason") or "")
         d["is_collapsed"] = bool(d["is_collapsed"])
+        d["version"] = int(d.get("version") or 1)
+        d["claim_status"] = str(d.get("claim_status") or "clean")
         d["slot_keys"] = _from_json(d.pop("slot_keys_json", "[]"), [])
         d["ref_ids"] = _from_json(d.pop("ref_ids_json", "[]"), [])
         d["blank_meta"] = _from_json(d.pop("blank_meta_json", None), None)
@@ -2786,6 +3336,12 @@ class WorkbenchDB:
         bid = str(block.get("id") or make_id("blk"))
         with self._get_lock(db_path):
             existing = self.get_block(project_id, bid)
+            base_version = block.get("base_version")
+            if base_version is not None:
+                expected_ver = int(base_version)
+                current_ver = int(existing.get("version") or 1) if existing else 0
+                if existing and current_ver != expected_ver:
+                    raise VersionConflictError("block", bid, expected_ver, current_ver, existing)
             now = utc_now()
             chapter_id = str(block.get("chapter_id", existing["chapter_id"] if existing else "ch01"))
             if "seq" in block and block["seq"] is not None:
@@ -2850,6 +3406,7 @@ class WorkbenchDB:
             suggestion = _sanitize_suggestion_obj(
                 block["suggestion"] if "suggestion" in block else (existing["suggestion"] if existing else None)
             )
+            claim_status = str(block.get("claim_status", (existing or {}).get("claim_status") or "clean"))
 
             with self._connect(db_path) as conn:
                 conn.execute(
@@ -2858,8 +3415,9 @@ class WorkbenchDB:
                         id, chapter_id, seq, title, stage, owner, locked, locked_at, locked_by, lock_reason,
                         html_content, ai_baseline_html,
                         raw_summary_html, is_collapsed, slot_keys_json, ref_ids_json,
-                        blank_meta_json, verdict_json, suggestion_json, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        blank_meta_json, verdict_json, suggestion_json,
+                        version, claim_status, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
                     ON CONFLICT(id) DO UPDATE SET
                         chapter_id=excluded.chapter_id,
                         seq=excluded.seq,
@@ -2879,6 +3437,8 @@ class WorkbenchDB:
                         blank_meta_json=excluded.blank_meta_json,
                         verdict_json=excluded.verdict_json,
                         suggestion_json=excluded.suggestion_json,
+                        version=COALESCE(document_blocks.version, 1) + 1,
+                        claim_status=excluded.claim_status,
                         updated_at=excluded.updated_at
                     """,
                     (
@@ -2888,6 +3448,7 @@ class WorkbenchDB:
                         _to_json(blank_meta) if blank_meta is not None else None,
                         _to_json(verdict) if verdict is not None else None,
                         _to_json(suggestion) if suggestion is not None else None,
+                        claim_status,
                         now,
                     ),
                 )
@@ -3616,6 +4177,52 @@ class WorkbenchDB:
         d["chapters"] = _from_json(d.pop("chapters_json", "[]"), [])
         d["logs"] = _from_json(d.pop("logs_json", "[]"), [])
         return d
+
+    def has_running_wave_job(self, project_id: str) -> Optional[Dict[str, Any]]:
+        db_path = self.project_db_path(project_id)
+        if not db_path.exists():
+            return None
+        with self._connect(db_path, readonly=True) as conn:
+            row = conn.execute(
+                "SELECT * FROM wave_jobs WHERE status = 'running' ORDER BY updated_at DESC, rowid DESC LIMIT 1"
+            ).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d["chapters"] = _from_json(d.pop("chapters_json", "[]"), [])
+        d["logs"] = _from_json(d.pop("logs_json", "[]"), [])
+        return d
+
+    def mark_interrupted_wave_jobs(self) -> int:
+        """Mark any leftover wave_jobs with status='running' across all projects as 'interrupted' on startup."""
+        with self._connect(self.config.meta_db_path, readonly=True) as conn:
+            pids = [str(r["id"]) for r in conn.execute("SELECT id FROM projects").fetchall()]
+        now = utc_now()
+        interrupted_count = 0
+        for pid in pids:
+            db_path = self.project_db_path(pid)
+            if not db_path.exists():
+                continue
+            try:
+                with self._connect(db_path) as conn:
+                    rows = conn.execute("SELECT id, logs_json FROM wave_jobs WHERE status = 'running'").fetchall()
+                    for row in rows:
+                        logs = _from_json(row["logs_json"], [])
+                        if not isinstance(logs, list):
+                            logs = []
+                        logs.append(f"[{now}] 服务重启，未完成的波次生成任务已标记为中断（interrupted）")
+                        conn.execute(
+                            """
+                            UPDATE wave_jobs
+                            SET status = 'interrupted', logs_json = ?, finished_at = ?, updated_at = ?
+                            WHERE id = ?
+                            """,
+                            (_to_json(logs), now, now, row["id"]),
+                        )
+                        interrupted_count += 1
+            except Exception:
+                continue
+        return interrupted_count
 
     def save_blind_review(self, project_id: str, review: Dict[str, Any]) -> Dict[str, Any]:
         rid = str(review.get("id") or make_id("br"))
@@ -4814,3 +5421,325 @@ class WorkbenchDB:
             self.touch_project(project_id)
             self.log_decision(project_id, "delete_discussion", "discussion", str(discussion_id), {}, actor="human")
         return deleted
+
+    # ==================== SOFT PRESENCE LOCKS (5-MIN TTL) ====================
+
+    def list_active_soft_locks(
+        self,
+        project_id: str,
+        chapter_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        db_path = self.project_db_path(project_id)
+        if not db_path.exists():
+            return []
+        now = utc_now()
+        with self._connect(db_path, readonly=True) as conn:
+            if chapter_id:
+                rows = conn.execute(
+                    "SELECT * FROM soft_locks WHERE expires_at > ? AND chapter_id = ? ORDER BY acquired_at ASC",
+                    (now, str(chapter_id)),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM soft_locks WHERE expires_at > ? ORDER BY acquired_at ASC",
+                    (now,),
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def acquire_soft_lock(
+        self,
+        project_id: str,
+        block_id: str,
+        holder_id: str,
+        holder_name: str = "",
+        chapter_id: str = "",
+        ttl_seconds: int = 300,
+    ) -> Dict[str, Any]:
+        bid = str(block_id or "").strip()
+        hid = str(holder_id or "").strip()
+        if not bid or not hid:
+            raise ValueError("block_id and holder_id are required")
+        hname = str(holder_name or "").strip() or hid
+        ttl = max(1, min(int(ttl_seconds or 300), 3600))
+        now_dt = datetime.now(timezone.utc)
+        now = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        expires_at = (now_dt + timedelta(seconds=ttl)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        db_path = self.project_db_path(project_id)
+        with self._get_lock(db_path):
+            with self._connect(db_path) as conn:
+                conn.execute("DELETE FROM soft_locks WHERE expires_at <= ?", (now,))
+                ch = str(chapter_id or "").strip()
+                if not ch:
+                    blk_row = conn.execute("SELECT chapter_id FROM document_blocks WHERE id = ?", (bid,)).fetchone()
+                    if blk_row:
+                        ch = str(blk_row["chapter_id"] or "")
+                existing = conn.execute("SELECT * FROM soft_locks WHERE block_id = ?", (bid,)).fetchone()
+                if existing and str(existing["holder_id"]) != hid and str(existing["expires_at"]) > now:
+                    lock_obj = dict(existing)
+                    acquired = False
+                    held_by_other = True
+                else:
+                    acquired_at = str(existing["acquired_at"]) if (existing and str(existing["holder_id"]) == hid) else now
+                    conn.execute(
+                        """
+                        INSERT INTO soft_locks (block_id, chapter_id, holder_id, holder_name, acquired_at, expires_at)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(block_id) DO UPDATE SET
+                            chapter_id=excluded.chapter_id,
+                            holder_id=excluded.holder_id,
+                            holder_name=excluded.holder_name,
+                            acquired_at=excluded.acquired_at,
+                            expires_at=excluded.expires_at
+                        """,
+                        (bid, ch, hid, hname, acquired_at, expires_at),
+                    )
+                    lock_obj = {
+                        "block_id": bid,
+                        "chapter_id": ch,
+                        "holder_id": hid,
+                        "holder_name": hname,
+                        "acquired_at": acquired_at,
+                        "expires_at": expires_at,
+                    }
+                    acquired = True
+                    held_by_other = False
+                active_rows = conn.execute(
+                    "SELECT * FROM soft_locks WHERE expires_at > ? ORDER BY acquired_at ASC",
+                    (now,),
+                ).fetchall()
+                active_locks = [dict(r) for r in active_rows]
+        return {
+            "lock": lock_obj,
+            "acquired": acquired,
+            "held_by_other": held_by_other,
+            "active_locks": active_locks,
+        }
+
+    def release_soft_lock(
+        self,
+        project_id: str,
+        block_id: str,
+        holder_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        bid = str(block_id or "").strip()
+        hid = str(holder_id or "").strip() if holder_id is not None else ""
+        now = utc_now()
+        db_path = self.project_db_path(project_id)
+        with self._get_lock(db_path):
+            with self._connect(db_path) as conn:
+                conn.execute("DELETE FROM soft_locks WHERE expires_at <= ?", (now,))
+                if hid:
+                    cur = conn.execute(
+                        "DELETE FROM soft_locks WHERE block_id = ? AND holder_id = ?",
+                        (bid, hid),
+                    )
+                else:
+                    cur = conn.execute("DELETE FROM soft_locks WHERE block_id = ?", (bid,))
+                released = cur.rowcount > 0
+                active_rows = conn.execute(
+                    "SELECT * FROM soft_locks WHERE expires_at > ? ORDER BY acquired_at ASC",
+                    (now,),
+                ).fetchall()
+                active_locks = [dict(r) for r in active_rows]
+        return {
+            "released": released,
+            "block_id": bid,
+            "active_locks": active_locks,
+        }
+
+    # ==================== SECURITY MODE & OUTBOUND AUDIT (META DB) ====================
+
+    def get_system_security_mode(self) -> str:
+        with self._connect(self.config.meta_db_path, readonly=True) as conn:
+            row = conn.execute(
+                "SELECT value FROM system_settings WHERE key = 'security_mode'"
+            ).fetchone()
+        if row and str(row["value"] or "").strip().lower() in SECURITY_MODE_LEVEL:
+            return str(row["value"]).strip().lower()
+        env_val = str(os.environ.get("W1212_SECURITY_MODE") or "cloud_sanitized").strip().lower()
+        return env_val if env_val in SECURITY_MODE_LEVEL else "cloud_sanitized"
+
+    def set_system_security_mode(self, mode: str) -> str:
+        norm = normalize_security_mode(mode)
+        now = utc_now()
+        with self._connect(self.config.meta_db_path) as conn:
+            conn.execute(
+                """
+                INSERT INTO system_settings (key, value, updated_at)
+                VALUES ('security_mode', ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value=excluded.value,
+                    updated_at=excluded.updated_at
+                """,
+                (norm, now),
+            )
+        return norm
+
+    def get_project_security_info(self, project_id: str) -> Dict[str, Any]:
+        system_floor = self.get_system_security_mode()
+        with self._connect(self.config.meta_db_path, readonly=True) as conn:
+            row = conn.execute(
+                "SELECT security_mode FROM projects WHERE id = ?",
+                (str(project_id),),
+            ).fetchone()
+        raw_proj = str(row["security_mode"] or "cloud_sanitized").strip().lower() if row else "cloud_sanitized"
+        if raw_proj not in SECURITY_MODE_LEVEL:
+            raw_proj = "cloud_sanitized"
+        effective = resolve_effective_security_mode(system_floor, raw_proj)
+        return {
+            "security_mode": effective,
+            "project_mode": raw_proj,
+            "system_floor": system_floor,
+        }
+
+    def get_project_security_mode(self, project_id: str) -> str:
+        return self.get_project_security_info(project_id)["security_mode"]
+
+    def set_project_security_mode(self, project_id: str, mode: str) -> str:
+        norm = normalize_security_mode(mode)
+        system_floor = self.get_system_security_mode()
+        if SECURITY_MODE_LEVEL[norm] < SECURITY_MODE_LEVEL[system_floor]:
+            raise SecurityFloorViolationError(norm, system_floor)
+        now = utc_now()
+        with self._connect(self.config.meta_db_path) as conn:
+            cur = conn.execute(
+                "UPDATE projects SET security_mode = ?, updated_at = ? WHERE id = ?",
+                (norm, now, str(project_id)),
+            )
+            if cur.rowcount == 0:
+                raise KeyError(f"Project not found: {project_id}")
+        self.bump_project_rev(project_id)
+        return norm
+
+    @staticmethod
+    def _row_to_outbound_audit(row: sqlite3.Row) -> Dict[str, Any]:
+        d = dict(row)
+        blocked = bool(d.get("blocked"))
+        entities = _from_json(d.pop("redacted_entities_json", "[]"), [])
+        stripped_count = int(d.get("stripped_count") or 0)
+        if stripped_count == 0 and isinstance(entities, list) and entities:
+            stripped_count = len(entities)
+        return {
+            "id": d["id"],
+            "project_id": d["project_id"],
+            "security_mode": d["security_mode"],
+            "channel": d["channel"],
+            "target_service": d["channel"],
+            "blocked": blocked,
+            "allowed": not blocked,
+            "raw_query_hash": d["raw_query_hash"],
+            "query_sha256": d["raw_query_hash"],
+            "sanitized_query": d["sanitized_query"],
+            "redacted_entities": entities,
+            "stripped_categories": entities,
+            "stripped_count": stripped_count,
+            "reason": str(d.get("reason") or ""),
+            "actor": str(d.get("actor") or ""),
+            "created_at": d["created_at"],
+        }
+
+    def record_outbound_audit(self, entry: Dict[str, Any]) -> Dict[str, Any]:
+        src = entry if isinstance(entry, dict) else {}
+        aid = str(src.get("id") or make_id("aud"))
+        project_id = str(src.get("project_id") or "")
+        sec_mode = str(src.get("security_mode") or self.get_system_security_mode()).strip().lower()
+        if sec_mode not in SECURITY_MODE_LEVEL:
+            sec_mode = self.get_system_security_mode()
+        channel = str(src.get("channel") or src.get("target_service") or "web_search").strip() or "web_search"
+        if "blocked" in src:
+            blocked_int = 1 if bool(src["blocked"]) else 0
+        elif "allowed" in src:
+            blocked_int = 0 if bool(src["allowed"]) else 1
+        else:
+            blocked_int = 0
+        raw_hash = str(src.get("raw_query_hash") or src.get("query_sha256") or "")
+        sanitized_query = str(src.get("sanitized_query") or "")
+        raw_entities = src.get("redacted_entities")
+        if raw_entities is None:
+            raw_entities = src.get("stripped_categories")
+        if raw_entities is None and isinstance(src.get("redacted_entities_json"), str):
+            raw_entities = _from_json(src.get("redacted_entities_json"), [])
+        if isinstance(raw_entities, (list, tuple)):
+            entities_list = [str(x) for x in raw_entities]
+        elif isinstance(raw_entities, dict):
+            entities_list = raw_entities  # type: ignore[assignment]
+        else:
+            entities_list = []
+        if src.get("stripped_count") is not None:
+            stripped_count = int(src["stripped_count"])
+        elif isinstance(entities_list, list):
+            stripped_count = len(entities_list)
+        elif isinstance(entities_list, dict):
+            stripped_count = sum(int(v) for v in entities_list.values() if isinstance(v, (int, float)))
+        else:
+            stripped_count = 0
+        reason = str(src.get("reason") or "")
+        actor = str(src.get("actor") or "system")
+        created_at = str(src.get("created_at") or src.get("timestamp") or utc_now())
+
+        with self._connect(self.config.meta_db_path) as conn:
+            conn.execute(
+                """
+                INSERT INTO outbound_audit_logs (
+                    id, project_id, security_mode, channel, blocked,
+                    raw_query_hash, sanitized_query, redacted_entities_json,
+                    stripped_count, reason, actor, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    aid,
+                    project_id,
+                    sec_mode,
+                    channel,
+                    blocked_int,
+                    raw_hash,
+                    sanitized_query,
+                    _to_json(entities_list),
+                    stripped_count,
+                    reason,
+                    actor,
+                    created_at,
+                ),
+            )
+            row = conn.execute("SELECT * FROM outbound_audit_logs WHERE id = ?", (aid,)).fetchone()
+        return self._row_to_outbound_audit(row) if row else {"id": aid}
+
+    def list_outbound_audits(
+        self,
+        project_id: Optional[str] = None,
+        limit: int = 50,
+    ) -> List[Dict[str, Any]]:
+        lim = max(1, min(int(limit or 50), 500))
+        with self._connect(self.config.meta_db_path, readonly=True) as conn:
+            if project_id:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM outbound_audit_logs
+                    WHERE project_id = ?
+                    ORDER BY created_at DESC, rowid DESC
+                    LIMIT ?
+                    """,
+                    (str(project_id), lim),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM outbound_audit_logs
+                    ORDER BY created_at DESC, rowid DESC
+                    LIMIT ?
+                    """,
+                    (lim,),
+                ).fetchall()
+        return [self._row_to_outbound_audit(r) for r in rows]
+
+    def count_outbound_audits(self, project_id: Optional[str] = None) -> int:
+        with self._connect(self.config.meta_db_path, readonly=True) as conn:
+            if project_id:
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM outbound_audit_logs WHERE project_id = ?",
+                    (str(project_id),),
+                ).fetchone()
+            else:
+                row = conn.execute("SELECT COUNT(*) FROM outbound_audit_logs").fetchone()
+        return int(row[0]) if row else 0

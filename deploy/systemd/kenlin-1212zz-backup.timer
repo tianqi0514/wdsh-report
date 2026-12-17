@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily 03:30 Timer for 1212zz-可研智写工作台 SQLite Hot Backup
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=120
+Persistent=true
+Unit=kenlin-1212zz-backup.service
+
+[Install]
+WantedBy=timers.target

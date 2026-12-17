@@ -2245,6 +2245,7 @@ body.in-iframe .toast { bottom: 56px; }
   .vitals { padding: 3px 8px; font-size: 11.5px; gap: 2px; }
   .vital-area-item, .vital-area-sep { display: none; }
   .vital-item { padding: 1.5px 4px; }
+  .sec-badge-text { display: none; }
   .body-grid { gap: 6px; padding: 6px 8px 8px; }
   .ws-toolbar { padding: 4px 8px; height: 38px; min-height: 38px; gap: 4px; }
   .a4-paper { padding: 18px 22px 40px; }
@@ -3540,4 +3541,249 @@ body.in-iframe .toast { bottom: 56px; }
   accent-color: var(--tone-terra);
   flex-shrink: 0;
   cursor: pointer;
+}
+
+/* ==================== M1 F1: ANTI-LOSS / 409 CONFLICT MERGE / PRESENCE / SECURITY ==================== */
+.save-retry-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 12px;
+  background: rgba(216, 104, 67, 0.12);
+  border-bottom: 1px solid rgba(216, 104, 67, 0.28);
+  color: var(--tone-terra-deep);
+  font-size: 12px;
+  font-weight: 500;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.save-retry-bar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.local-draft-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 0 0 8px;
+  padding: 7px 11px;
+  border-radius: 10px;
+  background: rgba(245, 158, 11, 0.11);
+  border: 1px solid rgba(217, 119, 6, 0.28);
+  color: #8A4B08;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.local-draft-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.presence-pill-slot {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.presence-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(217, 119, 6, 0.34);
+  color: #8A4B08;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.presence-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #D97706;
+  box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.22);
+  flex-shrink: 0;
+}
+
+.sec-mode-pill.is-air-gapped {
+  background: rgba(46, 125, 91, 0.14);
+  border-color: rgba(46, 125, 91, 0.34);
+  color: #1F5B42;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.more-sec-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  margin-bottom: 6px;
+  border-radius: 10px;
+  background: rgba(100, 134, 149, 0.08);
+  border: 1px solid rgba(100, 134, 149, 0.18);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.more-sec-strip:hover {
+  background: rgba(100, 134, 149, 0.14);
+}
+
+.sec-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 6px;
+}
+.sec-card {
+  text-align: left;
+  padding: 10px 11px;
+  border-radius: 12px;
+  border: 1px solid rgba(20, 21, 21, 0.1);
+  background: rgba(255, 255, 255, 0.78);
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+.sec-card:hover:not(:disabled) {
+  border-color: rgba(100, 134, 149, 0.45);
+  background: #FFF;
+}
+.sec-card.active {
+  border-color: var(--tone-slate);
+  background: rgba(100, 134, 149, 0.1);
+  box-shadow: 0 0 0 1.5px rgba(100, 134, 149, 0.22);
+}
+.sec-card:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+.sec-card-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+  margin-bottom: 4px;
+}
+.sec-card-sub {
+  font-size: 11.5px;
+  color: var(--ink-2);
+  line-height: 1.45;
+}
+
+.sec-audit-table-wrap {
+  max-height: 360px;
+  overflow: auto;
+  border: 1px solid rgba(20, 21, 21, 0.08);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.72);
+}
+.sec-audit-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.sec-audit-table th,
+.sec-audit-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid rgba(20, 21, 21, 0.06);
+  text-align: left;
+  vertical-align: top;
+}
+.sec-audit-table th {
+  position: sticky;
+  top: 0;
+  background: rgba(246, 247, 249, 0.96);
+  color: var(--ink-2);
+  font-weight: 600;
+  font-size: 11.5px;
+}
+
+.conflict-merge-banner {
+  padding: 10px 13px;
+  border-radius: 12px;
+  background: rgba(216, 104, 67, 0.1);
+  border: 1px solid rgba(216, 104, 67, 0.28);
+  color: var(--tone-terra-deep);
+  font-size: 12.5px;
+  line-height: 1.55;
+  margin-bottom: 12px;
+}
+.conflict-merge-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.conflict-pane {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid rgba(20, 21, 21, 0.1);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.85);
+  overflow: hidden;
+  min-width: 0;
+}
+.conflict-pane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 11px;
+  background: rgba(20, 21, 21, 0.04);
+  border-bottom: 1px solid rgba(20, 21, 21, 0.07);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.conflict-pane.is-mine .conflict-pane-head {
+  background: rgba(100, 134, 149, 0.1);
+  color: var(--tone-slate-deep);
+}
+.conflict-pane.is-server .conflict-pane-head {
+  background: rgba(216, 104, 67, 0.1);
+  color: var(--tone-terra-deep);
+}
+.conflict-pane-body {
+  padding: 10px 12px;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--ink);
+  max-height: 280px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.conflict-diff-box {
+  margin-top: 10px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgba(20, 21, 21, 0.035);
+  border: 1px solid rgba(20, 21, 21, 0.08);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  line-height: 1.55;
+  max-height: 150px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.conflict-diff-line.is-add { color: #166534; background: rgba(34, 197, 94, 0.1); display: block; }
+.conflict-diff-line.is-del { color: #991B1B; background: rgba(239, 68, 68, 0.1); display: block; }
+
+@media (max-width: 760px) {
+  .conflict-merge-grid,
+  .sec-cards-grid {
+    grid-template-columns: 1fr;
+  }
 }

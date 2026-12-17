@@ -141,12 +141,44 @@ function startInternalEngine() {
 
   return () => {
     disposed = true;
-    if (restartTimer) clearTimeout(restartTimer);
-    if (child) {
+    if (restartTimer) {
+      clearTimeout(restartTimer);
+      restartTimer = null;
+    }
+    const target = child;
+    child = null;
+    if (target) {
+      let forceKillTimer = null;
+      const cleanupForceTimer = () => {
+        if (forceKillTimer) {
+          clearTimeout(forceKillTimer);
+          forceKillTimer = null;
+        }
+        try {
+          target.stderr?.removeAllListeners();
+        } catch {}
+      };
+      target.once('exit', cleanupForceTimer);
+      target.once('error', cleanupForceTimer);
       try {
-        child.kill('SIGTERM');
-      } catch {}
-      child = null;
+        target.kill('SIGTERM');
+      } catch {
+        cleanupForceTimer();
+      }
+      if (target.exitCode === null && target.signalCode === null) {
+        forceKillTimer = setTimeout(() => {
+          forceKillTimer = null;
+          if (target.exitCode === null && target.signalCode === null) {
+            console.error('[1212zz-py] internal engine did not exit within 3s after SIGTERM; escalating to SIGKILL');
+            try {
+              target.kill('SIGKILL');
+            } catch {}
+          }
+        }, 3000);
+        if (typeof forceKillTimer.unref === 'function') {
+          forceKillTimer.unref();
+        }
+      }
     }
   };
 }

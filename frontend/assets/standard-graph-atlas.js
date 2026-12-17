@@ -122,6 +122,139 @@
 
   /* ==================== DATA NORMALIZATION (100% COMPATIBLE WITH #378 + FALLBACKS) ==================== */
 
+  // [R-E-02] & [R-U-03] Built-in Chinese slot/formula label lookup (0 raw English slot_key on Atlas canvas)
+  const BUILTIN_SLOT_CN_LABELS = {
+    project_name: '项目名称',
+    project_unit_name: '项目单位名称',
+    project_unit_responsibility: '项目单位职责',
+    school_type: '办学类型',
+    site_area: '项目总用地面积',
+    land_area: '建设用地面积',
+    gross_floor_area: '总建筑面积',
+    total_area: '总建筑面积',
+    above_ground_area: '地上建筑面积',
+    underground_area: '地下建筑面积',
+    far: '容积率',
+    floor_area_ratio: '容积率',
+    building_density: '建筑密度',
+    green_rate: '绿地率',
+    green_ratio: '绿地率',
+    building_height: '建筑控制高度',
+    class_count: '办学规模',
+    student_count: '在校生人数',
+    total_students: '在校生总人数',
+    staff_count: '教职工编制',
+    bed_count: '编制床位数',
+    researcher_count: '科研人员规模',
+    parking_spaces: '机动车停车位',
+    civil_defense_parking: '人防停车位',
+    civil_defense_area: '配建人防面积',
+    total_investment: '估算总投资',
+    total_inv: '估算总投资',
+    eng_cost: '工程费用',
+    engineering_cost: '建筑安装工程费',
+    other_cost: '工程建设其他费',
+    reserve_cost: '基本预备费',
+    renewable_ratio: '可再生能源占比',
+    renewable_investment: '新能源专项投资',
+    hvac_gshp_load_kw: '地源热泵冷热负荷',
+    seismic_intensity: '抗震设防烈度',
+    geotech_bearing: '地基承载力特征值',
+    impervious_area: '硬化汇水面积',
+    rainwater_volume: '雨水调蓄容积',
+    annual_runoff_control_rate: '年径流总量控制率',
+    classroom_area: '普通教室面积',
+    corridor_width: '疏散走道净宽',
+    evacuation_distance: '最大安全疏散距离',
+  };
+
+  function buildSlotLookup(ctx) {
+    const map = {};
+    const addEntry = (key, raw) => {
+      const k = String(key || '').trim();
+      if (!k) return;
+      if (typeof raw === 'string') {
+        map[k] = { label: raw, value: null, unit: '' };
+      } else if (raw && typeof raw === 'object') {
+        map[k] = {
+          label: String(raw.label || raw.cn || raw.name || '').trim() || (map[k] && map[k].label) || '',
+          value: raw.value !== undefined ? raw.value : (map[k] ? map[k].value : null),
+          unit: String(raw.unit || '').trim() || (map[k] && map[k].unit) || '',
+        };
+      }
+    };
+    if (ctx && ctx.slotLabelMap && typeof ctx.slotLabelMap === 'object') {
+      Object.entries(ctx.slotLabelMap).forEach(([k, v]) => addEntry(k, v));
+    }
+    if (ctx && ctx.slotMap && typeof ctx.slotMap === 'object') {
+      Object.entries(ctx.slotMap).forEach(([k, v]) => addEntry(k, v));
+    }
+    if (ctx && Array.isArray(ctx.slots)) {
+      ctx.slots.forEach((s) => {
+        if (s && s.slot_key) addEntry(s.slot_key, s);
+      });
+    }
+    return map;
+  }
+
+  function resolveSlotCnLabel(slotKey, model) {
+    const k = String(slotKey || '').trim();
+    if (!k) return '联动工程参数';
+    const lookup = (model && model.slotLookup) || (ATLAS.model && ATLAS.model.slotLookup) || {};
+    if (lookup[k] && lookup[k].label) return lookup[k].label;
+    const low = k.toLowerCase();
+    if (BUILTIN_SLOT_CN_LABELS[low]) return BUILTIN_SLOT_CN_LABELS[low];
+    if (/[\u4e00-\u9fa5]/.test(k)) return k;
+    return '工程联动参数';
+  }
+
+  function resolveSlotValueSubtitle(slotKey, model) {
+    const k = String(slotKey || '').trim();
+    const lookup = (model && model.slotLookup) || (ATLAS.model && ATLAS.model.slotLookup) || {};
+    const info = lookup[k];
+    if (info && info.value !== null && info.value !== undefined && String(info.value).trim() !== '') {
+      const num = Number(info.value);
+      const valStr = (!Number.isNaN(num) && Number.isFinite(num) && typeof info.value !== 'boolean')
+        ? (Math.abs(num) >= 1000 ? num.toLocaleString('zh-CN', { maximumFractionDigits: 2 }) : String(Math.round(num * 100) / 100))
+        : String(info.value);
+      const u = info.unit && info.unit !== '无' && info.unit !== '-' ? ` ${info.unit}` : '';
+      return `当前：${trunc(valStr + u, 14)}`;
+    }
+    return '联动工程参数';
+  }
+
+  function formatFormulaCanvasSubtitle(fm, model) {
+    if (!fm) return '规范定量核验公式';
+    const hint = String(fm.project_eval_hint || '').trim();
+    if (hint && /[\u4e00-\u9fa5]/.test(hint)) {
+      return trunc(hint, 16);
+    }
+    const cnExpr = String(fm.cn_expression || fm.description || '').trim();
+    if (cnExpr && /[\u4e00-\u9fa5]/.test(cnExpr) && !/[a-zA-Z]+_[a-zA-Z0-9_]+/.test(cnExpr)) {
+      return trunc(cnExpr, 16);
+    }
+    const expr = String(fm.expression || fm.linear_expression || fm.formula || '').trim();
+    if (expr && /[\u4e00-\u9fa5]/.test(expr) && !/[a-zA-Z]+_[a-zA-Z0-9_]+/.test(expr)) {
+      return trunc(expr, 16);
+    }
+    const vars = Array.isArray(fm.variables) ? fm.variables : [];
+    const varLabels = vars
+      .map((v) => {
+        if (v && v.slot_key) return resolveSlotCnLabel(v.slot_key, model);
+        const m = String((v && (v.meaning || v.desc)) || '').trim();
+        return /[\u4e00-\u9fa5]/.test(m) ? m : '';
+      })
+      .filter(Boolean);
+    const uniq = Array.from(new Set(varLabels));
+    if (uniq.length) {
+      return trunc(`联动：${uniq.slice(0, 2).join('、')}`, 16);
+    }
+    if (vars.length > 0) {
+      return `含 ${vars.length} 项定量参数`;
+    }
+    return '点击查看公式与变量';
+  }
+
   function normalizeAtlasModel(graphData, ctx = {}) {
     const gd = graphData && typeof graphData === 'object' ? graphData : {};
     const rawAtlas = gd.atlas && typeof gd.atlas === 'object' ? gd.atlas : null;
@@ -359,6 +492,8 @@
       latency_ms: gd.latency_ms,
     };
 
+    const slotLookup = buildSlotLookup(ctx || {});
+
     return {
       projectNode: { id: 'project:root', label: projLabel, subtitle: projSub, vitals },
       standards: standardsList,
@@ -371,6 +506,7 @@
       localOverrides,
       rawEdges: (rawAtlas && Array.isArray(rawAtlas.edges)) ? rawAtlas.edges : [],
       loadedPacks,
+      slotLookup,
       stats,
     };
   }
@@ -804,7 +940,7 @@
             w: 162,
             h: 38,
             label: `🧮 ${trunc(fm.name || '计算公式', 11)}`,
-            subtitle: trunc(fm.project_eval_hint || fm.expression, 15),
+            subtitle: formatFormulaCanvasSubtitle(fm, model),
             hasHint: Boolean(fm.project_eval_hint),
             data: fm,
           });
@@ -1103,7 +1239,7 @@
           w: 222,
           h: 48,
           label: `🧮 ${trunc(ev.data.name || '定量公式', 14)}`,
-          subtitle: trunc(ev.data.project_eval_hint || ev.data.expression, 22),
+          subtitle: formatFormulaCanvasSubtitle(ev.data, model),
           hasHint: Boolean(ev.data.project_eval_hint),
           data: ev.data,
         });
@@ -1168,6 +1304,8 @@
           data: item.data,
         });
       } else {
+        const cnLabel = resolveSlotCnLabel(item.data.slot_key, model);
+        const valSub = resolveSlotValueSubtitle(item.data.slot_key, model);
         addNode({
           id: item.id,
           kind: 'slot',
@@ -1175,9 +1313,9 @@
           y,
           w: 176,
           h: 42,
-          label: `⊞ ${trunc(item.data.slot_key, 16)}`,
-          subtitle: '联动工程参数',
-          data: item.data,
+          label: `⊞ ${trunc(cnLabel, 12)}`,
+          subtitle: valSub,
+          data: { ...item.data, cn_label: cnLabel, value_subtitle: valSub },
         });
       }
       item.parents.forEach((pid) => {
@@ -1650,7 +1788,7 @@
                 <div class="sg-var-row">
                   <code>${escHtml(v.symbol || v.name || '')}</code>
                   <span>${escHtml(v.meaning || v.desc || '')}${v.unit ? ` (${escHtml(v.unit)})` : ''}</span>
-                  ${v.slot_key ? `<span class="sg-tag sg-tag-project">${escHtml(v.slot_key)}</span>` : ''}
+                  ${v.slot_key ? `<span class="sg-tag sg-tag-project">${escHtml(resolveSlotCnLabel(v.slot_key, ATLAS.model))}</span>` : ''}
                 </div>`).join('')}
             </div>
           </div>` : ''}
@@ -1727,12 +1865,15 @@
 
     // Commentary / Condition / Slot fallback
     const d = node.data || {};
+    const slotDesc = node.kind === 'slot'
+      ? `${resolveSlotCnLabel(d.slot_key, ATLAS.model)}（${resolveSlotValueSubtitle(d.slot_key, ATLAS.model)}）`
+      : (d.text || node.subtitle || '');
     drawer.innerHTML = `
       <div class="sg-drawer-hero">
         <div class="sg-drawer-kicker">${node.kind === 'slot' ? '⊞ 联动工程参数' : (node.kind === 'commentary' ? '💬 条文说明' : '⚠ 适用条件与例外')}</div>
         <div class="sg-drawer-title">${escHtml(node.label)}</div>
       </div>
-      <div class="sg-drawer-quote">${escHtml(d.text || d.slot_key || node.subtitle || '')}</div>
+      <div class="sg-drawer-quote">${escHtml(slotDesc)}</div>
       ${d.clause ? `
         <div class="sg-drawer-actions" style="margin-top:10px;">
           <button type="button" class="sg-act-btn sg-act-terra" data-sg-insert-cite="1" data-sg-code="${escAttr(d.clause.standard_code)}" data-sg-clause="${escAttr(d.clause.clause_no || '')}" data-sg-excerpt="${escAttr(trunc(d.clause.text, 140))}">＋ 插入所属条款芯片到正文</button>

@@ -129,12 +129,28 @@
         </div>
       </div>
 
+      <button class="btn btn-sm sec-mode-pill is-air-gapped" id="btn-top-airgap-badge" style="display:none;" onclick="openSecurityAuditModal()" title="当前为涉密纯内网模式：100% 物理禁用外网检索与公网大模型">
+        <span aria-hidden="true">🛡</span>
+        <span class="sec-badge-text">涉密内网</span>
+      </button>
+
       <div class="more-actions-switcher" id="more-actions-switcher">
-        <button class="btn btn-sm" id="btn-more-actions" onclick="toggleMoreActionsMenu(event)" title="版本历史、提资单、快捷键与原生专家">
+        <button class="btn btn-sm" id="btn-more-actions" onclick="toggleMoreActionsMenu(event)" title="版本历史、提资单、安全策略与原生专家">
           <span>更多 ▾</span>
         </button>
         <div class="more-actions-menu" id="more-actions-menu">
+          <div class="more-sec-strip" id="more-sec-mode-strip" onclick="closeMoreActionsMenu();openExportSettingsModal()" title="点击配置项目安全与联网策略">
+            <span>安全策略</span>
+            <span class="pill ok" id="more-sec-mode-pill">🛡 脱敏联网</span>
+          </div>
           <div class="export-menu-head">工具与协作</div>
+          <button class="export-menu-item" id="btn-security-audit" onclick="closeMoreActionsMenu();openSecurityAuditModal()" title="查看项目出网脱敏审计日志与安全模式详情">
+            <span class="export-menu-icon"><svg class="ui-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2.2l4.8 1.8v3.7c0 3-2 5.2-4.8 6.1-2.8-.9-4.8-3.1-4.8-6.1V4L8 2.2z"/><path d="M6.2 8l1.2 1.2 2.5-2.5"/></svg></span>
+            <span class="export-menu-body">
+              <span class="export-menu-title">出网脱敏审计日志</span>
+              <span class="export-menu-sub" id="more-sec-audit-sub">自动脱敏项目名/地块/投资额 · 点击核查记录</span>
+            </span>
+          </button>
           <button class="export-menu-item" id="btn-snapshots" onclick="closeMoreActionsMenu();openSnapshotsModal()" title="查看项目版本快照、对比差异与一键安全回滚">
             <span class="export-menu-icon"><svg class="ui-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.2l2.2 1.3"/></svg></span>
             <span class="export-menu-body">
@@ -238,6 +254,9 @@
           <button class="btn btn-sm btn-terra" id="btn-diff-entry" onclick="openNextPendingDiff()" style="display:none;">审阅差异 (0)</button>
         </div>
       </div>
+
+      <!-- PERSISTENT UNSAVED / FAILED-SAVE RETRY BAR (#9 [C-02]) -->
+      <div class="save-retry-bar" id="save-retry-bar" style="display:none;" role="status" aria-live="polite"></div>
 
       <!-- COLLAPSIBLE WORD-LIKE FORMATTING RIBBON -->
       <div class="word-ribbon" id="word-ribbon">

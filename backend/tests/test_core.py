@@ -3,10 +3,14 @@ from __future__ import annotations
 
 import base64
 import concurrent.futures
+import http.client
 import io
 import json
+import os
 import shutil
+import socket
 import sqlite3
+import subprocess
 import tempfile
 import threading
 import time
@@ -29,6 +33,7 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+import backend as backend_pkg
 from backend import calc as calc_mod
 from backend import doc_parser
 from backend import excel_exporter
@@ -37,7 +42,7 @@ from backend import ref_engine
 from backend import verify as verify_mod
 from backend.config import load_config
 from backend.db import WorkbenchDB
-from backend.server import create_server
+from backend.server import WorkbenchApp, create_server
 from backend.standards_graph import StandardsGraphEngine
 
 
@@ -1895,7 +1900,7 @@ class CoreBackendTests(unittest.TestCase):
                 manifest = json.loads(zf.read("00_交付清单与元数据_manifest.json").decode("utf-8"))
                 self.assertEqual(manifest["project_id"], pid)
                 self.assertEqual(manifest["pack_id"], "industrial-park")
-                self.assertEqual(manifest["version"], "0.9.0")
+                self.assertEqual(manifest["version"], backend_pkg.__version__)
                 self.assertEqual(manifest["tables_count"], 5)
                 self.assertEqual(manifest["charts_count"], 3)
 
@@ -5071,6 +5076,493 @@ chapter_pruning_map:
         finally:
             server.shutdown()
             server.server_close()
+
+    # ---- 34. v0.9.16 M1: SQLite v2 Migration, Optimistic Lock 409, Presence, Security Floor & Ops ----
+    def test_v0916_m1_sqlite_v2_optimistic_lock_presence_security_and_ops(self) -> None:
+        # 1. [R-B-01] Dynamic __version__ matches plugin/package.json
+        pkg_json = json.loads((_REPO_ROOT / "plugin" / "package.json").read_text(encoding="utf-8"))
+        self.assertEqual(backend_pkg.__version__, pkg_json["version"])
+
+        # 2. Lossless SQLite v1 -> v2 migration with .pre_v2.bak + PRAGMA user_version=2 + 11 tables + 9 indexes
+        legacy_root = Path(tempfile.mkdtemp(prefix="w1212_legacy_v1_"))
+        try:
+            legacy_cfg = load_config(
+                {
+                    "host": "127.0.0.1",
+                    "port": 0,
+                    "data_dir": legacy_root / "workbench",
+                    "projects_dir": legacy_root / "projects",
+                    "packs_dir": _REPO_ROOT / "packs",
+                    "static_dir": _REPO_ROOT / "frontend",
+                }
+            )
+            legacy_cfg.ensure_dirs()
+            # Build genuine pre-v2 meta DB (user_version=0, missing security_mode/pack_version/export_settings_json)
+            mconn = sqlite3.connect(str(legacy_cfg.meta_db_path))
+            mconn.executescript(
+                """
+                CREATE TABLE projects (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    pack_id TEXT NOT NULL DEFAULT 'edu-school',
+                    location TEXT DEFAULT '',
+                    stage_summary TEXT DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    is_demo INTEGER NOT NULL DEFAULT 0
+                );
+                INSERT INTO projects (id, name, pack_id, location, stage_summary, created_at, updated_at, is_demo)
+                VALUES ('legacy-p1', '既有线上老项目测试', 'edu-school', '北京市朝阳区', '已定稿', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 0);
+                PRAGMA user_version = 0;
+                """
+            )
+            mconn.commit()
+            mconn.close()
+
+            # Build genuine pre-v2 project DB (user_version=0, missing version/value_type/meta_json/claim_status/target_scope_json)
+            legacy_proj_dir = legacy_cfg.projects_dir / "legacy-p1"
+            legacy_proj_dir.mkdir(parents=True, exist_ok=True)
+            legacy_pdb = legacy_proj_dir / "报告上下文.db"
+            pconn = sqlite3.connect(str(legacy_pdb))
+            pconn.executescript(
+                """
+                CREATE TABLE project_files (
+                    id TEXT PRIMARY KEY, project_id TEXT NOT NULL, folder_cat TEXT NOT NULL DEFAULT '方案设计提资',
+                    filename TEXT NOT NULL, stored_path TEXT DEFAULT '', ext TEXT DEFAULT '',
+                    size_bytes INTEGER DEFAULT 0, page_count INTEGER DEFAULT 0, sha256 TEXT DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'active', note TEXT DEFAULT '', uploaded_at TEXT NOT NULL,
+                    extracted_text_json TEXT DEFAULT '[]'
+                );
+                CREATE TABLE project_slots (
+                    slot_key TEXT PRIMARY KEY, group_name TEXT NOT NULL DEFAULT '基础参数',
+                    label TEXT NOT NULL, value TEXT, num_value REAL, unit TEXT DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'missing', owner TEXT NOT NULL DEFAULT 'ai',
+                    locked INTEGER NOT NULL DEFAULT 0, source_file TEXT DEFAULT '',
+                    source_page TEXT DEFAULT '', source_quote TEXT DEFAULT '',
+                    formula TEXT DEFAULT '', updated_at TEXT NOT NULL
+                );
+                CREATE TABLE document_blocks (
+                    id TEXT PRIMARY KEY, chapter_id TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 1,
+                    title TEXT NOT NULL, stage TEXT NOT NULL DEFAULT 'pending', owner TEXT NOT NULL DEFAULT 'ai',
+                    locked INTEGER NOT NULL DEFAULT 0, html_content TEXT NOT NULL DEFAULT '',
+                    raw_summary_html TEXT DEFAULT '', is_collapsed INTEGER NOT NULL DEFAULT 0,
+                    slot_keys_json TEXT DEFAULT '[]', ref_ids_json TEXT DEFAULT '[]',
+                    blank_meta_json TEXT, verdict_json TEXT, suggestion_json TEXT,
+                    updated_at TEXT NOT NULL
+                );
+                INSERT INTO project_slots (slot_key, group_name, label, value, num_value, unit, status, owner, locked, updated_at)
+                VALUES ('class_count', '办学规模', '教学班数', '36', 36.0, '班', 'confirmed', 'human', 0, '2026-01-01T00:00:00Z');
+                INSERT INTO document_blocks (id, chapter_id, seq, title, stage, owner, locked, html_content, updated_at)
+                VALUES ('blk_legacy_1', 'ch01', 1, '1.1 既有段落', 'ready', 'human', 1, '<p>既有历史正文内容不可丢失。</p>', '2026-01-01T00:00:00Z');
+                PRAGMA user_version = 0;
+                """
+            )
+            pconn.commit()
+            pconn.close()
+
+            # Trigger automatic lossless migration by opening via WorkbenchDB
+            legacy_db = WorkbenchDB(legacy_cfg)
+            lp = legacy_db.get_project("legacy-p1")
+            self.assertIsNotNone(lp)
+            assert lp is not None
+            self.assertEqual(lp["security_mode"], "cloud_sanitized")
+            self.assertEqual(lp["pack_version"], "")
+
+            ls = legacy_db.get_slot("legacy-p1", "class_count")
+            self.assertIsNotNone(ls)
+            assert ls is not None
+            self.assertEqual(ls["value"], 36)
+            self.assertEqual(ls["version"], 1)
+
+            lb = legacy_db.get_block("legacy-p1", "blk_legacy_1")
+            self.assertIsNotNone(lb)
+            assert lb is not None
+            self.assertIn("既有历史正文内容不可丢失", lb["html_content"])
+            self.assertEqual(lb["version"], 1)
+            self.assertEqual(lb["claim_status"], "clean")
+
+            # Verify .pre_v2.bak files exist and pass PRAGMA quick_check
+            meta_bak = legacy_cfg.meta_db_path.with_name("workbench.db.pre_v2.bak")
+            proj_bak = legacy_pdb.with_name("报告上下文.db.pre_v2.bak")
+            self.assertTrue(meta_bak.is_file() and meta_bak.stat().st_size > 0)
+            self.assertTrue(proj_bak.is_file() and proj_bak.stat().st_size > 0)
+            for bak in (meta_bak, proj_bak):
+                bconn = sqlite3.connect(str(bak))
+                self.assertEqual(bconn.execute("PRAGMA quick_check").fetchone()[0], "ok")
+                self.assertEqual(bconn.execute("PRAGMA user_version").fetchone()[0], 0)
+                bconn.close()
+
+            # Verify PRAGMA user_version == 2, all 11 new tables + system_settings, and all 9 secondary indexes
+            mchk = sqlite3.connect(str(legacy_cfg.meta_db_path))
+            self.assertEqual(mchk.execute("PRAGMA user_version").fetchone()[0], 2)
+            meta_tables = {r[0] for r in mchk.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            meta_indexes = {r[0] for r in mchk.execute("SELECT name FROM sqlite_master WHERE type='index'").fetchall()}
+            mchk.close()
+            self.assertTrue({"projects", "system_settings", "outbound_audit_logs", "norm_watch_status"}.issubset(meta_tables))
+            self.assertIn("idx_audit_proj_time", meta_indexes)
+
+            pchk = sqlite3.connect(str(legacy_pdb))
+            self.assertEqual(pchk.execute("PRAGMA user_version").fetchone()[0], 2)
+            proj_tables = {r[0] for r in pchk.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            proj_indexes = {r[0] for r in pchk.execute("SELECT name FROM sqlite_master WHERE type='index'").fetchall()}
+            pchk.close()
+            expected_new_proj_tables = {
+                "project_schemes",
+                "semantic_table_rows",
+                "claim_bindings",
+                "assertion_states",
+                "requirements",
+                "unmapped_notes",
+                "export_snapshots",
+                "soft_locks",
+                "argument_spines",
+                "excel_header_mappings",
+            }
+            expected_proj_indexes = {
+                "idx_blocks_ch_seq",
+                "idx_diffs_file_decision",
+                "idx_lint_ch_status",
+                "idx_ifc_status",
+                "idx_claim_blk_status",
+                "idx_req_ch_status",
+                "idx_unmapped_ch",
+                "idx_softlocks_exp",
+            }
+            self.assertTrue(expected_new_proj_tables.issubset(proj_tables), f"Missing tables: {expected_new_proj_tables - proj_tables}")
+            self.assertTrue(expected_proj_indexes.issubset(proj_indexes), f"Missing indexes: {expected_proj_indexes - proj_indexes}")
+        finally:
+            shutil.rmtree(legacy_root, ignore_errors=True)
+
+        # 3. Atomic single-tx create_project() yields user_version=2 and leaves zero .tmp_* dirs
+        proj = self.db.create_project("v0916底座融合验证学校", pack_id="edu-school", location="北京市海淀区")
+        pid = proj["id"]
+        leftover_tmps = [p for p in self.cfg.projects_dir.iterdir() if p.name.startswith(".tmp_")]
+        self.assertEqual(leftover_tmps, [])
+        c_new = sqlite3.connect(str(self.db.project_db_path(pid)))
+        self.assertEqual(c_new.execute("PRAGMA user_version").fetchone()[0], 2)
+        c_new.close()
+
+        # 4. HTTP tests: /api/health, optimistic lock 409, presence locks, long/traversal uploads, wave mutex, security floor, sanitized 500
+        server = create_server(self.cfg, ai_engine=self.ai, auto_seed_demo=False)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        def _req(method: str, path: str, payload: Optional[Dict[str, Any]] = None) -> Tuple[int, Dict[str, Any]]:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+            try:
+                body_b = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else b""
+                hdrs = {"Content-Type": "application/json"} if payload is not None else {}
+                conn.request(method, path, body=body_b, headers=hdrs)
+                resp = conn.getresponse()
+                raw = resp.read().decode("utf-8", errors="replace")
+                return resp.status, (json.loads(raw) if raw.strip() else {})
+            finally:
+                conn.close()
+
+        try:
+            # 4a. /api/health reports dynamic version & security_mode
+            st_h, h_res = _req("GET", "/api/health")
+            self.assertEqual(st_h, 200)
+            self.assertEqual(h_res["version"], pkg_json["version"])
+            self.assertEqual(h_res["security_mode"], "cloud_sanitized")
+
+            # 4b. Optimistic lock 409 VERSION_CONFLICT on PATCH /blocks/:bid
+            blk0 = self.db.get_block(pid, "blk_ch01_1")
+            assert blk0 is not None
+            self.assertEqual(blk0["version"], 1)
+
+            st_b1, b1 = _req(
+                "PATCH",
+                f"/api/projects/{pid}/blocks/blk_ch01_1",
+                {"html_content": "<p>同事A已保存第1版内容。</p>", "base_version": 1},
+            )
+            self.assertEqual(st_b1, 200)
+            self.assertEqual(b1["block"]["version"], 2)
+
+            st_b_conf, b_conf = _req(
+                "PATCH",
+                f"/api/projects/{pid}/blocks/blk_ch01_1",
+                {"html_content": "<p>同事B基于旧版本提交的内容。</p>", "base_version": 1},
+            )
+            self.assertEqual(st_b_conf, 409)
+            self.assertEqual(b_conf.get("code"), "VERSION_CONFLICT")
+            self.assertEqual(b_conf.get("current_version"), 2)
+            self.assertEqual(b_conf.get("base_version"), 1)
+            self.assertEqual(b_conf["server_block"]["version"], 2)
+            self.assertIn("同事A已保存第1版内容", b_conf["server_block"]["html_content"])
+            self.assertTrue(isinstance(b_conf.get("diff_lines"), list) and len(b_conf["diff_lines"]) > 0)
+            # Ensure server block was NOT overwritten
+            self.assertIn("同事A已保存第1版内容", (self.db.get_block(pid, "blk_ch01_1") or {}).get("html_content", ""))
+
+            # Retry with fresh base_version=2 -> 200 (v3), and omit base_version -> backwards-compatible 200 (v4)
+            st_b2, b2 = _req(
+                "PATCH",
+                f"/api/projects/{pid}/blocks/blk_ch01_1",
+                {"html_content": "<p>合并后第2版内容。</p>", "base_version": 2},
+            )
+            self.assertEqual(st_b2, 200)
+            self.assertEqual(b2["block"]["version"], 3)
+
+            st_b3, b3 = _req(
+                "PATCH",
+                f"/api/projects/{pid}/blocks/blk_ch01_1",
+                {"html_content": "<p>旧客户端未传版本号兼容保存。</p>"},
+            )
+            self.assertEqual(st_b3, 200)
+            self.assertEqual(b3["block"]["version"], 4)
+
+            # 4c. Optimistic lock 409 VERSION_CONFLICT on PATCH /slots/:key
+            s0 = self.db.get_slot(pid, "class_count")
+            assert s0 is not None
+            self.assertEqual(s0["version"], 1)
+
+            st_s1, s1 = _req("PATCH", f"/api/projects/{pid}/slots/class_count", {"value": 36, "base_version": 1})
+            self.assertEqual(st_s1, 200)
+            self.assertEqual(s1["slot"]["version"], 2)
+
+            st_s_conf, s_conf = _req("PATCH", f"/api/projects/{pid}/slots/class_count", {"value": 48, "base_version": 1})
+            self.assertEqual(st_s_conf, 409)
+            self.assertEqual(s_conf.get("code"), "VERSION_CONFLICT")
+            self.assertEqual(s_conf.get("current_version"), 2)
+            self.assertEqual(s_conf.get("base_version"), 1)
+            self.assertEqual(s_conf["server_slot"]["value"], 36)
+            self.assertTrue(isinstance(s_conf.get("diff_lines"), list) and len(s_conf["diff_lines"]) >= 2)
+
+            st_s2, s2 = _req("PATCH", f"/api/projects/{pid}/slots/class_count", {"value": 48, "base_version": 2})
+            self.assertEqual(st_s2, 200)
+            self.assertEqual(s2["slot"]["version"], 3)
+            self.assertEqual(s2["slot"]["value"], 48)
+
+            # 4d. Soft presence locks (5-min TTL, other-holder visibility, chapter active_locks, TTL expiry, sendBeacon release)
+            st_p1, p1 = _req(
+                "POST",
+                f"/api/projects/{pid}/blocks/blk_ch01_1/presence",
+                {"holder_id": "u_alice", "holder_name": "李工"},
+            )
+            self.assertEqual(st_p1, 200)
+            self.assertTrue(p1["acquired"])
+            self.assertFalse(p1["held_by_other"])
+            self.assertEqual(p1["lock"]["holder_name"], "李工")
+            self.assertEqual(len(p1["active_locks"]), 1)
+
+            # Second user sees Alice's active soft lock without overwriting it
+            st_p2, p2 = _req(
+                "POST",
+                f"/api/projects/{pid}/blocks/blk_ch01_1/presence",
+                {"holder_id": "u_bob", "holder_name": "王工"},
+            )
+            self.assertEqual(st_p2, 200)
+            self.assertFalse(p2["acquired"])
+            self.assertTrue(p2["held_by_other"])
+            self.assertEqual(p2["lock"]["holder_id"], "u_alice")
+
+            # GET /chapters/ch01 exposes active_locks
+            st_ch, ch_res = _req("GET", f"/api/projects/{pid}/chapters/ch01")
+            self.assertEqual(st_ch, 200)
+            self.assertEqual(len(ch_res.get("active_locks") or []), 1)
+            self.assertEqual(ch_res["active_locks"][0]["holder_id"], "u_alice")
+
+            # DELETE releases Alice's lock
+            st_del, del_res = _req("DELETE", f"/api/projects/{pid}/blocks/blk_ch01_1/presence?holder_id=u_alice")
+            self.assertEqual(st_del, 200)
+            self.assertTrue(del_res["released"])
+            self.assertEqual(del_res["active_locks"], [])
+
+            # Expired TTL soft lock is auto-pruned and can be re-acquired by another user
+            st_p3, _ = _req(
+                "POST",
+                f"/api/projects/{pid}/blocks/blk_ch01_1/presence",
+                {"holder_id": "u_bob", "holder_name": "王工", "ttl_seconds": 5},
+            )
+            self.assertEqual(st_p3, 200)
+            with self.db._connect(self.db.project_db_path(pid)) as conn:
+                conn.execute("UPDATE soft_locks SET expires_at = '2020-01-01T00:00:00Z' WHERE block_id = 'blk_ch01_1'")
+            self.assertEqual(self.db.list_active_soft_locks(pid), [])
+            st_p4, p4 = _req(
+                "POST",
+                f"/api/projects/{pid}/blocks/blk_ch01_1/presence",
+                {"holder_id": "u_alice", "holder_name": "李工"},
+            )
+            self.assertEqual(st_p4, 200)
+            self.assertTrue(p4["acquired"])
+
+            # sendBeacon-compatible POST release
+            st_pb, pb = _req(
+                "POST",
+                f"/api/projects/{pid}/blocks/blk_ch01_1/presence",
+                {"holder_id": "u_alice", "action": "release"},
+            )
+            self.assertEqual(st_pb, 200)
+            self.assertTrue(pb["released"])
+            self.assertEqual(pb["active_locks"], [])
+
+            # 4e. [R-Q-01]/[R-Q-04] 100+ Chinese-char filename upload 201 + ../../ traversal stripping
+            long_cn_name = ("超长中文项目提资方案说明文档测试" * 7) + ".txt"  # 112 chars -> 340 UTF-8 bytes!
+            self.assertGreater(len(long_cn_name.encode("utf-8")), 300)
+            sample_txt = base64.b64encode("总用地面积 25000 平方米，办学规模 48 班。".encode("utf-8")).decode("ascii")
+            st_u1, u1 = _req(
+                "POST",
+                f"/api/projects/{pid}/files/upload",
+                {"filename": long_cn_name, "content_base64": sample_txt},
+            )
+            self.assertEqual(st_u1, 201)
+            stored1 = Path(u1["file"]["stored_path"])
+            self.assertTrue(stored1.is_file())
+            self.assertLessEqual(len(stored1.name.encode("utf-8")), 220)
+
+            st_u2, u2 = _req(
+                "POST",
+                f"/api/projects/{pid}/files/upload",
+                {"filename": "../../etc/passwd.txt", "content_base64": sample_txt},
+            )
+            self.assertEqual(st_u2, 201)
+            self.assertEqual(u2["file"]["filename"], "passwd.txt")
+            stored2 = Path(u2["file"]["stored_path"]).resolve()
+            self.assertEqual(stored2.parent, self.db.project_uploads_dir(pid).resolve())
+            self.assertNotIn("..", stored2.name)
+
+            # 4f. [D-08] Wave mutex 409 JOB_ALREADY_RUNNING + startup zombie wave recovery
+            running_job = self.db.create_wave_job(pid, [{"chapter_id": "ch01", "wave": 1, "status": "running"}])
+            self.assertEqual(running_job["status"], "running")
+            st_w_dup, w_dup = _req("POST", f"/api/projects/{pid}/ai/waves/start", {"mode": "full"})
+            self.assertEqual(st_w_dup, 409)
+            self.assertEqual(w_dup.get("code"), "JOB_ALREADY_RUNNING")
+            self.assertEqual(w_dup["job"]["id"], running_job["id"])
+
+            # Restarting WorkbenchApp recovers zombie running wave -> interrupted
+            WorkbenchApp(self.cfg, ai_engine=self.ai, auto_seed_demo=False)
+            latest_after_boot = self.db.get_latest_wave_job(pid)
+            self.assertIsNotNone(latest_after_boot)
+            assert latest_after_boot is not None
+            self.assertEqual(latest_after_boot["status"], "interrupted")
+
+            # After recovery, starting a new wave succeeds (202)
+            st_w_ok, _ = _req("POST", f"/api/projects/{pid}/ai/waves/start", {"mode": "full"})
+            self.assertEqual(st_w_ok, 202)
+
+            # 4g. Security mode floor enforcement (400 SECURITY_FLOOR_VIOLATION) + outbound audit logs
+            st_sm0, sm0 = _req("GET", "/api/system/security-mode")
+            self.assertEqual(st_sm0, 200)
+            self.assertEqual(sm0["security_mode"], "cloud_sanitized")
+            self.assertEqual(sm0["system_floor"], "cloud_sanitized")
+
+            st_pm1, pm1 = _req("PATCH", f"/api/projects/{pid}/security-mode", {"security_mode": "private_vpc"})
+            self.assertEqual(st_pm1, 200)
+            self.assertEqual(pm1["security_mode"], "private_vpc")
+
+            # Raise system floor to air_gapped -> project effective mode elevates & downgrade returns 400 SECURITY_FLOOR_VIOLATION
+            st_sm1, sm1 = _req("PATCH", "/api/system/security-mode", {"security_mode": "air_gapped"})
+            self.assertEqual(st_sm1, 200)
+            self.assertEqual(sm1["system_floor"], "air_gapped")
+
+            st_pm2, pm2 = _req("GET", f"/api/projects/{pid}/security-mode")
+            self.assertEqual(st_pm2, 200)
+            self.assertEqual(pm2["security_mode"], "air_gapped")
+            self.assertEqual(pm2["system_floor"], "air_gapped")
+
+            st_pm_bad, pm_bad = _req("PATCH", f"/api/projects/{pid}/security-mode", {"security_mode": "cloud_sanitized"})
+            self.assertEqual(st_pm_bad, 400)
+            self.assertEqual(pm_bad.get("code"), "SECURITY_FLOOR_VIOLATION")
+            self.assertEqual(pm_bad.get("system_floor"), "air_gapped")
+
+            # Record outbound audit log using query_sanitizer.py field contract & verify GET returns it
+            self.db.record_outbound_audit(
+                {
+                    "project_id": pid,
+                    "actor": "system",
+                    "security_mode": "air_gapped",
+                    "target_service": "tavily",
+                    "raw_query_hash": "a" * 64,
+                    "sanitized_query": "北京 中小学 绿建三星 政策",
+                    "stripped_count": 2,
+                    "stripped_categories": ["project_name", "exact_amount"],
+                    "allowed": False,
+                    "reason": "AIR_GAPPED_BLOCKED",
+                }
+            )
+            st_pm3, pm3 = _req("GET", f"/api/projects/{pid}/security-mode")
+            self.assertEqual(st_pm3, 200)
+            self.assertGreaterEqual(pm3["audit_logs_count"], 1)
+            self.assertEqual(pm3["recent_audits"][0]["sanitized_query"], "北京 中小学 绿建三星 政策")
+            self.assertTrue(pm3["recent_audits"][0]["blocked"])
+            self.assertFalse(pm3["recent_audits"][0]["allowed"])
+            self.assertEqual(pm3["recent_audits"][0]["stripped_count"], 2)
+
+            # 4h. [D-09] Unexpected server exception returns sanitized 500 with request_id (zero internal path leak)
+            orig_list_packs = server.app.db.list_packs
+
+            def _boom() -> List[Dict[str, Any]]:
+                raise RuntimeError("/internal/secret/stack/boom_token_999")
+
+            server.app.db.list_packs = _boom  # type: ignore[method-assign]
+            try:
+                st_500, res_500 = _req("GET", "/api/packs")
+            finally:
+                server.app.db.list_packs = orig_list_packs  # type: ignore[method-assign]
+            self.assertEqual(st_500, 500)
+            self.assertEqual(res_500.get("code"), "INTERNAL_ERROR")
+            self.assertTrue(str(res_500.get("request_id") or "").startswith("req_"))
+            self.assertNotIn("boom_token_999", json.dumps(res_500, ensure_ascii=False))
+            self.assertNotIn("/internal/secret", json.dumps(res_500, ensure_ascii=False))
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        # 5. #4 SIGTERM non-deadlock test: real backend.server subprocess exits cleanly < 2.0s on SIGTERM
+        sig_root = Path(tempfile.mkdtemp(prefix="w1212_sigterm_"))
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.bind(("127.0.0.1", 0))
+                free_port = s.getsockname()[1]
+            env = dict(os.environ)
+            env.update(
+                {
+                    "W1212_HOST": "127.0.0.1",
+                    "W1212_PORT": str(free_port),
+                    "W1212_DATA_DIR": str(sig_root / "workbench"),
+                    "W1212_PROJECTS_DIR": str(sig_root / "projects"),
+                    "W1212_PACKS_DIR": str(_REPO_ROOT / "packs"),
+                    "W1212_STATIC_DIR": str(_REPO_ROOT / "frontend"),
+                }
+            )
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "backend.server"],
+                cwd=str(_REPO_ROOT),
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            try:
+                ready = False
+                deadline = time.monotonic() + 10.0
+                while time.monotonic() < deadline:
+                    if proc.poll() is not None:
+                        break
+                    try:
+                        with urllib.request.urlopen(f"http://127.0.0.1:{free_port}/api/health", timeout=1.0) as r:
+                            if r.status == 200:
+                                ready = True
+                                break
+                    except Exception:
+                        time.sleep(0.1)
+                self.assertTrue(ready, "Subprocess backend.server did not become healthy in time")
+                t0 = time.monotonic()
+                proc.terminate()
+                rc = proc.wait(timeout=3.0)
+                elapsed = time.monotonic() - t0
+                self.assertEqual(rc, 0, f"Expected clean exit 0 on SIGTERM, got {rc}")
+                self.assertLess(elapsed, 2.0, f"SIGTERM shutdown took too long ({elapsed:.2f}s)")
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=2.0)
+                if proc.stdout:
+                    proc.stdout.close()
+                if proc.stderr:
+                    proc.stderr.close()
+        finally:
+            shutil.rmtree(sig_root, ignore_errors=True)
 
     @staticmethod
     def _make_commented_docx(

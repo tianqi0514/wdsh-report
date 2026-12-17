@@ -302,11 +302,15 @@ from pathlib import Path
 ARGS = json.loads(sys.argv[1])
 AUTH_USER = globals().get("_INJECTED_AUTH_USER", "")
 AUTH_PASS = globals().get("_INJECTED_AUTH_PASS", "")
+MODE = str(ARGS.get("mode") or "deploy")
 PLUGIN_NAME = ARGS["plugin_name"]
-TGZ_PATH = Path(ARGS["remote_tgz"])
-TGZ_SHA256 = ARGS["tgz_sha256"]
+TGZ_PATH = Path(ARGS["remote_tgz"]) if ARGS.get("remote_tgz") else Path("/nonexistent")
+TGZ_SHA256 = str(ARGS.get("tgz_sha256") or "")
 OPS_DIR = Path(ARGS["ops_dir"])
+OPS_BASE = Path(ARGS.get("ops_base") or "/data/kenlin/operations/1212zz-workbench-deploy")
 STAGE_ROOT = Path(ARGS["stage_root"])
+KEEP_RELEASES = int(ARGS.get("keep_releases", 5))
+ROLLBACK_TARGET = str(ARGS.get("rollback_target") or "").strip()
 DRY_RUN = bool(ARGS.get("dry_run"))
 SKIP_RESTART = bool(ARGS.get("skip_restart"))
 FORCE_RESTART = bool(ARGS.get("force_restart"))
@@ -325,7 +329,129 @@ from platform_api import Platform
 
 
 def sha_file(p: Path) -> str:
-    return hashlib.sha256(p.read_bytes()).hexdigest()
+    h = hashlib.sha256()
+    with p.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def safe_extract_tgz(tgz_path: Path, dest_dir: Path) -> Path:
+    """Safely extract npm-style tarball verifying zero path traversal or escaping symlinks."""
+    dest_root = dest_dir.resolve()
+    with tarfile.open(tgz_path, "r:gz") as tf:
+        members = tf.getmembers()
+        for m in members:
+            m_name = m.name.lstrip("./")
+            if m.name.startswith("/") or ".." in Path(m.name).parts:
+                raise RuntimeError(f"Unsafe tar path detected: {m.name}")
+            if m.issym() or m.islnk():
+                raise RuntimeError(f"Unexpected symlink/hardlink in plugin tarball: {m.name}")
+            target = (dest_root / m_name).resolve()
+            if target != dest_root and dest_root not in target.parents:
+                raise RuntimeError(f"Tar entry escapes staging directory: {m.name}")
+        tf.extractall(dest_root)
+    pkg_dir = dest_root / "package"
+    if not (pkg_dir / "package.json").is_file():
+        raise RuntimeError(f"Extracted tarball missing package/package.json: {tgz_path}")
+    return pkg_dir
+
+
+def prune_old_releases(keep_count: int, current_ops_dir: Path) -> dict:
+    """Keep the newest `keep_count` staged tarballs and timestamped ops dirs (never pruning current_ops_dir)."""
+    result = {"keep": keep_count, "removed_stage_tgz": [], "removed_ops_dirs": []}
+    if keep_count <= 0:
+        return result
+
+    ts_re = re.compile(r"^\d{8}T\d{6}Z$")
+
+    if STAGE_ROOT.is_dir():
+        prefix = f"{PLUGIN_NAME}-"
+        tgz_files = sorted(
+            [
+                p for p in STAGE_ROOT.iterdir()
+                if p.is_file() and p.name.startswith(prefix) and p.name.endswith(".tgz")
+            ],
+            key=lambda p: (p.name, p.stat().st_mtime),
+            reverse=True,
+        )
+        for old_tgz in tgz_files[keep_count:]:
+            if old_tgz.resolve() == TGZ_PATH.resolve():
+                continue
+            try:
+                old_tgz.unlink()
+                result["removed_stage_tgz"].append(old_tgz.name)
+            except Exception:
+                pass
+
+    if OPS_BASE.is_dir():
+        cur_resolved = current_ops_dir.resolve()
+        ops_dirs = sorted(
+            [p for p in OPS_BASE.iterdir() if p.is_dir() and ts_re.match(p.name)],
+            key=lambda p: p.name,
+            reverse=True,
+        )
+        kept = 0
+        for d in ops_dirs:
+            if d.resolve() == cur_resolved:
+                kept += 1
+                continue
+            if kept < keep_count:
+                kept += 1
+                continue
+            try:
+                shutil.rmtree(d)
+                result["removed_ops_dirs"].append(d.name)
+            except Exception:
+                pass
+
+    return result
+
+
+def resolve_rollback_ops_dir(target: str) -> Path:
+    """Resolve --rollback target ('latest', bare timestamp, or full path under OPS_BASE)."""
+    ts_re = re.compile(r"^\d{8}T\d{6}Z$")
+    if not target:
+        raise RuntimeError("Missing rollback target ops_dir")
+    if target == "latest":
+        if not OPS_BASE.is_dir():
+            raise RuntimeError(f"Ops base directory does not exist: {OPS_BASE}")
+        cands = sorted(
+            [
+                p for p in OPS_BASE.iterdir()
+                if p.is_dir() and ts_re.match(p.name) and (p / "package.json.bak").is_file()
+            ],
+            key=lambda p: p.name,
+            reverse=True,
+        )
+        if not cands:
+            raise RuntimeError(f"No ops directory with package.json.bak found under {OPS_BASE}")
+        return cands[0].resolve()
+    p = Path(target)
+    if not p.is_absolute():
+        p = OPS_BASE / target
+    p = p.resolve()
+    if not p.is_dir():
+        raise RuntimeError(f"Rollback ops_dir not found: {p}")
+    return p
+
+
+def parse_plugin_archive_from_pkg(pkg_data: dict) -> tuple:
+    """Return (archive_path_on_host, expected_sha256) referenced by dependencies[PLUGIN_NAME]."""
+    dep = str((pkg_data.get("dependencies") or {}).get(PLUGIN_NAME) or "").strip()
+    if not dep:
+        raise RuntimeError(f"Backup package.json does not contain dependencies['{PLUGIN_NAME}']; refusing blind rollback.")
+    m = re.search(r"\.workdsh-workbench-archives/([0-9a-fA-F]{64})\.tgz$", dep)
+    if not m:
+        raise RuntimeError(f"Unsupported dependency archive path in backup package.json: {dep}")
+    sha = m.group(1).lower()
+    host_archive = ARCHIVES_DIR / f"{sha}.tgz"
+    if not host_archive.is_file():
+        raise RuntimeError(f"Previous archive missing in .workdsh-workbench-archives: {host_archive}")
+    actual_sha = sha_file(host_archive)
+    if actual_sha != sha:
+        raise RuntimeError(f"Archive SHA-256 mismatch for {host_archive}: expected {sha}, got {actual_sha}")
+    return host_archive, sha
 
 
 def active_sessions() -> list:
@@ -560,7 +686,174 @@ def verify_workbench_http(timeout_s: int = 75) -> dict:
     }
 
 
+def run_rollback() -> None:
+    target_ops = resolve_rollback_ops_dir(ROLLBACK_TARGET)
+    backup_pkg = target_ops / "package.json.bak"
+    if not backup_pkg.is_file():
+        raise RuntimeError(f"Rollback backup file missing: {backup_pkg}")
+
+    backup_pkg_data = json.loads(backup_pkg.read_text(encoding="utf-8"))
+    target_archive, target_sha = parse_plugin_archive_from_pkg(backup_pkg_data)
+
+    # Peek restored plugin version inside the target archive
+    restored_version = "unknown"
+    with tarfile.open(target_archive, "r:gz") as tf:
+        try:
+            mf = tf.extractfile("package/package.json")
+            if mf is not None:
+                restored_version = str((json.loads(mf.read().decode("utf-8")) or {}).get("version") or "unknown")
+        except Exception:
+            pass
+
+    cred_before = sha_file(CRED_FILE)
+    pkg_before = sha_file(PKG_JSON)
+
+    rb_audit_dir = target_ops / f"rollback-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
+    rb_audit_dir.mkdir(parents=True, exist_ok=True)
+    pre_pkg_bak = rb_audit_dir / "pre_rollback_package.json.bak"
+    shutil.copy2(PKG_JSON, pre_pkg_bak)
+    os.chmod(pre_pkg_bak, 0o600)
+
+    pre_snap = run_snapshot(rb_audit_dir / "pre_rollback_snapshot.json")
+    running_sessions = active_sessions()
+    if running_sessions and not FORCE_RESTART:
+        raise RuntimeError(f"Active DSH sessions running ({len(running_sessions)}); aborting safe rollback.")
+
+    if DRY_RUN:
+        print(json.dumps({
+            "mode": "rollback",
+            "dry_run": True,
+            "rollback_ops_dir": str(target_ops),
+            "target_archive": str(target_archive),
+            "target_sha256": target_sha,
+            "target_version": restored_version,
+            "current_pkg_sha256": pkg_before,
+            "cred_sha256": cred_before,
+            "active_sessions": len(running_sessions),
+            "pre_apps_count": len(pre_snap.get("apps", {})),
+            "pre_connectors_count": len(pre_snap.get("connectors", {})),
+        }, ensure_ascii=False, indent=2))
+        return
+
+    # 1. Stage-extract previous plugin archive cleanly before stopping container
+    stage_tmp = NODE_MODULES / f".{PLUGIN_NAME}.rb-stage.{os.getpid()}"
+    prev_live_bak = NODE_MODULES / f".{PLUGIN_NAME}.rb-prev.{os.getpid()}"
+    live_mod_dir = NODE_MODULES / PLUGIN_NAME
+    if stage_tmp.exists():
+        shutil.rmtree(stage_tmp)
+    if prev_live_bak.exists():
+        shutil.rmtree(prev_live_bak)
+    stage_tmp.mkdir(parents=True, mode=0o700)
+    extracted_pkg = safe_extract_tgz(target_archive, stage_tmp)
+    os.chmod(extracted_pkg, 0o700)
+
+    # 2. Stop container cleanly -> atomically swap node_modules & package.json -> start container
+    subprocess.run(["docker", "stop", "-t", "35", "kenlin-dsh"], check=True, stdout=subprocess.DEVNULL, timeout=120)
+    swapped_dir = False
+    swapped_pkg = False
+    try:
+        if live_mod_dir.exists():
+            live_mod_dir.rename(prev_live_bak)
+        extracted_pkg.rename(live_mod_dir)
+        swapped_dir = True
+
+        tmp_pkg = PROFILE_DIR / f".package.json.rb.{os.getpid()}"
+        shutil.copy2(backup_pkg, tmp_pkg)
+        os.chmod(tmp_pkg, 0o600)
+        tmp_pkg.replace(PKG_JSON)
+        swapped_pkg = True
+
+        subprocess.run(["docker", "start", "kenlin-dsh"], check=True, stdout=subprocess.DEVNULL, timeout=120)
+        health_state = wait_container_healthy(timeout_s=210)
+    except BaseException:
+        # Emergency revert to pre-rollback state if swap/start failed
+        subprocess.run(["docker", "stop", "-t", "35", "kenlin-dsh"], check=False, stdout=subprocess.DEVNULL)
+        if swapped_dir and prev_live_bak.exists():
+            if live_mod_dir.exists():
+                shutil.rmtree(live_mod_dir, ignore_errors=True)
+            prev_live_bak.rename(live_mod_dir)
+        if swapped_pkg and pre_pkg_bak.is_file():
+            tmp_rev = PROFILE_DIR / f".package.json.rev.{os.getpid()}"
+            shutil.copy2(pre_pkg_bak, tmp_rev)
+            os.chmod(tmp_rev, 0o600)
+            tmp_rev.replace(PKG_JSON)
+        shutil.rmtree(stage_tmp, ignore_errors=True)
+        subprocess.run(["docker", "start", "kenlin-dsh"], check=False, stdout=subprocess.DEVNULL)
+        raise
+    finally:
+        shutil.rmtree(stage_tmp, ignore_errors=True)
+        shutil.rmtree(prev_live_bak, ignore_errors=True)
+
+    # 3. Verify HTTP health (/api/health + auth-gateway) and zero regression across all apps & connectors
+    http_check = verify_workbench_http(timeout_s=75)
+    post_snap = run_snapshot(rb_audit_dir / "post_rollback_snapshot.json")
+    cred_after = sha_file(CRED_FILE)
+    if cred_after != cred_before:
+        raise RuntimeError("SECURITY REGRESSION: .credentials.yaml digest changed during rollback!")
+
+    pre_apps = pre_snap.get("apps", {})
+    post_apps = post_snap.get("apps", {})
+    app_regressions = []
+    for app_name, prev_val in pre_apps.items():
+        if app_name == PLUGIN_NAME:
+            continue
+        if post_apps.get(app_name) != prev_val:
+            app_regressions.append({"app": app_name, "before": prev_val, "after": post_apps.get(app_name)})
+
+    pre_conn = pre_snap.get("connectors", {})
+    post_conn = post_snap.get("connectors", {})
+    conn_regressions = []
+    for cid, prev_val in pre_conn.items():
+        if post_conn.get(cid) != prev_val:
+            conn_regressions.append({"connector": cid, "before": prev_val, "after": post_conn.get(cid)})
+
+    post_plugin_entry = post_apps.get(PLUGIN_NAME)
+    version_restored = (
+        isinstance(post_plugin_entry, list)
+        and len(post_plugin_entry) >= 2
+        and str(post_plugin_entry[0]) == restored_version
+        and str(post_plugin_entry[1]).lower() == target_sha
+    )
+
+    receipt = {
+        "mode": "rollback",
+        "ok": (
+            not app_regressions
+            and not conn_regressions
+            and PLUGIN_NAME in post_apps
+            and version_restored
+            and cred_after == cred_before
+        ),
+        "plugin": PLUGIN_NAME,
+        "rollback_ops_dir": str(target_ops),
+        "rollback_audit_dir": str(rb_audit_dir),
+        "restored_version": restored_version,
+        "restored_archive_sha256": target_sha,
+        "version_restored_verified": version_restored,
+        "container_health": health_state,
+        "credentials_unchanged": cred_after == cred_before,
+        "credentials_digest": cred_after,
+        "pre_apps_count": len(pre_apps),
+        "post_apps_count": len(post_apps),
+        "plugin_snapshot_entry": post_plugin_entry,
+        "app_regressions": app_regressions,
+        "connectors_count": len(post_conn),
+        "connector_regressions": conn_regressions,
+        "http_verification": http_check,
+    }
+    (rb_audit_dir / "rollback_receipt.json").write_text(
+        json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    print(json.dumps(receipt, ensure_ascii=False, indent=2))
+    if not receipt["ok"]:
+        sys.exit(2)
+
+
 def main() -> None:
+    if MODE == "rollback":
+        run_rollback()
+        return
+
     OPS_DIR.mkdir(parents=True, exist_ok=True)
     cred_before = sha_file(CRED_FILE)
     pkg_before = sha_file(PKG_JSON)
@@ -887,6 +1180,8 @@ def main() -> None:
         "connector_regressions": conn_regressions,
         "http_verification": http_check,
     }
+    if receipt["ok"]:
+        receipt["cleanup"] = prune_old_releases(KEEP_RELEASES, OPS_DIR)
     (OPS_DIR / "deploy_receipt.json").write_text(
         json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
@@ -902,7 +1197,7 @@ if __name__ == "__main__":
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Package and safely deploy workdsh-plugin-1212zz-writing to a WorkDSH host (:8888)"
+        description="Package, deploy, and safely roll back workdsh-plugin-1212zz-writing on a WorkDSH host (:8888)"
     )
     parser.add_argument("--host", default=DEFAULT_HOST, help="Target WorkDSH host IP/hostname (or set W1212_SSH_HOST env)")
     parser.add_argument("--user", default=DEFAULT_USER, help="SSH username (or set W1212_SSH_USER env, default: root)")
@@ -911,10 +1206,26 @@ def main() -> int:
     parser.add_argument("--auth-password", default=DEFAULT_AUTH_PASS, help="Optional kenlin-auth-gateway password for E2E login probe (or W1212_AUTH_PASS / AUTH_BOOTSTRAP_PASSWORD)")
     parser.add_argument("--version", default=None, help="Override plugin package version for updates (e.g. 0.6.1)")
     parser.add_argument("--package-only", action="store_true", help="Only build & validate local bundle")
+    parser.add_argument(
+        "--rollback",
+        metavar="OPS_DIR",
+        default=None,
+        help="Roll back to the pre-cutover plugin archived in OPS_DIR (full path, YYYYMMDDTHHMMSSZ timestamp, or 'latest')",
+    )
+    parser.add_argument(
+        "--keep-releases",
+        type=int,
+        default=5,
+        help="After a successful deploy, retain only the newest N staged tarballs and ops dirs (default: 5; 0 disables pruning)",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Run remote backup/snapshot/session check without mutating")
     parser.add_argument("--skip-restart", action="store_true", help="Install files without restarting container")
     parser.add_argument("--force-restart", action="store_true", help="Restart even if active sessions exist")
     args = parser.parse_args()
+
+    if args.rollback and args.package_only:
+        print("[ERROR] --rollback and --package-only cannot be used together.", file=sys.stderr)
+        return 2
 
     if not args.package_only and not str(args.host or "").strip():
         print(
@@ -923,6 +1234,43 @@ def main() -> int:
             file=sys.stderr,
         )
         return 2
+
+    if args.rollback:
+        ssh = SSHClient(args.host, args.user, args.password)
+        print(f"[1/2] Executing remote rollback on {args.host} from ops_dir={args.rollback}...")
+        payload = json.dumps(
+            {
+                "mode": "rollback",
+                "plugin_name": PLUGIN_NAME,
+                "ops_dir": REMOTE_OPS_BASE,
+                "ops_base": REMOTE_OPS_BASE,
+                "stage_root": REMOTE_STAGE_ROOT,
+                "rollback_target": args.rollback,
+                "dry_run": args.dry_run,
+                "force_restart": args.force_restart,
+            },
+            ensure_ascii=False,
+        )
+        remote_cmd = f"python3 - {shlex.quote(payload)}"
+        stdin_preamble = (
+            f"_INJECTED_AUTH_USER = {json.dumps(args.auth_user or '')}\n"
+            f"_INJECTED_AUTH_PASS = {json.dumps(args.auth_password or '')}\n"
+        )
+        output = ssh.run(remote_cmd, stdin_text=stdin_preamble + REMOTE_DEPLOY_HELPER, timeout=420)
+        print("[2/2] Remote rollback receipt:")
+        print(output.strip())
+
+        raw_json = output.strip()
+        start_brace = raw_json.find("{")
+        if start_brace > 0:
+            raw_json = raw_json[start_brace:]
+        receipt = json.loads(raw_json)
+        if not args.dry_run and not receipt.get("ok"):
+            print("[ERROR] Rollback verification reported regressions!", file=sys.stderr)
+            return 2
+
+        print("[DONE] 1212zz-可研智写工作台 rollback & zero-regression check PASSED.")
+        return 0
 
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     with tempfile.TemporaryDirectory(prefix="w1212-deploy-") as tmp:
@@ -949,11 +1297,14 @@ def main() -> int:
         print(f"[3/4] Running remote backup, snapshot, install & verification ({ops_dir})...")
         payload = json.dumps(
             {
+                "mode": "deploy",
                 "plugin_name": PLUGIN_NAME,
                 "remote_tgz": remote_tgz,
                 "tgz_sha256": bundle["tgz_sha256"],
                 "ops_dir": ops_dir,
+                "ops_base": REMOTE_OPS_BASE,
                 "stage_root": REMOTE_STAGE_ROOT,
+                "keep_releases": max(0, int(args.keep_releases)),
                 "dry_run": args.dry_run,
                 "skip_restart": args.skip_restart,
                 "force_restart": args.force_restart,

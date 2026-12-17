@@ -1,0 +1,18 @@
+[Unit]
+Description=1212zz-可研智写工作台 Daily SQLite Hot Backup & Asset Archival
+After=docker.service local-fs.target
+
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+TimeoutStartSec=900
+# Optional host-specific overrides (W1212_DATA_ROOT, W1212_BACKUP_ROOT, W1212_RETENTION_DAYS)
+EnvironmentFile=-/etc/default/kenlin-1212zz-backup
+# Install deploy/backup_8888.sh to /usr/local/sbin/kenlin-1212zz-backup.sh (chmod 0750)
+ExecStart=/usr/local/sbin/kenlin-1212zz-backup.sh
+StandardOutput=journal
+StandardError=journal

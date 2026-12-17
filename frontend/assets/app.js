@@ -120,6 +120,22 @@
     preWriteChecklistOpen: false,
     pendingWriteContinuation: null,
     pendingExportGate: null,
+    // M1 F1: anti-loss drafts, failed-save retry, 409 merge, soft presence lock, security mode
+    failedSaves: new Map(),
+    dismissedDrafts: new Set(),
+    draftTimers: {},
+    conflictModalState: null,
+    presenceHolderId: '',
+    presenceHolderName: '本机编辑者',
+    presenceBlockId: null,
+    presenceProjectId: null,
+    presenceHeartbeatTimer: null,
+    presenceLocks: {},
+    securityMode: 'cloud_sanitized',
+    systemSecurityFloor: 'cloud_sanitized',
+    outboundAuditsCount: 0,
+    recentOutboundAudits: [],
+    settingsPendingSecurityMode: null,
   };
 
   /* ==================== UTILITIES & API CLIENT ==================== */
@@ -339,7 +355,678 @@
     }
   }
 
+  /* ==================== M1 F1: ANTI-LOSS DRAFTS, 409 MERGE, PRESENCE & SECURITY ==================== */
+
+  const DRAFT_KEY_PREFIX = 'w1212_draft:';
+  const SECURITY_MODE_RANK = { cloud_sanitized: 0, private_vpc: 1, air_gapped: 2 };
+  const SECURITY_MODE_META = {
+    cloud_sanitized: {
+      label: '脱敏联网',
+      shortLabel: '脱敏联网',
+      pillCls: 'ok',
+      desc: '公网检索自动剥离项目名/地块/投资额并留存审计日志',
+    },
+    private_vpc: {
+      label: '政企专网',
+      shortLabel: '政企专网',
+      pillCls: 'warn',
+      desc: '私有化大模型 + 仅限政府与标准官方白名单域名脱敏查询',
+    },
+    air_gapped: {
+      label: '涉密内网',
+      shortLabel: '涉密内网',
+      pillCls: 'green',
+      desc: '100% 物理禁用外网检索，仅使用本地三源标准包与私有端点',
+    },
+  };
+
+  function effectiveSecurityMode() {
+    const sys = SECURITY_MODE_META[STATE.systemSecurityFloor] ? STATE.systemSecurityFloor : 'cloud_sanitized';
+    const proj = SECURITY_MODE_META[STATE.securityMode] ? STATE.securityMode : 'cloud_sanitized';
+    return (SECURITY_MODE_RANK[proj] >= SECURITY_MODE_RANK[sys]) ? proj : sys;
+  }
+
+  function draftStorageKey(projectId, blockId) {
+    return `${DRAFT_KEY_PREFIX}${projectId}:${blockId}`;
+  }
+
+  function saveLocalBlockDraft(projectId, blockId, html, baseVersion, title) {
+    if (!projectId || !blockId || typeof html !== 'string') return;
+    try {
+      localStorage.setItem(draftStorageKey(projectId, blockId), JSON.stringify({
+        html,
+        base_version: typeof baseVersion === 'number' ? baseVersion : null,
+        title: title || '',
+        saved_at: new Date().toISOString(),
+      }));
+    } catch (_) {}
+  }
+
+  function getLocalBlockDraft(projectId, blockId) {
+    if (!projectId || !blockId) return null;
+    try {
+      const raw = localStorage.getItem(draftStorageKey(projectId, blockId));
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return (parsed && typeof parsed.html === 'string') ? parsed : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function clearLocalBlockDraft(projectId, blockId) {
+    if (!projectId || !blockId) return;
+    try { localStorage.removeItem(draftStorageKey(projectId, blockId)); } catch (_) {}
+    if (STATE.draftTimers[blockId]) {
+      clearTimeout(STATE.draftTimers[blockId]);
+      delete STATE.draftTimers[blockId];
+    }
+  }
+
+  function getCurrentBlockLiveHtml(blockId) {
+    if (isPlateModeEnabled() && window.PlateBlockBridge && typeof window.PlateBlockBridge.getHtml === 'function') {
+      try {
+        const h = window.PlateBlockBridge.getHtml(blockId);
+        if (typeof h === 'string') return h;
+      } catch (_) {}
+    }
+    const el = $(`block-body-${blockId}`);
+    if (el && el.getAttribute('contenteditable') === 'true') {
+      return sanitizeBlockHtmlForSave(el.innerHTML);
+    }
+    return null;
+  }
+
+  function scheduleLocalBlockDraft(projectId, blockId) {
+    const pid = projectId || STATE.projectId;
+    if (!pid || !blockId) return;
+    if (STATE.draftTimers[blockId]) clearTimeout(STATE.draftTimers[blockId]);
+    STATE.draftTimers[blockId] = setTimeout(() => {
+      delete STATE.draftTimers[blockId];
+      const liveHtml = getCurrentBlockLiveHtml(blockId);
+      if (typeof liveHtml !== 'string') return;
+      const blk = STATE.blocks.find((b) => b.id === blockId);
+      const serverHtml = (blk && blk.html_content) || '';
+      if (liveHtml === serverHtml) return;
+      saveLocalBlockDraft(pid, blockId, liveHtml, blk ? blk.version : null, blk ? blk.title : '');
+    }, 500);
+  }
+
+  function getRecoverableLocalDraft(projectId, block) {
+    if (!projectId || !block || !block.id || block.is_collapsed) return null;
+    const dk = `${projectId}:${block.id}`;
+    if (STATE.dismissedDrafts.has(dk)) return null;
+    const draft = getLocalBlockDraft(projectId, block.id);
+    if (!draft || !draft.html) return null;
+    const serverHtml = String(block.html_content || '').trim();
+    if (String(draft.html).trim() === serverHtml) {
+      clearLocalBlockDraft(projectId, block.id);
+      return null;
+    }
+    return draft;
+  }
+
+  function formatShortTime(isoStr) {
+    if (!isoStr) return '';
+    try {
+      const d = new Date(isoStr);
+      if (Number.isNaN(d.getTime())) return '';
+      const hh = String(d.getHours()).padStart(2, '0');
+      const mm = String(d.getMinutes()).padStart(2, '0');
+      return `${hh}:${mm}`;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function renderLocalDraftBanner(block) {
+    const draft = getRecoverableLocalDraft(STATE.projectId, block);
+    if (!draft) return '';
+    const t = formatShortTime(draft.saved_at);
+    return `
+      <div class="local-draft-banner" id="draft-banner-${escAttr(block.id)}" contenteditable="false" onclick="event.stopPropagation()">
+        <span>💾 检测到上次未同步的本地草稿${t ? `（${escHtml(t)}）` : ''}，可一键恢复并保存</span>
+        <span class="local-draft-banner-actions">
+          <button type="button" class="btn btn-xs btn-slate" onclick="restoreLocalBlockDraft('${escJsArg(block.id)}')">恢复草稿</button>
+          <button type="button" class="btn btn-xs" onclick="dismissLocalBlockDraft('${escJsArg(block.id)}')">丢弃</button>
+        </span>
+      </div>`;
+  }
+
+  async function restoreLocalBlockDraft(blockId) {
+    const pid = STATE.projectId;
+    const draft = getLocalBlockDraft(pid, blockId);
+    const blk = STATE.blocks.find((b) => b.id === blockId);
+    if (!draft || !blk) {
+      toast('未找到可恢复的本地草稿');
+      return;
+    }
+    const body = { html_content: draft.html, locked: Boolean(blk.locked) };
+    if (typeof blk.version === 'number') body.base_version = blk.version;
+    try {
+      const res = await apiFetch(projApi(`blocks/${encodeURIComponent(blockId)}`), {
+        method: 'PATCH',
+        body,
+      });
+      if (res && res.block) replaceLocalBlock(res.block);
+      clearLocalBlockDraft(pid, blockId);
+      STATE.failedSaves.delete(blockId);
+      STATE.userEditedBlocks.delete(blockId);
+      STATE.dirtySnapshots[blockId] = draft.html;
+      renderSaveRetryBar();
+      renderEditor();
+      toast('✓ 已恢复本地草稿并同步保存');
+    } catch (err) {
+      if (isVersionConflictError(err)) {
+        openConflictMergeModal({
+          kind: 'block',
+          projectId: pid,
+          blockId,
+          blockTitle: blk.title || '正文段落',
+          myHtml: draft.html,
+          locked: Boolean(blk.locked),
+          payload: err.payload || {},
+        });
+      } else {
+        toast(`恢复草稿保存失败：${err.message}`, 3800);
+      }
+    }
+  }
+
+  function dismissLocalBlockDraft(blockId) {
+    const pid = STATE.projectId;
+    clearLocalBlockDraft(pid, blockId);
+    STATE.dismissedDrafts.add(`${pid}:${blockId}`);
+    $(`draft-banner-${blockId}`)?.remove();
+    toast('已清除该段本地草稿');
+  }
+
+  function renderSaveRetryBar() {
+    const bar = $('save-retry-bar');
+    if (!bar) return;
+    const entries = Array.from(STATE.failedSaves.entries()).filter(([, item]) => item.projectId === STATE.projectId);
+    if (!entries.length) {
+      bar.style.display = 'none';
+      bar.innerHTML = '';
+      return;
+    }
+    const names = entries.slice(0, 2).map(([, it]) => it.title || '正文段落').join('、');
+    bar.style.display = 'flex';
+    bar.innerHTML = `
+      <span>⚠ 有 <strong>${entries.length}</strong> 个段落尚未同步到服务器（${escHtml(names)}${entries.length > 2 ? ' 等' : ''}，已暂存本地防丢）</span>
+      <span class="save-retry-bar-actions">
+        <button type="button" class="btn btn-xs btn-terra" id="btn-retry-failed-saves" onclick="retryFailedSaves()">↻ 立即重试保存</button>
+      </span>`;
+  }
+
+  async function retryFailedSaves() {
+    const entries = Array.from(STATE.failedSaves.entries()).filter(([, item]) => item.projectId === STATE.projectId);
+    if (!entries.length) {
+      renderSaveRetryBar();
+      return;
+    }
+    const btn = $('btn-retry-failed-saves');
+    if (btn) { btn.disabled = true; btn.textContent = '重试中…'; }
+    let okCnt = 0;
+    for (const [bid, item] of entries) {
+      const blk = STATE.blocks.find((b) => b.id === bid);
+      const body = { html_content: item.cleanHtml, locked: Boolean(item.locked) };
+      if (blk && typeof blk.version === 'number') body.base_version = blk.version;
+      try {
+        const res = await apiFetch(
+          `api/projects/${encodeURIComponent(item.projectId)}/blocks/${encodeURIComponent(bid)}`,
+          { method: 'PATCH', body }
+        );
+        STATE.failedSaves.delete(bid);
+        STATE.userEditedBlocks.delete(bid);
+        clearLocalBlockDraft(item.projectId, bid);
+        if (res && res.block) replaceLocalBlock(res.block);
+        okCnt += 1;
+      } catch (err) {
+        if (isVersionConflictError(err)) {
+          STATE.failedSaves.delete(bid);
+          openConflictMergeModal({
+            kind: 'block',
+            projectId: item.projectId,
+            blockId: bid,
+            blockTitle: (blk && blk.title) || item.title || '正文段落',
+            myHtml: item.cleanHtml,
+            locked: Boolean(item.locked),
+            payload: err.payload || {},
+          });
+          break;
+        }
+      }
+    }
+    renderSaveRetryBar();
+    if (okCnt > 0) toast(`✓ 已成功重试保存 ${okCnt} 个段落`);
+    if (STATE.failedSaves.size > 0 && btn) {
+      btn.disabled = false;
+      btn.textContent = '↻ 立即重试保存';
+    }
+  }
+
+  function flushDirtyKeepaliveOnUnload() {
+    const pid = STATE.projectId;
+    if (!pid) return;
+    const dirtyIds = new Set([...Array.from(STATE.userEditedBlocks || []), ...Array.from(STATE.failedSaves.keys())]);
+    dirtyIds.forEach((bid) => {
+      const liveHtml = getCurrentBlockLiveHtml(bid) || (STATE.failedSaves.get(bid) && STATE.failedSaves.get(bid).cleanHtml);
+      if (typeof liveHtml !== 'string') return;
+      const blk = STATE.blocks.find((b) => b.id === bid);
+      saveLocalBlockDraft(pid, bid, liveHtml, blk ? blk.version : null, blk ? blk.title : '');
+      const body = { html_content: liveHtml, locked: Boolean(blk && blk.locked) };
+      if (blk && typeof blk.version === 'number') body.base_version = blk.version;
+      try {
+        fetch(`api/projects/${encodeURIComponent(pid)}/blocks/${encodeURIComponent(bid)}`, {
+          method: 'PATCH',
+          credentials: 'same-origin',
+          keepalive: true,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        }).catch(() => {});
+      } catch (_) {}
+    });
+  }
+
+  function isVersionConflictError(err) {
+    if (!err || err.status !== 409) return false;
+    const p = err.payload || {};
+    return p.code === 'VERSION_CONFLICT' || Boolean(p.server_block || p.server_slot);
+  }
+
+  function isJobAlreadyRunningError(err) {
+    if (!err || err.status !== 409) return false;
+    const p = err.payload || {};
+    return p.code === 'JOB_ALREADY_RUNNING' || /运行中|ALREADY_RUNNING/i.test(String(p.error || p.message || err.message || ''));
+  }
+
+  function stripHtmlToReadable(html) {
+    const tmp = document.createElement('div');
+    tmp.innerHTML = String(html || '');
+    return (tmp.innerText || tmp.textContent || '').trim();
+  }
+
+  function openConflictMergeModal(opts) {
+    const p = (opts && opts.payload) || {};
+    const isSlot = opts.kind === 'slot';
+    const curVer = p.current_version ?? (isSlot ? p.server_slot?.version : p.server_block?.version) ?? '?';
+    const baseVer = p.base_version ?? '?';
+    STATE.conflictModalState = { ...opts, serverVersion: curVer };
+
+    const targetLabel = isSlot
+      ? `工程参数「${opts.slotLabel || opts.slotKey}」`
+      : `正文段落「${opts.blockTitle || '当前段落'}」`;
+    const myDisplay = isSlot
+      ? `${opts.myValue ?? ''}${opts.unit ? ` ${opts.unit}` : ''}`
+      : stripHtmlToReadable(opts.myHtml || '');
+    const serverVal = isSlot
+      ? `${p.server_slot?.value ?? ''}${opts.unit ? ` ${opts.unit}` : ''}`
+      : stripHtmlToReadable((p.server_block && p.server_block.html_content) || '');
+    const serverTime = formatShortTime((p.server_block && p.server_block.updated_at) || (p.server_slot && p.server_slot.updated_at));
+    const diffLines = Array.isArray(p.diff_lines) ? p.diff_lines : [];
+
+    $('modal-title').textContent = `版本冲突合并 · ${targetLabel}`;
+    $('modal-body').innerHTML = `
+      <div class="conflict-merge-banner" id="conflict-merge-banner">
+        <strong>检测到协同编辑冲突：</strong>在您编辑期间，服务器上的${escHtml(targetLabel)}已更新为较新版本（版本 v${escHtml(baseVer)} → v${escHtml(curVer)}${serverTime ? ` · ${escHtml(serverTime)}` : ''}）。系统已为您安全保留本地修改，请选择合并方式：
+      </div>
+      <div class="conflict-merge-grid">
+        <div class="conflict-pane is-mine">
+          <div class="conflict-pane-head">
+            <span>我的本地修改</span>
+            <span class="pill ok">基于 v${escHtml(baseVer)}</span>
+          </div>
+          <div class="conflict-pane-body" id="conflict-mine-body">${escHtml(myDisplay || '（空内容）')}</div>
+        </div>
+        <div class="conflict-pane is-server">
+          <div class="conflict-pane-head">
+            <span>服务器最新版本</span>
+            <span class="pill warn">最新 v${escHtml(curVer)}</span>
+          </div>
+          <div class="conflict-pane-body" id="conflict-server-body">${escHtml(serverVal || '（空内容）')}</div>
+        </div>
+      </div>
+      ${diffLines.length ? `
+        <div class="conflict-diff-box" id="conflict-diff-box">
+          ${diffLines.slice(0, 60).map((ln) => {
+            const s = String(ln || '');
+            const c = s.startsWith('+') ? 'is-add' : (s.startsWith('-') ? 'is-del' : '');
+            return `<span class="conflict-diff-line ${c}">${escHtml(s)}</span>`;
+          }).join('')}
+        </div>` : ''}`;
+
+    $('modal-foot').innerHTML = `
+      <button type="button" class="btn" id="btn-conflict-copy" onclick="copyConflictToClipboard()">复制我的修改后关闭</button>
+      <button type="button" class="btn btn-slate" id="btn-conflict-adopt" onclick="adoptServerConflict()">采纳同事最新版本</button>
+      <button type="button" class="btn btn-terra" id="btn-conflict-overwrite" onclick="forceOverwriteConflict()">以我的版本覆盖保存</button>`;
+    openModal({ wide: true });
+  }
+
+  async function forceOverwriteConflict() {
+    const st = STATE.conflictModalState;
+    if (!st) return;
+    const btn = $('btn-conflict-overwrite');
+    if (btn) { btn.disabled = true; btn.textContent = '覆盖保存中…'; }
+    try {
+      if (st.kind === 'slot') {
+        closeModal();
+        STATE.conflictModalState = null;
+        await updateSlotValue(st.slotKey, st.myValue, { ...(st.extra || {}), base_version: st.serverVersion });
+        return;
+      }
+      const body = { html_content: st.myHtml, locked: Boolean(st.locked) };
+      if (typeof st.serverVersion === 'number') body.base_version = st.serverVersion;
+      const res = await apiFetch(
+        `api/projects/${encodeURIComponent(st.projectId)}/blocks/${encodeURIComponent(st.blockId)}`,
+        { method: 'PATCH', body }
+      );
+      if (res && res.block) replaceLocalBlock(res.block);
+      STATE.dirtySnapshots[st.blockId] = st.myHtml;
+      STATE.userEditedBlocks.delete(st.blockId);
+      STATE.failedSaves.delete(st.blockId);
+      clearLocalBlockDraft(st.projectId, st.blockId);
+      STATE.conflictModalState = null;
+      closeModal();
+      renderSaveRetryBar();
+      renderEditor();
+      toast('✓ 已按最新版本号覆盖保存您的修改');
+    } catch (err) {
+      if (isVersionConflictError(err)) {
+        openConflictMergeModal({ ...st, payload: err.payload || {} });
+      } else {
+        toast(`覆盖保存失败：${err.message}`, 3600);
+        if (btn) { btn.disabled = false; btn.textContent = '以我的版本覆盖保存'; }
+      }
+    }
+  }
+
+  function adoptServerConflict() {
+    const st = STATE.conflictModalState;
+    if (!st) return;
+    const p = st.payload || {};
+    if (st.kind === 'slot') {
+      if (p.server_slot) {
+        STATE.slotMap[st.slotKey] = { ...(STATE.slotMap[st.slotKey] || {}), ...p.server_slot };
+        renderParamsTable();
+        renderFactStrip();
+        renderVitals();
+      }
+    } else if (p.server_block) {
+      replaceLocalBlock(p.server_block);
+      STATE.dirtySnapshots[st.blockId] = p.server_block.html_content || '';
+      STATE.userEditedBlocks.delete(st.blockId);
+      STATE.failedSaves.delete(st.blockId);
+      clearLocalBlockDraft(st.projectId, st.blockId);
+      renderSaveRetryBar();
+      renderEditor();
+    }
+    STATE.conflictModalState = null;
+    closeModal();
+    toast('✓ 已采纳服务器最新版本');
+  }
+
+  async function copyConflictToClipboard() {
+    const st = STATE.conflictModalState;
+    if (!st) { closeModal(); return; }
+    const txt = st.kind === 'slot' ? String(st.myValue ?? '') : stripHtmlToReadable(st.myHtml || '');
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(txt);
+      }
+    } catch (_) {}
+    STATE.conflictModalState = null;
+    closeModal();
+    toast('已复制您的本地修改（原草稿已暂存，可对照手动合并）', 3600);
+  }
+
+  /* ---- 5-Minute Soft Presence Lock ---- */
+  function initPresenceIdentity() {
+    let hid = '';
+    try {
+      hid = sessionStorage.getItem('w1212_presence_holder_id') || '';
+      if (!hid) {
+        hid = `ed_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+        sessionStorage.setItem('w1212_presence_holder_id', hid);
+      }
+    } catch (_) {
+      hid = `ed_${Date.now().toString(36)}`;
+    }
+    STATE.presenceHolderId = hid;
+    fetch('/auth/me', { credentials: 'same-origin' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        const u = data && data.user;
+        if (u && (u.display_name || u.username)) {
+          STATE.presenceHolderName = String(u.display_name || u.username).trim();
+        }
+      })
+      .catch(() => {});
+  }
+
+  function applyPresenceLocksList(activeLocks) {
+    const next = {};
+    if (Array.isArray(activeLocks)) {
+      activeLocks.forEach((lk) => {
+        if (!lk || !lk.block_id) return;
+        if (lk.holder_id && lk.holder_id === STATE.presenceHolderId) return;
+        if (!next[lk.block_id]) next[lk.block_id] = [];
+        next[lk.block_id].push(lk);
+      });
+    }
+    STATE.presenceLocks = next;
+    renderPresencePills();
+  }
+
+  function renderPresencePills() {
+    (STATE.blocks || []).forEach((b) => {
+      const slot = $(`presence-slot-${b.id}`);
+      if (!slot) return;
+      const others = STATE.presenceLocks[b.id] || [];
+      if (!others.length) {
+        slot.innerHTML = '';
+        return;
+      }
+      const names = others.map((o) => o.holder_name || '同事').slice(0, 2).join('、');
+      const exp = others[0] && others[0].expires_at ? `（锁定至 ${formatShortTime(others[0].expires_at)}）` : '';
+      slot.innerHTML = `<span class="presence-pill" title="${escAttr(`${names} 正在编辑本段${exp}，保存时将自动启用版本合并保护`)}"><span class="presence-dot"></span>${escHtml(names)}正在编辑</span>`;
+    });
+  }
+
+  async function acquireBlockPresence(blockId) {
+    const pid = STATE.projectId;
+    if (!pid || !blockId || !STATE.presenceHolderId) return;
+    if (STATE.presenceBlockId && (STATE.presenceBlockId !== blockId || STATE.presenceProjectId !== pid)) {
+      releaseBlockPresence(STATE.presenceProjectId, STATE.presenceBlockId);
+    }
+    STATE.presenceBlockId = blockId;
+    STATE.presenceProjectId = pid;
+    try {
+      const resp = await fetch(
+        `api/projects/${encodeURIComponent(pid)}/blocks/${encodeURIComponent(blockId)}/presence`,
+        {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            holder_id: STATE.presenceHolderId,
+            holder_name: STATE.presenceHolderName || '本机编辑者',
+          }),
+        }
+      );
+      if (resp.ok) {
+        const data = await resp.json().catch(() => null);
+        if (data && Array.isArray(data.active_locks)) {
+          applyPresenceLocksList(data.active_locks);
+        }
+      }
+    } catch (_) {}
+  }
+
+  function releaseBlockPresence(projectId, blockId, useKeepalive = false) {
+    const pid = projectId || STATE.presenceProjectId;
+    const bid = blockId || STATE.presenceBlockId;
+    if (!pid || !bid || !STATE.presenceHolderId) return;
+    if (STATE.presenceProjectId === pid && STATE.presenceBlockId === bid) {
+      STATE.presenceBlockId = null;
+      STATE.presenceProjectId = null;
+    }
+    try {
+      fetch(
+        `api/projects/${encodeURIComponent(pid)}/blocks/${encodeURIComponent(bid)}/presence?holder_id=${encodeURIComponent(STATE.presenceHolderId)}`,
+        {
+          method: 'DELETE',
+          credentials: 'same-origin',
+          keepalive: Boolean(useKeepalive),
+        }
+      ).catch(() => {});
+    } catch (_) {}
+  }
+
+  function startPresenceHeartbeat() {
+    if (STATE.presenceHeartbeatTimer) clearInterval(STATE.presenceHeartbeatTimer);
+    STATE.presenceHeartbeatTimer = setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      if (STATE.view !== 'editor') return;
+      if (STATE.projectId && STATE.presenceBlockId) {
+        acquireBlockPresence(STATE.presenceBlockId);
+      }
+    }, 90000);
+  }
+
+  /* ---- SECURITY_MODE & Outbound Sanitizer Audit Drawer ---- */
+  async function fetchSecurityMode() {
+    if (!STATE.projectId) return null;
+    try {
+      const data = await apiFetch(projApi('security-mode'));
+      if (data) {
+        if (data.security_mode && SECURITY_MODE_META[data.security_mode]) {
+          STATE.securityMode = data.security_mode;
+        }
+        if (data.system_floor && SECURITY_MODE_META[data.system_floor]) {
+          STATE.systemSecurityFloor = data.system_floor;
+        }
+        STATE.outboundAuditsCount = Number(data.audit_logs_count || 0);
+        STATE.recentOutboundAudits = Array.isArray(data.recent_audits) ? data.recent_audits : [];
+        syncSecurityModeUi();
+      }
+      return data;
+    } catch (_) {
+      syncSecurityModeUi();
+      return null;
+    }
+  }
+
+  function syncSecurityModeUi() {
+    const mode = effectiveSecurityMode();
+    const meta = SECURITY_MODE_META[mode] || SECURITY_MODE_META.cloud_sanitized;
+    const airBadge = $('btn-top-airgap-badge');
+    if (airBadge) {
+      airBadge.style.display = mode === 'air_gapped' ? 'inline-flex' : 'none';
+    }
+    const morePill = $('more-sec-mode-pill');
+    if (morePill) {
+      morePill.className = `pill ${meta.pillCls}`;
+      morePill.textContent = `🛡 ${meta.label}`;
+    }
+    const auditSub = $('more-sec-audit-sub');
+    if (auditSub) {
+      auditSub.textContent = STATE.outboundAuditsCount > 0
+        ? `已留痕 ${STATE.outboundAuditsCount} 条出网脱敏记录 · 点击核查`
+        : '自动脱敏项目名/地块/投资额 · 点击核查记录';
+    }
+    const webBtn = $('btn-web-search');
+    if (webBtn && !STATE.isWebSearching) {
+      if (mode === 'air_gapped') {
+        webBtn.disabled = true;
+        webBtn.textContent = '🛡 内网离线（禁外网）';
+        webBtn.title = '当前为涉密纯内网模式，100% 物理禁用外网检索，仅使用本地三源标准包';
+      } else {
+        webBtn.disabled = false;
+        webBtn.textContent = '联网政策检索';
+        webBtn.title = mode === 'private_vpc'
+          ? '政企专网模式：仅向官方政府/标准白名单域名发起脱敏查询'
+          : '脱敏联网模式：出网前自动剥离项目名/地块号/精确投资额';
+      }
+    }
+  }
+
+  function selectSecurityModeInSettings(mode) {
+    if (!SECURITY_MODE_META[mode]) return;
+    const floorRank = SECURITY_MODE_RANK[STATE.systemSecurityFloor] ?? 0;
+    if ((SECURITY_MODE_RANK[mode] ?? 0) < floorRank) {
+      const floorLabel = (SECURITY_MODE_META[STATE.systemSecurityFloor] || {}).label || '更高级别';
+      toast(`受系统安全地板（${floorLabel}）约束，不可降级`, 3400);
+      return;
+    }
+    STATE.settingsPendingSecurityMode = mode;
+    Object.keys(SECURITY_MODE_META).forEach((k) => {
+      $(`sec-card-${k}`)?.classList.toggle('active', k === mode);
+    });
+  }
+
+  async function openSecurityAuditModal() {
+    if (!STATE.projectId) {
+      toast('请先选择项目');
+      return;
+    }
+    $('modal-title').textContent = '安全策略与出网脱敏审计日志';
+    $('modal-body').innerHTML = `<div class="loading-card"><span class="spinner"></span> 正在加载安全模式与审计记录...</div>`;
+    $('modal-foot').innerHTML = `
+      <button type="button" class="btn" onclick="closeModal();openExportSettingsModal()">配置安全策略</button>
+      <button type="button" class="btn btn-dark" onclick="closeModal()">关闭</button>`;
+    openModal({ wide: true });
+
+    await fetchSecurityMode();
+    const mode = effectiveSecurityMode();
+    const meta = SECURITY_MODE_META[mode] || SECURITY_MODE_META.cloud_sanitized;
+    const floorMeta = SECURITY_MODE_META[STATE.systemSecurityFloor] || SECURITY_MODE_META.cloud_sanitized;
+    const rows = STATE.recentOutboundAudits || [];
+
+    $('modal-body').innerHTML = `
+      <div class="exp-gate-banner" style="background:rgba(100,134,149,0.09);border-color:rgba(100,134,149,0.24);color:var(--ink);">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <strong>当前生效安全模式：🛡 ${escHtml(meta.label)}</strong>
+          <span class="pill ${meta.pillCls}">系统安全地板：${escHtml(floorMeta.label)} · 累计审计 ${STATE.outboundAuditsCount} 条</span>
+        </div>
+        <div style="margin-top:4px;font-size:12px;color:var(--ink-2);">${escHtml(meta.desc)}。审计台账仅记录脱敏后的出网摘要，绝不留存未脱敏涉密明文。</div>
+      </div>
+      ${rows.length ? `
+        <div class="sec-audit-table-wrap">
+          <table class="sec-audit-table">
+            <thead>
+              <tr>
+                <th style="width:120px;">时间</th>
+                <th style="width:110px;">目标服务</th>
+                <th>脱敏后查询内容</th>
+                <th style="width:86px;">剥离词数</th>
+                <th style="width:92px;">拦截结果</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rows.map((r) => {
+                const allowed = r.allowed !== false && r.allowed !== 0;
+                const ts = r.created_at || r.timestamp || '';
+                const svc = r.target_service || r.service || '联网检索';
+                const sq = r.sanitized_query || r.query || '—';
+                const sc = Number(r.stripped_count || 0);
+                return `
+                  <tr>
+                    <td>${escHtml(String(ts).replace('T', ' ').slice(0, 19))}</td>
+                    <td>${escHtml(svc)}</td>
+                    <td>${escHtml(sq)}</td>
+                    <td>${sc > 0 ? `<span class="pill ok">剥离 ${sc} 处</span>` : '0'}</td>
+                    <td>${allowed ? '<span class="pill green">脱敏放行</span>' : '<span class="pill err">已阻断</span>'}</td>
+                  </tr>`;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>` : `<div class="info-card empty-hint">当前项目尚无出网请求记录（本地离线写稿与本地三源标准检索不产生外部流量）。</div>`}`;
+  }
+
   async function initApp() {
+    initPresenceIdentity();
+    startPresenceHeartbeat();
     detectIframeSafeZone();
     applyInitialViewportDefaults();
     bindGlobalEvents();
@@ -419,6 +1106,14 @@
       await flushPlateDirtyBeforeNav();
     }
     STATE.stage2Token = (STATE.stage2Token || 0) + 1;
+    releaseBlockPresence(STATE.presenceProjectId, STATE.presenceBlockId);
+    STATE.presenceLocks = {};
+    STATE.failedSaves = new Map();
+    renderSaveRetryBar();
+    STATE.securityMode = 'cloud_sanitized';
+    STATE.outboundAuditsCount = 0;
+    STATE.recentOutboundAudits = [];
+    syncSecurityModeUi();
     STATE.projectId = projectId;
     STATE.project = STATE.projects.find((p) => p.id === projectId) || null;
     localStorage.setItem(STORAGE_PROJ_KEY, projectId);
@@ -536,6 +1231,7 @@
         apiFetch(projApi('charts')),
         apiFetch(projApi('refs/precedence')),
         apiFetch(projApi('settings/export')),
+        apiFetch(projApi('security-mode')),
       ]);
       if (myToken !== STATE.stage2Token || STATE.projectId !== myProjId) return;
       const va = (i) => (batchA[i].status === 'fulfilled' ? batchA[i].value : null);
@@ -563,9 +1259,17 @@
           STATE.exportMode = STATE.exportSettings.default_export_mode;
         }
       }
+      const secData = va(7);
+      if (secData) {
+        if (secData.security_mode && SECURITY_MODE_META[secData.security_mode]) STATE.securityMode = secData.security_mode;
+        if (secData.system_floor && SECURITY_MODE_META[secData.system_floor]) STATE.systemSecurityFloor = secData.system_floor;
+        STATE.outboundAuditsCount = Number(secData.audit_logs_count || 0);
+        STATE.recentOutboundAudits = Array.isArray(secData.recent_audits) ? secData.recent_audits : [];
+      }
       renderAuditPanel();
       renderChatStream();
       syncExportModeUi();
+      syncSecurityModeUi();
       if (STATE.view === 'refs') renderRefsPrecedenceBar();
 
       const batchB = await Promise.allSettled([
@@ -678,8 +1382,12 @@
           setActiveBlock(bid);
         },
         onDirtyChange: (bid, isDirty) => {
-          if (isDirty) STATE.userEditedBlocks.add(bid);
-          else STATE.userEditedBlocks.delete(bid);
+          if (isDirty) {
+            STATE.userEditedBlocks.add(bid);
+            scheduleLocalBlockDraft(STATE.projectId, bid);
+          } else {
+            STATE.userEditedBlocks.delete(bid);
+          }
         },
         onSaveBlock: async (bid, cleanHtml, meta) => {
           const targetProjectId = (meta && meta.projectId) || STATE.projectId;
@@ -691,14 +1399,17 @@
             ? meta.locked
             : Boolean(blk && blk.locked);
           try {
-            // [RACE-01 / RACE-02] Use captured projectId + locked; NEVER silently drop or prematurely clear dirty!
+            // [RACE-01 / RACE-02 / M1] Capture projectId, locked & base_version; never silently drop edits!
             const body = { html_content: cleanHtml, locked: explicitLocked };
+            if (blk && typeof blk.version === 'number') body.base_version = blk.version;
             if (meta && Array.isArray(meta.slotKeys)) body.slot_keys = meta.slotKeys;
             if (meta && Array.isArray(meta.refIds)) body.ref_ids = meta.refIds;
             const res = await apiFetch(
               `api/projects/${encodeURIComponent(targetProjectId)}/blocks/${encodeURIComponent(bid)}`,
               { method: 'PATCH', body }
             );
+            clearLocalBlockDraft(targetProjectId, bid);
+            STATE.failedSaves.delete(bid);
             if (isCurrentProject) {
               STATE.dirtySnapshots[bid] = cleanHtml;
               STATE.userEditedBlocks.delete(bid);
@@ -706,6 +1417,7 @@
                 replaceLocalBlock(res.block);
               }
               if (res && res.vitals) STATE.vitals = { ...STATE.vitals, ...res.vitals };
+              renderSaveRetryBar();
               renderVitals();
               syncRibbonLockButton();
               fetchQualityMetrics(false);
@@ -714,7 +1426,31 @@
             toast('✓ 已实时保存正文编辑（点击 🔒 可锁定防 AI 覆盖）');
             return true;
           } catch (err) {
-            toast(`保存段落失败：${err.message}`, 3500);
+            saveLocalBlockDraft(targetProjectId, bid, cleanHtml, blk ? blk.version : null, blk ? blk.title : '');
+            if (isVersionConflictError(err)) {
+              STATE.failedSaves.delete(bid);
+              renderSaveRetryBar();
+              openConflictMergeModal({
+                kind: 'block',
+                projectId: targetProjectId,
+                blockId: bid,
+                blockTitle: (blk && blk.title) || '正文段落',
+                myHtml: cleanHtml,
+                locked: explicitLocked,
+                payload: err.payload || {},
+              });
+              return false;
+            }
+            STATE.failedSaves.set(bid, {
+              projectId: targetProjectId,
+              cleanHtml,
+              locked: explicitLocked,
+              title: (blk && blk.title) || '正文段落',
+              error: err && err.message,
+              failedAt: Date.now(),
+            });
+            renderSaveRetryBar();
+            toast(`保存段落失败（已暂存本地草稿，可点击顶部重试）：${err.message}`, 4000);
             return false;
           }
         },
@@ -823,6 +1559,9 @@
     // [RACE-01] Flush any unsaved Plate edits BEFORE switching/reloading chapters!
     if (!opts.skipFlush && STATE.activeChapterId) {
       await flushPlateDirtyBeforeNav();
+    }
+    if (STATE.activeChapterId && STATE.activeChapterId !== chapterId) {
+      releaseBlockPresence(STATE.presenceProjectId, STATE.presenceBlockId);
     }
     STATE.activeChapterId = chapterId;
     if (!opts.skipViewSwitch && STATE.view !== 'editor') {
@@ -4011,6 +4750,7 @@
             <div class="blk-head-left">
               <span class="stage-tag ${stageTagCls}">${stageTagLabel}</span>
               <span class="blk-title">${escHtml(blkDisplayTitle)}</span>
+              <span class="presence-pill-slot" id="presence-slot-${escAttr(b.id)}"></span>
               ${b.verdict ? `<span class="pill ok">${escHtml(typeof b.verdict === 'string' ? b.verdict : (b.verdict.label || '已核验'))}</span>` : ''}
             </div>
             <div class="blk-head-right">
@@ -4024,6 +4764,7 @@
             </div>
           </div>
 
+          ${renderLocalDraftBanner(b)}
           ${renderSuggestionCard(b)}
           ${isCollapsed ? `
             <div class="collapsed-preview-banner" contenteditable="false">
@@ -4084,6 +4825,8 @@
         }
       });
     }
+    renderPresencePills();
+    renderSaveRetryBar();
     syncRibbonLockButton();
     syncPreWriteGateButtons();
   }
@@ -4178,13 +4921,19 @@
   }
 
   function markBlockEdited(blockId) {
-    if (blockId) STATE.userEditedBlocks.add(blockId);
+    if (blockId) {
+      STATE.userEditedBlocks.add(blockId);
+      scheduleLocalBlockDraft(STATE.projectId, blockId);
+    }
   }
 
   function setActiveBlock(blockId) {
     if (STATE.activeBlockId !== blockId) {
       STATE.activeBlockId = blockId;
       updateContextPill();
+    }
+    if (blockId) {
+      acquireBlockPresence(blockId);
     }
     syncRibbonLockButton();
     syncPreWriteGateButtons();
@@ -4213,10 +4962,15 @@
 
     STATE.dirtySnapshots[blockId] = cleanHtml;
     try {
+      const body = { html_content: cleanHtml };
+      if (typeof block.version === 'number') body.base_version = block.version;
       const res = await apiFetch(projApi(`blocks/${encodeURIComponent(blockId)}`), {
         method: 'PATCH',
-        body: { html_content: cleanHtml },
+        body,
       });
+      clearLocalBlockDraft(STATE.projectId, blockId);
+      STATE.failedSaves.delete(blockId);
+      renderSaveRetryBar();
       if (res && res.block) {
         replaceLocalBlock(res.block);
       }
@@ -4233,7 +4987,29 @@
       fetchProvenance();
       toast('已保存人工编辑并自动加 🔒 保护锁');
     } catch (err) {
-      toast(`保存段落失败：${err.message}`, 3500);
+      saveLocalBlockDraft(STATE.projectId, blockId, cleanHtml, block.version, block.title);
+      if (isVersionConflictError(err)) {
+        openConflictMergeModal({
+          kind: 'block',
+          projectId: STATE.projectId,
+          blockId,
+          blockTitle: block.title || '正文段落',
+          myHtml: cleanHtml,
+          locked: Boolean(block.locked),
+          payload: err.payload || {},
+        });
+      } else {
+        STATE.failedSaves.set(blockId, {
+          projectId: STATE.projectId,
+          cleanHtml,
+          locked: Boolean(block.locked),
+          title: block.title || '正文段落',
+          error: err && err.message,
+          failedAt: Date.now(),
+        });
+        renderSaveRetryBar();
+        toast(`保存段落失败（已暂存本地草稿）：${err.message}`, 4000);
+      }
     }
   }
 
@@ -4722,9 +5498,14 @@
   async function updateSlotValue(slotKey, value, extra = {}) {
     try {
       const { skipReloadChecklist, ...apiExtra } = extra || {};
+      const curSlot = STATE.slotMap[slotKey];
+      const reqBody = { value, ...apiExtra };
+      if (curSlot && typeof curSlot.version === 'number' && reqBody.base_version === undefined) {
+        reqBody.base_version = curSlot.version;
+      }
       const res = await apiFetch(projApi(`slots/${encodeURIComponent(slotKey)}`), {
         method: 'PATCH',
-        body: { value, ...apiExtra },
+        body: reqBody,
       });
       const changed = (res.recalc && res.recalc.changed_slots)
         ? res.recalc.changed_slots.map((x) => x.slot_key || x)
@@ -4775,7 +5556,19 @@
         : formatNum(value);
       toast(`已更新「${(slot && slot.label) || slotKey} = ${dispVal}」${isTextSlot(slot) ? '并同步保存' : '，全篇联动重算完成'}${triggered}`);
     } catch (err) {
-      if (err && (err.status === 409 || String(err.message || '').includes('LOCKED') || String(err.message || '').includes('冻结'))) {
+      if (isVersionConflictError(err)) {
+        const curSlot = STATE.slotMap[slotKey];
+        openConflictMergeModal({
+          kind: 'slot',
+          projectId: STATE.projectId,
+          slotKey,
+          slotLabel: (curSlot && curSlot.label) || slotKey,
+          unit: (curSlot && curSlot.unit) || '',
+          myValue: value,
+          extra,
+          payload: err.payload || {},
+        });
+      } else if (err && (err.status === 409 || String(err.message || '').includes('LOCKED') || String(err.message || '').includes('冻结'))) {
         toast('🔒 该参数已冻结锁定，请先点击 🔒 解锁后再修改', 3800);
         renderParamsTable();
         renderFactStrip();
@@ -6628,6 +7421,7 @@
               <span class="pill ok">命中 ${wb.count} 条外部政策</span>
             </div>
             <div style="font-size:12px;color:var(--ink-2);">已自动加入「Web 检索」分组，您可点击下方卡片「＋ 采纳进本项目」将其纳入写作与审校依据。</div>
+            <div style="font-size:11.5px;color:#1F5B42;margin-top:4px;font-weight:600;">🛡 已自动脱敏敏感实体（项目名/地块/投资额未出网${wb.strippedCount ? ` · 本次剥离 ${wb.strippedCount} 处` : ''}）</div>
           </div>`;
       } else {
         bannerEl.innerHTML = '';
@@ -7040,6 +7834,7 @@
         chapters: STATE.chapters,
         precedence: STATE.refPrecedence,
         slots: STATE.slots,
+        slotMap: STATE.slotMap,
       },
       callbacks: {
         onFetchStandardGraph: async (code, clause) => {
@@ -7064,6 +7859,10 @@
 
   async function triggerWebPolicySearch() {
     if (STATE.isWebSearching) return;
+    if (effectiveSecurityMode() === 'air_gapped') {
+      toast('🛡 当前为涉密纯内网模式，已物理禁用外网检索，仅使用本地三源标准包', 3800);
+      return;
+    }
     STATE.isWebSearching = true;
     const btn = $('btn-web-search');
     if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Web 检索中...'; }
@@ -7075,16 +7874,26 @@
       });
       const added = (res && (res.refs || res.results)) || [];
       indexRefs(added);
-      STATE.webSearchBanner = { query: (res && res.query) || q || '项目画像政策检索', count: added.length };
+      STATE.webSearchBanner = {
+        query: (res && (res.sanitized_query || res.query)) || q || '项目画像政策检索',
+        count: added.length,
+        strippedCount: Number((res && res.stripped_count) || 0),
+      };
       STATE.refCat = 'web';
       document.querySelectorAll('#ref-cat-bar .btn').forEach((b) => b.classList.toggle('active-toggle', b.dataset.refcat === 'web'));
-      await Promise.all([fetchRefs(), fetchProvenance()]);
+      await Promise.all([fetchRefs(), fetchProvenance(), fetchSecurityMode()]);
       toast(`联网政策检索命中 ${added.length} 条政策/规范`);
     } catch (err) {
-      toast(`Web 政策检索失败：${err.message}`, 3500);
+      if (err && err.payload && err.payload.code === 'AIR_GAPPED_BLOCKED') {
+        STATE.securityMode = 'air_gapped';
+        syncSecurityModeUi();
+        toast('🛡 涉密内网模式已拦截外网请求，请使用本地三源标准库', 4000);
+      } else {
+        toast(`Web 政策检索失败：${err.message}`, 3500);
+      }
     } finally {
       STATE.isWebSearching = false;
-      if (btn) { btn.disabled = false; btn.textContent = '联网政策检索'; }
+      syncSecurityModeUi();
     }
   }
 
@@ -7301,7 +8110,14 @@
       startWavePolling();
       toast('已启动 Wave 1 → 2 → 3 三波次全篇生成（核心专章自动深化）');
     } catch (err) {
-      toast(`启动波次生成失败：${err.message}`, 3500);
+      if (isJobAlreadyRunningError(err)) {
+        toast('该项目已有全篇生成任务正在运行，已自动接入实时进度', 3600);
+        if (STATE.view !== 'progress') switchView('progress');
+        await fetchWaveStatus(true);
+        startWavePolling();
+      } else {
+        toast(`启动波次生成失败：${err.message}`, 3500);
+      }
     } finally {
       if (btn) { btn.disabled = false; syncPreWriteGateButtons(); }
     }
@@ -10253,9 +11069,14 @@
 
     let cfg = STATE.exportSettings || {};
     try {
-      const res = await apiFetch(projApi('settings/export'));
-      cfg = (res && (res.settings || res)) || {};
-      STATE.exportSettings = cfg;
+      const [expRes] = await Promise.all([
+        apiFetch(projApi('settings/export')).catch(() => null),
+        fetchSecurityMode().catch(() => null),
+      ]);
+      if (expRes) {
+        cfg = (expRes && (expRes.settings || expRes)) || {};
+        STATE.exportSettings = cfg;
+      }
     } catch (_) {
       // Keep cached/default values if endpoint not yet populated
     }
@@ -10326,7 +11147,24 @@
         </button>
       </div>
 
+      <div class="form-field" style="margin-top:12px;">
+        <label>数据安全与联网策略（系统安全地板：${escHtml((SECURITY_MODE_META[STATE.systemSecurityFloor] || SECURITY_MODE_META.cloud_sanitized).label)}）</label>
+        <div class="sec-cards-grid">
+          ${Object.entries(SECURITY_MODE_META).map(([mk, mm]) => {
+            const effMode = effectiveSecurityMode();
+            const disabled = (SECURITY_MODE_RANK[mk] ?? 0) < (SECURITY_MODE_RANK[STATE.systemSecurityFloor] ?? 0);
+            return `
+              <button type="button" class="sec-card ${effMode === mk ? 'active' : ''}" id="sec-card-${mk}" ${disabled ? 'disabled title="受系统安全地板限制，不可降级"' : ''} onclick="selectSecurityModeInSettings('${mk}')">
+                <div class="sec-card-title">🛡 ${escHtml(mm.label)}</div>
+                <div class="sec-card-sub">${escHtml(mm.desc)}</div>
+              </button>`;
+          }).join('')}
+        </div>
+      </div>
+
       <div class="cover-preview-box" id="cover-preview-box"></div>`;
+
+    STATE.settingsPendingSecurityMode = effectiveSecurityMode();
 
     $('modal-foot').innerHTML = `
       <button class="btn" onclick="closeModal()">取消</button>
@@ -10399,7 +11237,21 @@
         body: payload,
       });
       STATE.exportSettings = (res && (res.settings || res)) || payload;
-      toast('✓ 报批封面与排版设置已保存，下次导出 Word / 归档包即刻生效！', 3800);
+      const nextSec = STATE.settingsPendingSecurityMode;
+      if (nextSec && SECURITY_MODE_META[nextSec] && nextSec !== effectiveSecurityMode()) {
+        try {
+          const secRes = await apiFetch(projApi('security-mode'), {
+            method: 'PATCH',
+            body: { security_mode: nextSec },
+          });
+          if (secRes && secRes.security_mode) STATE.securityMode = secRes.security_mode;
+          if (secRes && secRes.system_floor) STATE.systemSecurityFloor = secRes.system_floor;
+          syncSecurityModeUi();
+        } catch (secErr) {
+          toast(`安全模式更新受限：${secErr.message}`, 3600);
+        }
+      }
+      toast('✓ 报批封面、排版与安全策略已保存！', 3800);
       if (opts.exportAfter) {
         closeModal();
         exportDeliverable('docx');
@@ -11030,10 +11882,18 @@
   }
 
   function bindGlobalEvents() {
-    // [RACE-01] Best-effort flush of dirty Plate edits before tab/page unload
-    window.addEventListener('beforeunload', () => {
+    // [RACE-01 / #9 C-02] Best-effort keepalive flush + localStorage mirror + true unsaved leave guard
+    window.addEventListener('beforeunload', (ev) => {
+      flushDirtyKeepaliveOnUnload();
       if (isPlateModeEnabled() && window.PlateBlockBridge && typeof window.PlateBlockBridge.flushAllDirty === 'function') {
         try { window.PlateBlockBridge.flushAllDirty(); } catch (_) {}
+      }
+      releaseBlockPresence(STATE.presenceProjectId, STATE.presenceBlockId, true);
+      const hasUnsaved = (STATE.userEditedBlocks && STATE.userEditedBlocks.size > 0)
+        || (STATE.failedSaves && STATE.failedSaves.size > 0);
+      if (hasUnsaved) {
+        ev.preventDefault();
+        ev.returnValue = '';
       }
     });
 
@@ -11449,6 +12309,14 @@
     jumpToBlock,
     jumpToNextPending,
     closeSelBubble,
+    restoreLocalBlockDraft,
+    dismissLocalBlockDraft,
+    retryFailedSaves,
+    forceOverwriteConflict,
+    adoptServerConflict,
+    copyConflictToClipboard,
+    openSecurityAuditModal,
+    selectSecurityModeInSettings,
   });
 
   document.addEventListener('DOMContentLoaded', initApp);

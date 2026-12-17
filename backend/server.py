@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import difflib
 import email.parser
 import email.policy
 import hashlib
@@ -15,7 +16,9 @@ import signal
 import sys
 import threading
 import time
+import traceback
 import urllib.parse
+import uuid
 from html.parser import HTMLParser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -40,7 +43,15 @@ from . import ref_engine
 from . import schemes as schemes_mod
 from . import verify as verify_mod
 from .config import WorkbenchConfig, load_config
-from .db import WorkbenchDB, make_id, normalize_target_scope, sanitize_block_html, utc_now
+from .db import (
+    SecurityFloorViolationError,
+    VersionConflictError,
+    WorkbenchDB,
+    make_id,
+    normalize_target_scope,
+    sanitize_block_html,
+    utc_now,
+)
 from .standards_graph import StandardsGraphEngine
 
 try:
@@ -158,11 +169,108 @@ _NUMERIC_UNITS = {
 
 
 class APIError(Exception):
-    def __init__(self, message: str, status: int = 400, code: str = "BAD_REQUEST"):
+    def __init__(
+        self,
+        message: str,
+        status: int = 400,
+        code: str = "BAD_REQUEST",
+        extra: Optional[Dict[str, Any]] = None,
+    ):
         super().__init__(message)
         self.message = message
         self.status = status
         self.code = code
+        self.extra: Dict[str, Any] = dict(extra) if isinstance(extra, dict) else {}
+
+
+def _truncate_utf8_bytes(text: str, max_bytes: int) -> str:
+    raw = text.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return text
+    return raw[:max_bytes].decode("utf-8", errors="ignore").rstrip("._-") or "file"
+
+
+def _sanitize_upload_filename(filename: str) -> Tuple[str, str]:
+    """Strip path traversal prefixes / '..' and bound disk filename stem to <=180 UTF-8 bytes + _<sha8> + ext."""
+    raw = str(filename or "").replace("\x00", "").replace("\\", "/").strip()
+    base_name = Path(raw).name if raw else ""
+    while ".." in base_name:
+        base_name = base_name.replace("..", "_")
+    base_name = base_name.strip().lstrip(".")
+    if not base_name:
+        base_name = "uploaded_file.txt"
+
+    p = Path(base_name)
+    raw_stem = p.stem or "uploaded_file"
+    raw_ext = p.suffix.lower()
+    safe_ext = re.sub(r"[^A-Za-z0-9.]", "", raw_ext)
+    if safe_ext and not safe_ext.startswith("."):
+        safe_ext = f".{safe_ext}"
+    if ".." in safe_ext:
+        safe_ext = ""
+    safe_ext = safe_ext[:16]
+
+    clean_display_stem = re.sub(r"[\r\n\t/\\]+", "_", raw_stem).strip().strip(".") or "uploaded_file"
+    clean_display = f"{clean_display_stem}{safe_ext}"
+
+    safe_stem = re.sub(r"[^A-Za-z0-9._\-\u4e00-\u9fff]", "_", raw_stem)
+    while ".." in safe_stem:
+        safe_stem = safe_stem.replace("..", "_")
+    safe_stem = safe_stem.strip("._") or "uploaded_file"
+
+    name_hash = hashlib.sha256(base_name.encode("utf-8", errors="replace")).hexdigest()[:8]
+    bounded_stem = _truncate_utf8_bytes(safe_stem, 180)
+    safe_disk_name = f"{bounded_stem}_{name_hash}{safe_ext}"
+    return clean_display, safe_disk_name
+
+
+def _parse_optional_base_version(data: Dict[str, Any]) -> Optional[int]:
+    if "base_version" not in data or data["base_version"] is None or data["base_version"] == "":
+        return None
+    val = data["base_version"]
+    if isinstance(val, bool):
+        raise APIError("无效的 base_version 参数", status=400, code="INVALID_BASE_VERSION")
+    try:
+        iv = int(val)
+    except (TypeError, ValueError):
+        raise APIError("无效的 base_version 参数", status=400, code="INVALID_BASE_VERSION")
+    if iv < 0:
+        raise APIError("base_version 不能为负数", status=400, code="INVALID_BASE_VERSION")
+    return iv
+
+
+def _build_html_diff_lines(server_html: str, client_html: str, max_lines: int = 200) -> List[str]:
+    def _to_lines(h: str) -> List[str]:
+        txt = re.sub(r"<(?:br|/p|/div|/li|/tr|/h[1-6])\b[^>]*>", "\n", h or "", flags=re.IGNORECASE)
+        txt = re.sub(r"<[^>]+>", "", txt)
+        txt = html_lib.unescape(txt)
+        out = [ln.strip() for ln in txt.splitlines() if ln.strip()]
+        return out or [""]
+
+    s_lines = _to_lines(server_html)
+    c_lines = _to_lines(client_html)
+    diff = list(
+        difflib.unified_diff(
+            s_lines,
+            c_lines,
+            fromfile="同事最新版",
+            tofile="我的修改",
+            lineterm="",
+            n=2,
+        )
+    )
+    if not diff and (server_html or "") != (client_html or ""):
+        diff = list(
+            difflib.unified_diff(
+                (server_html or "").splitlines(),
+                (client_html or "").splitlines(),
+                fromfile="同事最新版(HTML)",
+                tofile="我的修改(HTML)",
+                lineterm="",
+                n=1,
+            )
+        )
+    return diff[:max_lines]
 
 
 def _validate_slot_input_value(sk: str, cur_slot: Optional[Dict[str, Any]], raw_val: Any) -> None:
@@ -405,6 +513,8 @@ class WorkbenchApp:
         self._read_cache_lock = threading.Lock()
         self._read_cache: Dict[Tuple[str, str], Tuple[Tuple[int, int, str], bytes]] = {}
         self._read_cache_max = 256
+        self._wave_locks_guard = threading.Lock()
+        self._wave_project_locks: Dict[str, threading.Lock] = {}
         if ai_engine is not None:
             self.ai = ai_engine
         elif AIEngine is not None:
@@ -414,6 +524,20 @@ class WorkbenchApp:
 
         if auto_seed_demo:
             self.db.ensure_demo_seeded()
+        # Recover any zombie running wave jobs left over from a prior crash/restart ([D-08])
+        try:
+            self.db.mark_interrupted_wave_jobs()
+        except Exception:
+            pass
+
+    def _get_wave_lock(self, project_id: str) -> threading.Lock:
+        pid = str(project_id)
+        with self._wave_locks_guard:
+            lk = self._wave_project_locks.get(pid)
+            if lk is None:
+                lk = threading.Lock()
+                self._wave_project_locks[pid] = lk
+            return lk
 
     def invalidate_project_cache(self, project_id: str) -> None:
         pid = str(project_id)
@@ -481,9 +605,10 @@ class WorkbenchApp:
     ) -> Dict[str, Any]:
         self._require_project(project_id)
         scope = normalize_target_scope(target_scope)
+        clean_filename, safe_name = _sanitize_upload_filename(filename)
         # Strict extension whitelist + magic-byte + OOXML zip-bomb/XXE guard before writing to disk (v0.9.14 [D-04])
         try:
-            doc_parser.validate_uploaded_file(filename, file_bytes)
+            doc_parser.validate_uploaded_file(clean_filename, file_bytes)
         except ValueError as exc:
             msg = str(exc)
             err_code = (
@@ -494,24 +619,23 @@ class WorkbenchApp:
             raise APIError(msg, status=400, code=err_code)
         ocr_cb = getattr(self.ai, "ocr_pdf_pages", None) if self.ai is not None else None
         try:
-            pages, parse_meta = doc_parser.parse_document_bytes_with_meta(filename, file_bytes, ocr_callback=ocr_cb)
+            pages, parse_meta = doc_parser.parse_document_bytes_with_meta(clean_filename, file_bytes, ocr_callback=ocr_cb)
         except ValueError as exc:
             raise APIError(str(exc), status=400, code="INVALID_DOCUMENT")
 
         uploads_dir = self.db.project_uploads_dir(project_id)
-        safe_name = re.sub(r"[^A-Za-z0-9._\-\u4e00-\u9fff]", "_", filename) or "uploaded_file"
         fid = make_id("file")
         stored_path = uploads_dir / f"{fid}_{safe_name}"
         stored_path.write_bytes(file_bytes)
         sha = doc_parser.compute_sha256(file_bytes)
-        ext = Path(filename).suffix.lower() or ".txt"
+        ext = Path(clean_filename).suffix.lower() or ".txt"
 
         file_rec = self.db.insert_file(
             project_id,
             {
                 "id": fid,
                 "folder_cat": folder_cat or "方案设计提资",
-                "filename": filename,
+                "filename": clean_filename,
                 "stored_path": str(stored_path),
                 "ext": ext,
                 "size_bytes": len(file_bytes),
@@ -1196,8 +1320,42 @@ class WorkbenchApp:
                     "ok": True,
                     "service": "1212zz-writing",
                     "version": __version__,
+                    "security_mode": self.db.get_system_security_mode(),
                     "ai": ai_info,
                     "projects_count": len(self.db.list_projects()),
+                }
+            )
+
+        if path == "/api/system/security-mode" and method == "GET":
+            try:
+                limit = max(1, min(int((query.get("limit", ["50"])[0] or "50")), 200))
+            except ValueError:
+                limit = 50
+            floor = self.db.get_system_security_mode()
+            return _ok(
+                {
+                    "security_mode": floor,
+                    "system_floor": floor,
+                    "audit_logs_count": self.db.count_outbound_audits(),
+                    "recent_audits": self.db.list_outbound_audits(limit=limit),
+                }
+            )
+
+        if path == "/api/system/security-mode" and method in {"PATCH", "PUT"}:
+            data = _json_body()
+            raw_mode = data.get("security_mode")
+            if raw_mode is None:
+                raise APIError("缺少 security_mode 参数", status=400, code="INVALID_SECURITY_MODE")
+            try:
+                updated_floor = self.db.set_system_security_mode(str(raw_mode))
+            except ValueError as exc:
+                raise APIError(str(exc), status=400, code="INVALID_SECURITY_MODE")
+            return _ok(
+                {
+                    "security_mode": updated_floor,
+                    "system_floor": updated_floor,
+                    "audit_logs_count": self.db.count_outbound_audits(),
+                    "recent_audits": self.db.list_outbound_audits(limit=50),
                 }
             )
 
@@ -1237,6 +1395,64 @@ class WorkbenchApp:
             if not deleted:
                 raise APIError(f"项目不存在: {pid}", status=404, code="PROJECT_NOT_FOUND")
             return _ok({"ok": True, "deleted": pid})
+
+        if sub == "/security-mode" and method == "GET":
+            self._require_project(pid)
+            try:
+                limit = max(1, min(int((query.get("limit", ["50"])[0] or "50")), 200))
+            except ValueError:
+                limit = 50
+            info = self.db.get_project_security_info(pid)
+            return _ok(
+                {
+                    "security_mode": info["security_mode"],
+                    "project_mode": info["project_mode"],
+                    "system_floor": info["system_floor"],
+                    "audit_logs_count": self.db.count_outbound_audits(pid),
+                    "recent_audits": self.db.list_outbound_audits(pid, limit=limit),
+                }
+            )
+
+        if sub == "/security-mode" and method in {"PATCH", "PUT"}:
+            self._require_project(pid)
+            data = _json_body()
+            raw_mode = data.get("security_mode")
+            if raw_mode is None:
+                raise APIError("缺少 security_mode 参数", status=400, code="INVALID_SECURITY_MODE")
+            try:
+                self.db.set_project_security_mode(pid, str(raw_mode))
+            except SecurityFloorViolationError as exc:
+                raise APIError(
+                    str(exc),
+                    status=400,
+                    code="SECURITY_FLOOR_VIOLATION",
+                    extra={
+                        "system_floor": exc.system_floor,
+                        "requested_mode": exc.requested_mode,
+                    },
+                )
+            except ValueError as exc:
+                raise APIError(str(exc), status=400, code="INVALID_SECURITY_MODE")
+            except KeyError:
+                raise APIError(f"项目不存在: {pid}", status=404, code="PROJECT_NOT_FOUND")
+            info = self.db.get_project_security_info(pid)
+            self.db.log_decision(
+                pid,
+                "update_security_mode",
+                "project",
+                pid,
+                {"security_mode": info["security_mode"], "system_floor": info["system_floor"]},
+                actor="human",
+            )
+            return _ok(
+                {
+                    "security_mode": info["security_mode"],
+                    "project_mode": info["project_mode"],
+                    "system_floor": info["system_floor"],
+                    "audit_logs_count": self.db.count_outbound_audits(pid),
+                    "recent_audits": self.db.list_outbound_audits(pid, limit=50),
+                }
+            )
 
         if sub == "/clone-demo" and method == "POST":
             data = _json_body()
@@ -1672,7 +1888,10 @@ class WorkbenchApp:
                             code="SLOT_LOCKED",
                         )
 
+            base_version = _parse_optional_base_version(data)
             update_fields: Dict[str, Any] = {}
+            if base_version is not None:
+                update_fields["base_version"] = base_version
             for k in ("label", "unit", "group_name", "locked", "source_file", "source_page", "source_quote", "status"):
                 if k in data:
                     update_fields[k] = data[k]
@@ -1697,7 +1916,25 @@ class WorkbenchApp:
                     update_fields["source_file"] = "人工就地调整"
                 explicit_changed[sk] = (old_val, clean_val)
 
-            slot = self.db.upsert_slot(pid, sk, **update_fields)
+            try:
+                slot = self.db.upsert_slot(pid, sk, **update_fields)
+            except VersionConflictError as exc:
+                srv_val = exc.server_record.get("value")
+                cli_val = update_fields.get("value", data.get("value"))
+                raise APIError(
+                    f"参数「{exc.server_record.get('label') or sk}」已被其他成员更新（当前版本 v{exc.current_version}，提交基线 v{exc.base_version}）。",
+                    status=409,
+                    code="VERSION_CONFLICT",
+                    extra={
+                        "current_version": exc.current_version,
+                        "base_version": exc.base_version,
+                        "server_slot": exc.server_record,
+                        "diff_lines": [
+                            f"- 服务端当前值 (v{exc.current_version}): {srv_val}",
+                            f"+ 我的修改值 (基于 v{exc.base_version}): {cli_val}",
+                        ],
+                    },
+                )
             # Keep 9-year school class_count <-> primary_classes + middle_classes synced cleanly
             if not is_unwaiving and sk == "class_count" and "value" in data:
                 new_cc = calc_mod.parse_numeric(data["value"])
@@ -1922,6 +2159,7 @@ class WorkbenchApp:
                     "chapter": ch,
                     "blocks": blocks,
                     "interfaces": interfaces,
+                    "active_locks": self.db.list_active_soft_locks(pid, chapter_id=cid),
                     "vitals": calc_mod.compute_vitals(self.db, pid),
                 }
             )
@@ -1998,6 +2236,7 @@ class WorkbenchApp:
             if not existing:
                 raise APIError(f"正文块不存在: {bid}", status=404, code="BLOCK_NOT_FOUND")
             data = _json_body()
+            base_version = _parse_optional_base_version(data)
 
             # Support setting/clearing suggestion cleanly without overwriting html_content or altering lock!
             if "suggestion" in data and len(data) == 1:
@@ -2005,6 +2244,8 @@ class WorkbenchApp:
                 return _ok({"block": blk, "vitals": calc_mod.compute_vitals(self.db, pid)})
 
             upd: Dict[str, Any] = {"id": bid}
+            if base_version is not None:
+                upd["base_version"] = base_version
             for k in (
                 "title",
                 "stage",
@@ -2019,6 +2260,7 @@ class WorkbenchApp:
                 "blank_meta",
                 "verdict",
                 "suggestion",
+                "claim_status",
             ):
                 if k in data:
                     if k in {"html_content", "raw_summary_html"}:
@@ -2036,27 +2278,51 @@ class WorkbenchApp:
                 upd["blank_meta"] = None
             prev_locked = bool(existing.get("locked"))
             target_locked = bool(upd["locked"]) if "locked" in upd else prev_locked
-            if target_locked != prev_locked:
-                actor = str(data.get("actor") or "human").strip() or "human"
-                now_ts = utc_now()
-                eff_reason = str(data.get("lock_reason") or data.get("reason") or "").strip() or (
-                    "人工编辑定稿自动锁定" if ("html_content" in data and target_locked) else ("人工锁定" if target_locked else "人工解锁")
+            try:
+                if target_locked != prev_locked:
+                    actor = str(data.get("actor") or "human").strip() or "human"
+                    now_ts = utc_now()
+                    eff_reason = str(data.get("lock_reason") or data.get("reason") or "").strip() or (
+                        "人工编辑定稿自动锁定" if ("html_content" in data and target_locked) else ("人工锁定" if target_locked else "人工解锁")
+                    )
+                    upd["locked_at"] = now_ts if target_locked else ""
+                    upd["locked_by"] = actor if target_locked else ""
+                    upd["lock_reason"] = eff_reason if target_locked else ""
+                    blk = self.db.upsert_block(pid, upd)
+                    self.db.log_block_lock(
+                        pid,
+                        bid,
+                        existing["chapter_id"],
+                        blk.get("title") or bid,
+                        "lock" if target_locked else "unlock",
+                        actor=actor,
+                        reason=eff_reason,
+                    )
+                else:
+                    blk = self.db.upsert_block(pid, upd)
+            except VersionConflictError as exc:
+                diff_lines = (
+                    _build_html_diff_lines(
+                        str(exc.server_record.get("html_content") or ""),
+                        str(upd.get("html_content") or data.get("html_content") or ""),
+                    )
+                    if "html_content" in data
+                    else [
+                        f"- 服务端版本: v{exc.current_version}",
+                        f"+ 提交基线版本: v{exc.base_version}",
+                    ]
                 )
-                upd["locked_at"] = now_ts if target_locked else ""
-                upd["locked_by"] = actor if target_locked else ""
-                upd["lock_reason"] = eff_reason if target_locked else ""
-                blk = self.db.upsert_block(pid, upd)
-                self.db.log_block_lock(
-                    pid,
-                    bid,
-                    existing["chapter_id"],
-                    blk.get("title") or bid,
-                    "lock" if target_locked else "unlock",
-                    actor=actor,
-                    reason=eff_reason,
+                raise APIError(
+                    f"段落「{exc.server_record.get('title') or bid}」已被其他成员更新（服务端版本 v{exc.current_version}，您的基线版本 v{exc.base_version}），请先合并后再保存。",
+                    status=409,
+                    code="VERSION_CONFLICT",
+                    extra={
+                        "current_version": exc.current_version,
+                        "base_version": exc.base_version,
+                        "server_block": exc.server_record,
+                        "diff_lines": diff_lines,
+                    },
                 )
-            else:
-                blk = self.db.upsert_block(pid, upd)
             self.db.log_decision(pid, "edit_block", "block", bid, {"keys": list(data.keys())}, actor="human")
             return _ok({"block": blk, "vitals": calc_mod.compute_vitals(self.db, pid)})
 
@@ -2091,6 +2357,56 @@ class WorkbenchApp:
                     "vitals": calc_mod.compute_vitals(self.db, pid),
                 }
             )
+
+        m_blk_pres = re.match(r"^/blocks/([^/]+)/presence$", sub)
+        if m_blk_pres and method == "GET":
+            self._require_project(pid)
+            bid = urllib.parse.unquote(m_blk_pres.group(1))
+            active = self.db.list_active_soft_locks(pid)
+            cur_lock = next((x for x in active if x.get("block_id") == bid), None)
+            return _ok({"lock": cur_lock, "active_locks": active})
+
+        if m_blk_pres and method == "POST":
+            self._require_project(pid)
+            bid = urllib.parse.unquote(m_blk_pres.group(1))
+            existing = self.db.get_block(pid, bid)
+            if not existing:
+                raise APIError(f"正文块不存在: {bid}", status=404, code="BLOCK_NOT_FOUND")
+            data = _json_body()
+            holder_id = str(data.get("holder_id") or "").strip()
+            # Support navigator.sendBeacon() POST release payload
+            if str(data.get("action") or "").strip().lower() == "release" or data.get("release") is True:
+                res = self.db.release_soft_lock(pid, bid, holder_id=holder_id or None)
+                return _ok(res)
+            if not holder_id:
+                raise APIError("缺少 holder_id 参数", status=400, code="MISSING_HOLDER_ID")
+            holder_name = str(data.get("holder_name") or "").strip()
+            try:
+                ttl_seconds = int(data.get("ttl_seconds") or 300)
+            except (TypeError, ValueError):
+                ttl_seconds = 300
+            res = self.db.acquire_soft_lock(
+                pid,
+                bid,
+                holder_id=holder_id,
+                holder_name=holder_name,
+                chapter_id=str(existing.get("chapter_id") or ""),
+                ttl_seconds=ttl_seconds,
+            )
+            return _ok(res)
+
+        if m_blk_pres and method == "DELETE":
+            self._require_project(pid)
+            bid = urllib.parse.unquote(m_blk_pres.group(1))
+            holder_id = (query.get("holder_id", [""])[0] or "").strip()
+            if not holder_id and body:
+                try:
+                    jdata = _json_body()
+                    holder_id = str(jdata.get("holder_id") or "").strip()
+                except APIError:
+                    holder_id = ""
+            res = self.db.release_soft_lock(pid, bid, holder_id=holder_id or None)
+            return _ok(res)
 
         m_blk_rw = re.match(r"^/blocks/([^/]+)/rewrite$", sub)
         if m_blk_rw and method == "POST":
@@ -3315,10 +3631,19 @@ class WorkbenchApp:
             mode = str(data.get("mode") or "full").strip().lower()
             if mode not in {"full", "detailed"}:
                 mode = "full"
-            try:
-                job = self.ai.start_wave_job(pid, chapters=chapters, mode=mode)
-            except TypeError:
-                job = self.ai.start_wave_job(pid, chapters=chapters)
+            with self._get_wave_lock(pid):
+                running_job = self.db.has_running_wave_job(pid)
+                if running_job is not None:
+                    raise APIError(
+                        "该项目已有波次生成任务正在运行中，请先查看实时进度或等待当前任务结束。",
+                        status=409,
+                        code="JOB_ALREADY_RUNNING",
+                        extra={"job": running_job},
+                    )
+                try:
+                    job = self.ai.start_wave_job(pid, chapters=chapters, mode=mode)
+                except TypeError:
+                    job = self.ai.start_wave_job(pid, chapters=chapters)
             return _ok({"job": job}, status=202)
 
         if sub == "/ai/waves/status" and method == "GET":
@@ -3504,17 +3829,20 @@ class WorkbenchRequestHandler(BaseHTTPRequestHandler):
         extra_headers: Optional[Dict[str, str]] = None,
         head_only: bool = False,
     ) -> None:
-        self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        if extra_headers:
-            for k, v in extra_headers.items():
-                self.send_header(k, v)
-        self.end_headers()
-        if not head_only and body:
-            self.wfile.write(body)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            if extra_headers:
+                for k, v in extra_headers.items():
+                    self.send_header(k, v)
+            self.end_headers()
+            if not head_only and body:
+                self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            return
 
     def _serve_static(self, raw_path: str, head_only: bool = False) -> bool:
         app: WorkbenchApp = self.server.app  # type: ignore
@@ -3936,11 +4264,27 @@ class WorkbenchRequestHandler(BaseHTTPRequestHandler):
             app: WorkbenchApp = self.server.app  # type: ignore
             status, ctype, out_bytes, extra = app.handle_api(method, raw_path, query, headers_lower, body)
             self._send_response(status, ctype, out_bytes, extra_headers=extra, head_only=(method == "HEAD"))
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            return
         except APIError as err:
-            payload = json.dumps({"error": err.message, "code": err.code, "message": err.message}, ensure_ascii=False).encode("utf-8")
+            err_body: Dict[str, Any] = {"error": err.message, "code": err.code, "message": err.message}
+            if err.extra:
+                err_body.update(err.extra)
+            payload = json.dumps(err_body, ensure_ascii=False).encode("utf-8")
             self._send_response(err.status, "application/json; charset=utf-8", payload)
-        except Exception as exc:
-            payload = json.dumps({"error": f"服务器内部错误: {type(exc).__name__}: {exc}", "code": "INTERNAL_ERROR"}, ensure_ascii=False).encode("utf-8")
+        except Exception:
+            request_id = f"req_{uuid.uuid4().hex[:12]}"
+            sys.stderr.write(f"[1212zz] [{request_id}] Unhandled error on {method} {raw_path}:\n")
+            traceback.print_exc(file=sys.stderr)
+            payload = json.dumps(
+                {
+                    "code": "INTERNAL_ERROR",
+                    "error": "服务器内部处理异常，请稍后重试",
+                    "message": "服务器内部处理异常，请稍后重试",
+                    "request_id": request_id,
+                },
+                ensure_ascii=False,
+            ).encode("utf-8")
             self._send_response(HTTPStatus.INTERNAL_SERVER_ERROR, "application/json; charset=utf-8", payload)
 
     def do_GET(self) -> None:
@@ -3986,9 +4330,13 @@ def create_server(
 def main() -> None:
     cfg = load_config()
     server = create_server(cfg)
+    shutting_down = threading.Event()
 
     def _shutdown(signum: int, _frame: Any) -> None:
-        server.shutdown()
+        if shutting_down.is_set():
+            return
+        shutting_down.set()
+        threading.Thread(target=server.shutdown, daemon=True, name="workbench-shutdown").start()
 
     signal.signal(signal.SIGTERM, _shutdown)
     signal.signal(signal.SIGINT, _shutdown)

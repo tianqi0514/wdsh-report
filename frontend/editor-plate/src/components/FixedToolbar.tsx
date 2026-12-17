@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Undo2,
@@ -26,6 +26,8 @@ import {
   AlertCircle,
   ChevronDownSquare,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Columns2,
   Link as LinkIcon,
   Calendar,
@@ -88,8 +90,87 @@ export function FixedToolbar() {
 
   const [openMenu, setOpenMenu] = useState<OpenMenuKind>(null);
   const [menuPos, setMenuPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
+  const menuOpenedAtRef = useRef<number>(0);
+  const menuOpenedScrollRef = useRef<number>(0);
+
+  const updateScrollEdges = useCallback(() => {
+    const wrap = wrapRef.current;
+    const el = trackRef.current;
+    if (!wrap || !el) return;
+    // Compare against outer wrapper width so mounting/unmounting flex nudge arrows never loops ResizeObserver.
+    const needsScroll = el.scrollWidth > wrap.clientWidth + 1;
+    if (!needsScroll) {
+      if (el.scrollLeft !== 0) el.scrollLeft = 0;
+      setCanScrollLeft((prev) => (prev ? false : prev));
+      setCanScrollRight((prev) => (prev ? false : prev));
+      return;
+    }
+    const maxScroll = el.scrollWidth - el.clientWidth;
+    const nextLeft = el.scrollLeft > 1;
+    const nextRight = maxScroll > 1 && el.scrollLeft < maxScroll - 1;
+    setCanScrollLeft((prev) => (prev === nextLeft ? prev : nextLeft));
+    setCanScrollRight((prev) => (prev === nextRight ? prev : nextRight));
+  }, []);
+
+  const nudgeScroll = useCallback(
+    (delta: number) => {
+      const el = trackRef.current;
+      if (!el) return;
+      setOpenMenu(null);
+      if (typeof el.scrollBy === 'function') {
+        el.scrollBy({ left: delta, behavior: 'smooth' });
+      } else {
+        el.scrollLeft += delta;
+      }
+      window.requestAnimationFrame(updateScrollEdges);
+    },
+    [updateScrollEdges]
+  );
+
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    const el = trackRef.current;
+    if (!wrap || !el) return;
+    updateScrollEdges();
+    const rafId = window.requestAnimationFrame(updateScrollEdges);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => {
+        updateScrollEdges();
+      });
+      ro.observe(wrap);
+    }
+    const onScroll = () => {
+      updateScrollEdges();
+      if (
+        performance.now() - menuOpenedAtRef.current > 120 &&
+        Math.abs(el.scrollLeft - menuOpenedScrollRef.current) > 2
+      ) {
+        setOpenMenu((cur) => (cur ? null : cur));
+      }
+    };
+    el.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', updateScrollEdges);
+    let cancelled = false;
+    const fontsReady = (document as any).fonts?.ready;
+    if (fontsReady && typeof fontsReady.then === 'function') {
+      fontsReady.then(() => {
+        if (!cancelled) updateScrollEdges();
+      });
+    }
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(rafId);
+      ro?.disconnect();
+      el.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', updateScrollEdges);
+    };
+  }, [updateScrollEdges]);
 
   const getActiveHandle = () => {
     if (activeBlockId && handlesRef.current.has(activeBlockId)) {
@@ -126,6 +207,8 @@ export function FixedToolbar() {
     const maxLeft = Math.max(8, window.innerWidth - estWidth - 10);
     const left = Math.max(8, Math.min(rect.left, maxLeft));
     const top = Math.min(rect.bottom + 6, Math.max(40, window.innerHeight - 240));
+    menuOpenedAtRef.current = performance.now();
+    menuOpenedScrollRef.current = trackRef.current?.scrollLeft ?? 0;
     setMenuPos({ top, left });
     setOpenMenu(kind);
   };
@@ -155,6 +238,19 @@ export function FixedToolbar() {
 
   const fmt = activeFormat;
   const isLocked = Boolean(fmt?.locked);
+
+  useEffect(() => {
+    updateScrollEdges();
+  }, [isLocked, updateScrollEdges]);
+
+  const trackFadeCls =
+    canScrollLeft && canScrollRight
+      ? ' pft-fade-both'
+      : canScrollLeft
+        ? ' pft-fade-left'
+        : canScrollRight
+          ? ' pft-fade-right'
+          : '';
   const hasExtraFormat = Boolean(
     fmt?.superscript || fmt?.subscript || fmt?.code || fmt?.color || fmt?.backgroundColor || fmt?.lineHeight
   );
@@ -331,17 +427,40 @@ export function FixedToolbar() {
         }
       }}
     >
-      <div
-        ref={trackRef}
-        className="pft-scroll-track"
-        onWheel={(e) => {
-          const el = trackRef.current;
-          if (!el || el.scrollWidth <= el.clientWidth) return;
-          if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-            el.scrollLeft += e.deltaY;
-          }
-        }}
-      >
+      <div ref={wrapRef} className="pft-track-wrap">
+        {canScrollLeft && (
+          <button
+            type="button"
+            id="btn-plate-tb-scroll-left"
+            className="pft-scroll-nudge pft-scroll-nudge-left"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              nudgeScroll(-180);
+            }}
+            title="向左滚动工具栏"
+            aria-label="向左滚动工具栏"
+          >
+            <ChevronLeft size={13} />
+          </button>
+        )}
+        <div
+          ref={trackRef}
+          className={`pft-scroll-track${trackFadeCls}`}
+          onWheel={(e) => {
+            const el = trackRef.current;
+            if (!el || el.scrollWidth <= el.clientWidth) return;
+            if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+              el.scrollLeft += e.deltaY;
+              setOpenMenu((cur) => (cur ? null : cur));
+              updateScrollEdges();
+            }
+          }}
+        >
         {/* Undo / Redo */}
         <div className="pft-group">
           <button type="button" className="pft-btn" onMouseDown={run('undo')} title="撤销 (⌘Z)">
@@ -599,6 +718,27 @@ export function FixedToolbar() {
             <Slash size={12} />
           </button>
         </div>
+        </div>
+        {canScrollRight && (
+          <button
+            type="button"
+            id="btn-plate-tb-scroll-right"
+            className="pft-scroll-nudge pft-scroll-nudge-right"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              nudgeScroll(180);
+            }}
+            title="向右滚动工具栏"
+            aria-label="向右滚动工具栏"
+          >
+            <ChevronRight size={13} />
+          </button>
+        )}
       </div>
 
       {/* Right-pinned AI CTA (always visible without scrolling on narrow viewports) */}
