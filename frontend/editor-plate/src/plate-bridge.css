@@ -530,6 +530,24 @@
   border: 1px solid rgba(100, 134, 149, 0.25);
   border-left: 3.5px solid #648695;
 }
+.plate-scope .plate-callout-el[data-icon="conflict"] {
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  border-left: 4px solid #d97706;
+  color: #78350f;
+}
+.plate-scope .plate-callout-el[data-icon="conflict"] .plate-callout-icon {
+  color: #b45309;
+}
+.plate-scope .plate-callout-el[data-icon="gap"] {
+  background: #fff7ed;
+  border: 1px solid #fdba74;
+  border-left: 4px solid #ea580c;
+  color: #7c2d12;
+}
+.plate-scope .plate-callout-el[data-icon="gap"] .plate-callout-icon {
+  color: #c2410c;
+}
 .plate-scope .plate-callout-icon {
   border: none;
   background: transparent;

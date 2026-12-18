@@ -271,10 +271,19 @@
       <div id="plate-fixed-toolbar-slot"></div>
       <div id="plate-find-bar-slot"></div>
 
-      <!-- COLLAPSIBLE STANDARD / POLICY LENS BAR -->
+      <!-- COLLAPSIBLE FOUR-COLOR SOURCE & STANDARD / POLICY LENS BAR -->
       <div class="lens-bar" id="lens-bar">
-        <span class="lens-label">按依据聚焦：</span>
-        <div id="lens-pills-container" class="lens-pills-container"></div>
+        <div class="lens-row lens-source-row">
+          <span class="lens-label">四色来源：</span>
+          <button type="button" class="lens-pill lens-mode-btn" id="btn-source-lens-color" onclick="toggleSourceLens()" title="按客户四色口径高亮当前章节段落底纹（原件黄 / 标准绿 / 复用灰 / AI 蓝）">着色视图</button>
+          <div id="source-lens-container" class="lens-pills-container"></div>
+          <span class="lens-ratio-summary" id="source-lens-ratios"></span>
+          <button type="button" class="lens-pill lens-reuse-btn" id="btn-open-reusable-vault" onclick="openReusableModulesModal()" title="浏览北京朝阳区可复用底稿库并一键插入当前或对应章节">区域底稿</button>
+        </div>
+        <div class="lens-row">
+          <span class="lens-label">按依据聚焦：</span>
+          <div id="lens-pills-container" class="lens-pills-container"></div>
+        </div>
       </div>
 
       <!-- COLLAPSIBLE INLINE PARAMETER STRIP -->

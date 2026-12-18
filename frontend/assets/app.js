@@ -90,6 +90,9 @@
     ribbonOpen: false,
     plateToolbarOpen: true,
     lensOpen: false,
+    sourceLensEnabled: false,
+    sourceLensFilter: 'all',
+    reusableModulesCache: null,
     focusMode: false,
     railsBeforeFocus: null,
     rightCollapsedBeforeParams: null,
@@ -6154,13 +6157,17 @@
         || (lensRef && lensRef.code && htmlStr.includes(lensRef.code))
       );
       const dimLens = STATE.stdLens !== 'all' && !matchLens;
+      const srcKind = classifyBlockSourceKind(b);
+      const srcMeta = SOURCE_KIND_META[srcKind] || SOURCE_KIND_META.ai_reasoned;
+      const dimSource = STATE.sourceLensFilter !== 'all' && STATE.sourceLensFilter !== srcKind;
       const cls = [
         'block',
         `stage-${stage}`,
         isInvalidated ? 'claim-invalidated' : '',
         b.locked ? 'human-locked' : '',
-        (dimStage || dimLens) ? 'dimmed' : '',
+        (dimStage || dimLens || dimSource) ? 'dimmed' : '',
         matchLens ? 'std-focus' : '',
+        STATE.sourceLensEnabled ? `source-tinted source-tint-${srcKind}` : '',
       ].filter(Boolean).join(' ');
 
       const isCollapsed = Boolean(b.is_collapsed);
@@ -6190,10 +6197,11 @@
         : '点击锁定此段内容（防 AI 覆盖，联动变更仅出红绿建议卡）';
 
       return `
-        <div class="${cls}" id="block-${escAttr(b.id)}" data-block-id="${escAttr(b.id)}" onclick="setActiveBlock('${escAttr(b.id)}')">
+        <div class="${cls}" id="block-${escAttr(b.id)}" data-block-id="${escAttr(b.id)}" data-source-kind="${escAttr(srcKind)}" onclick="setActiveBlock('${escAttr(b.id)}')">
           <div class="blk-head" contenteditable="false">
             <div class="blk-head-left">
               <span class="stage-tag ${stageTagCls}">${stageTagHtml}</span>
+              ${STATE.sourceLensEnabled ? `<span class="source-kind-pill sk-${escAttr(srcKind)}" title="${escAttr(srcMeta.desc)}">${escHtml(srcMeta.label)}</span>` : ''}
               <span class="blk-title">${escHtml(blkDisplayTitle)}</span>
               ${defendedList.length ? `<button type="button" class="defended-pill" onclick="event.stopPropagation();openDefendedChallengesModal('${escAttr(b.id)}')" title="点击查看蓝军发改委退审拷问与正文封堵回应摘要">${uiIco('shield', 'ui-ico-xs')}<span>已封堵 ${defendedList.length} 条退审质疑</span></button>` : ''}
               <span class="presence-pill-slot" id="presence-slot-${escAttr(b.id)}"></span>
@@ -9112,7 +9120,158 @@
     }).join('');
   }
 
+  const SOURCE_KIND_META = {
+    input: { label: '原件直嵌', short: '原件', desc: '来自设计院/甲方上传原件直嵌（黄）' },
+    standard: { label: '规范查表', short: '标准', desc: '来自确定性定额/规范强条查表（绿）' },
+    reusable: { label: '区域复用', short: '复用', desc: '来自区域可复用底稿库（灰）' },
+    ai_reasoned: { label: 'AI 推理', short: 'AI 推理', desc: '由 AI 基于口径与约束推理起草（蓝）' },
+  };
+
+  function classifyBlockSourceKind(b) {
+    const sk = String((b && b.source_kind) || '').trim();
+    if (sk === 'input' || sk === 'standard' || sk === 'reusable') return sk;
+    const html = String((b && b.html_content) || '');
+    const title = String((b && b.title) || '');
+    if (
+      html.includes('data-source-kind="standard"')
+      || html.includes('class="norm-table"')
+      || /(?:定额|核准表|装配式建筑评分|取费标准|风险分级矩阵|用房规模需求表)/.test(title)
+    ) {
+      return 'standard';
+    }
+    return 'ai_reasoned';
+  }
+
+  function computeSourceRatioStats(blocks) {
+    const chars = { input: 0, standard: 0, reusable: 0, ai_reasoned: 0 };
+    const counts = { input: 0, standard: 0, reusable: 0, ai_reasoned: 0 };
+    let totalChars = 0;
+    for (const b of (blocks || [])) {
+      const k = classifyBlockSourceKind(b);
+      const plain = String(b.html_content || '').replace(/<[^>]+>/g, '').replace(/\s+/g, '');
+      const w = Math.max(plain.length, 1);
+      chars[k] += w;
+      counts[k] += 1;
+      totalChars += w;
+    }
+    const pct = (k) => (totalChars > 0 ? Math.round((chars[k] / totalChars) * 100) : 0);
+    return { chars, counts, totalChars, pct };
+  }
+
+  function toggleSourceLens() {
+    STATE.sourceLensEnabled = !STATE.sourceLensEnabled;
+    if (!STATE.sourceLensEnabled) STATE.sourceLensFilter = 'all';
+    renderLensBar();
+    renderEditor();
+    toast(STATE.sourceLensEnabled ? '已开启四色来源着色视图（黄原件 / 绿标准 / 灰复用 / 蓝 AI）' : '已关闭四色来源着色视图');
+  }
+
+  function setSourceLensFilter(kind) {
+    const next = String(kind || 'all');
+    STATE.sourceLensFilter = STATE.sourceLensFilter === next && next !== 'all' ? 'all' : next;
+    if (STATE.sourceLensFilter !== 'all') STATE.sourceLensEnabled = true;
+    renderLensBar();
+    renderEditor();
+  }
+
+  async function openReusableModulesModal() {
+    if (!STATE.projectId) {
+      toast('请先选择或创建项目');
+      return;
+    }
+    $('modal-title').textContent = '区域可复用底稿库（北京市朝阳区）';
+    $('modal-body').innerHTML = `<div class="loading-card" style="padding:18px;">正在加载区域复用底稿并执行时效巡检...</div>`;
+    openModal({ wide: true });
+    try {
+      const data = await apiFetch(projApi('reusable-modules?region=beijing-chaoyang'));
+      STATE.reusableModulesCache = data;
+      const mods = Array.isArray(data.modules) ? data.modules : [];
+      const staleCnt = Number(data.stale_count || 0);
+      const activeCid = (STATE.activeChapter && STATE.activeChapter.id) || 'ch05';
+      const rows = mods.map((m) => {
+        const isStale = m.freshness === 'stale_warn';
+        const statusBadge = isStale
+          ? `<span class="pill warn" title="基准日期 ${escAttr(m.effective_date || '')}，已超过 ${escAttr(m.stale_after_days || 365)} 天">需复核 (${escHtml(m.age_days || '')}天)</span>`
+          : `<span class="pill ok">现行有效</span>`;
+        const insertedBadge = m.already_inserted ? `<span class="pill neutral">已插入</span>` : '';
+        const stdTags = (m.standards || []).slice(0, 3).map((s) => `<span class="reuse-std-tag">${escHtml(s)}</span>`).join('');
+        return `
+          <div class="reuse-mod-card ${isStale ? 'is-stale' : ''}">
+            <div class="reuse-mod-head">
+              <div class="reuse-mod-title">${escHtml(m.title)}</div>
+              <div class="reuse-mod-badges">
+                <span class="pill neutral">${escHtml(m.category)}</span>
+                <span class="pill neutral">${escHtml(m.chapter_id)}</span>
+                ${statusBadge}
+                ${insertedBadge}
+              </div>
+            </div>
+            <div class="reuse-mod-meta">基准日期：${escHtml(m.effective_date || '—')} · ${stdTags || '通用模板'}</div>
+            <div class="reuse-mod-actions">
+              <button type="button" class="btn btn-sm" onclick="insertReusableModule('${escAttr(m.id)}', '${escAttr(m.chapter_id)}')">插入建议章 (${escHtml(m.chapter_id)})</button>
+              ${activeCid !== m.chapter_id ? `<button type="button" class="btn btn-sm btn-slate" onclick="insertReusableModule('${escAttr(m.id)}', '${escAttr(activeCid)}')">插入当前章 (${escHtml(activeCid)})</button>` : ''}
+            </div>
+          </div>`;
+      }).join('');
+      $('modal-body').innerHTML = `
+        <div class="reuse-modal-banner">
+          <span>${escHtml(data.description || '通用底稿模块均标记为「灰色 · 区域复用」，严禁直接沿用过期统计年鉴。')}</span>
+          <span class="pill ${staleCnt > 0 ? 'warn' : 'ok'}">共 ${mods.length} 项 · ${staleCnt > 0 ? `${staleCnt} 项待时效复核` : '全部现行有效'}</span>
+        </div>
+        <div class="reuse-mod-list">${rows || '<div class="empty-hint">暂无可用区域底稿</div>'}</div>`;
+    } catch (err) {
+      $('modal-body').innerHTML = `<div class="empty-hint" style="color:#b91c1c;">加载失败：${escHtml(err.message || err)}</div>`;
+    }
+  }
+
+  async function insertReusableModule(moduleId, chapterId) {
+    if (!STATE.projectId) return;
+    try {
+      const res = await apiFetch(projApi(`reusable-modules/${encodeURIComponent(moduleId)}/insert`), {
+        method: 'POST',
+        body: JSON.stringify({ region_id: 'beijing-chaoyang', chapter_id: chapterId || '' }),
+      });
+      if (res && res.locked_protected) {
+        toast('目标段落已锁定，已生成红绿建议卡（未自动覆写）');
+      } else {
+        toast(`已将区域复用底稿插入 ${res.chapter_id || chapterId}`);
+      }
+      STATE.sourceLensEnabled = true;
+      closeModal();
+      const targetCid = (res && res.chapter_id) || chapterId;
+      if (targetCid) await loadChapter(targetCid);
+      if (STATE.view !== 'editor') switchView('editor', { skipReload: true });
+      $('lens-bar')?.classList.add('open');
+      STATE.lensOpen = true;
+      $('btn-lens-toggle')?.classList.add('active-toggle');
+      renderLensBar();
+    } catch (err) {
+      toast(`插入失败：${err.message || err}`);
+    }
+  }
+
   function renderLensBar() {
+    const colorBtn = $('btn-source-lens-color');
+    if (colorBtn) colorBtn.classList.toggle('active', Boolean(STATE.sourceLensEnabled));
+    const srcWrap = $('source-lens-container');
+    const ratioEl = $('source-lens-ratios');
+    const stats = computeSourceRatioStats(STATE.blocks || []);
+    if (srcWrap) {
+      const order = ['input', 'standard', 'reusable', 'ai_reasoned'];
+      const pills = [
+        `<button type="button" class="lens-pill ${STATE.sourceLensFilter === 'all' ? 'active' : ''}" onclick="setSourceLensFilter('all')">全部 (${(STATE.blocks || []).length})</button>`,
+        ...order.map((k) => {
+          const m = SOURCE_KIND_META[k];
+          const active = STATE.sourceLensFilter === k;
+          return `<button type="button" class="lens-pill lens-src-pill sk-btn-${k} ${active ? 'active' : ''}" onclick="setSourceLensFilter('${k}')" title="${escAttr(m.desc)}"><span class="sk-dot sk-dot-${k}"></span>${escHtml(m.short)} ${stats.pct(k)}%</button>`;
+        }),
+      ];
+      srcWrap.innerHTML = pills.join('');
+    }
+    if (ratioEl) {
+      ratioEl.textContent = '';
+    }
+
     const container = $('lens-pills-container');
     if (!container) return;
     const adoptedRefs = Object.values(STATE.allRefsMap)
@@ -15790,6 +15949,10 @@
     previewMediaAsset,
     insertMediaAssetToChapter,
     deleteMediaAssetItem,
+    toggleSourceLens,
+    setSourceLensFilter,
+    openReusableModulesModal,
+    insertReusableModule,
   });
 
   document.addEventListener('DOMContentLoaded', initApp);

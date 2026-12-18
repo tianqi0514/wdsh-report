@@ -793,6 +793,39 @@ function deserializeContainerChildren(container: Element): any[] {
         });
         return;
       }
+      if (cls.includes('table-conflict-banner') || cls.includes('verbatim-gap-note')) {
+        const iconKind = cls.includes('table-conflict-banner') ? 'conflict' : 'gap';
+        const parts: string[] = [];
+        const walkCalloutText = (node: Element) => {
+          const kids = Array.from(node.childNodes);
+          for (const kn of kids) {
+            if (kn.nodeType === Node.TEXT_NODE) {
+              const t = (kn.textContent || '').replace(/\s+/g, ' ').trim();
+              if (t) parts.push(t);
+            } else if (kn.nodeType === Node.ELEMENT_NODE) {
+              const ke = kn as Element;
+              const kt = ke.tagName.toLowerCase();
+              if (kt === 'li') {
+                const liTxt = (ke.textContent || '').replace(/\s+/g, ' ').trim();
+                if (liTxt) parts.push(`• ${liTxt}`);
+              } else if (['p', 'div', 'h4', 'h5', 'strong'].includes(kt) && !ke.querySelector('li,p,div')) {
+                const bt = (ke.textContent || '').replace(/\s+/g, ' ').trim();
+                if (bt) parts.push(bt);
+              } else {
+                walkCalloutText(ke);
+              }
+            }
+          }
+        };
+        walkCalloutText(el);
+        const textOut = parts.join(' ｜ ') || cleanInlineText(el.textContent || '');
+        blocks.push({
+          type: NODE_TYPES.callout,
+          icon: iconKind,
+          children: ensureInlineChildren(textOut ? [{ text: textOut }] : []),
+        });
+        return;
+      }
       if (cls.includes('plate-equation') || el.hasAttribute('data-tex')) {
         blocks.push({
           type: NODE_TYPES.equation,

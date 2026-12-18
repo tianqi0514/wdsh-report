@@ -203,7 +203,7 @@ export function CalloutElement(props: any) {
 
   return (
     <DraggableBlockWrapper element={props.element}>
-      <PlateElement {...props} className="plate-callout-el" data-plate-callout="true">
+      <PlateElement {...props} className="plate-callout-el" data-plate-callout="true" data-icon={iconKey}>
         <button
           type="button"
           className="plate-callout-icon"

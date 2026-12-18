@@ -648,7 +648,12 @@ def extract_docx_verbatim_bundle(
         for sec in valid_sections:
             parts: List[str] = []
             if sec.get("table_conflicts"):
+                seen_cf_keys = set()
                 for cf in sec["table_conflicts"]:
+                    cf_key = str(cf.get("table_key") or cf.get("caption") or "")
+                    if cf_key in seen_cf_keys:
+                        continue
+                    seen_cf_keys.add(cf_key)
                     diff_lines = "；".join(html_lib.escape(d) for d in (cf.get("differences") or [])[:4])
                     parts.append(
                         f'<div class="table-conflict-banner" data-conflict-key="{html_lib.escape(cf["table_key"])}">'

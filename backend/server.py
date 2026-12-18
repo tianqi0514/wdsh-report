@@ -689,6 +689,71 @@ class WorkbenchApp:
             raise APIError(f"项目不存在: {project_id}", status=404, code="PROJECT_NOT_FOUND")
         return proj
 
+    def _load_reusable_region_modules(self, region_id: str = "beijing-chaoyang") -> Dict[str, Any]:
+        """Load regional reusable drafting modules and compute NormWatcher-style freshness status."""
+        import datetime as _dt
+        clean_rid = re.sub(r"[^a-z0-9_\-]", "", str(region_id or "beijing-chaoyang").lower()) or "beijing-chaoyang"
+        candidates = []
+        packs_dir = getattr(self.config, "packs_dir", None)
+        if packs_dir:
+            candidates.append(Path(packs_dir) / "_regions" / clean_rid / "modules.json")
+        candidates.append(Path(__file__).resolve().parent.parent / "packs" / "_regions" / clean_rid / "modules.json")
+        target_path = next((p for p in candidates if p.is_file()), None)
+        if not target_path:
+            return {
+                "ok": True,
+                "region_id": clean_rid,
+                "region_name": clean_rid,
+                "modules": [],
+                "total": 0,
+                "stale_count": 0,
+            }
+        raw = json.loads(target_path.read_text(encoding="utf-8"))
+        default_stale = int(raw.get("stale_after_days") or 365)
+        today = _dt.date.today()
+        modules_out: List[Dict[str, Any]] = []
+        stale_count = 0
+        for item in raw.get("modules") or []:
+            if not isinstance(item, dict) or not item.get("id"):
+                continue
+            eff_str = str(item.get("effective_date") or "").strip()
+            stale_days = int(item.get("stale_after_days") or default_stale)
+            age_days = None
+            freshness = "fresh"
+            if eff_str:
+                try:
+                    eff_dt = _dt.date.fromisoformat(eff_str[:10])
+                    age_days = max(0, (today - eff_dt).days)
+                    if age_days > stale_days:
+                        freshness = "stale_warn"
+                        stale_count += 1
+                except ValueError:
+                    freshness = "fresh"
+            modules_out.append({
+                "id": str(item["id"]),
+                "title": str(item.get("title") or item["id"]),
+                "chapter_id": str(item.get("chapter_id") or "ch05"),
+                "category": str(item.get("category") or "通用专项"),
+                "effective_date": eff_str,
+                "stale_after_days": stale_days,
+                "age_days": age_days,
+                "freshness": freshness,
+                "standards": list(item.get("standards") or []),
+                "tags": list(item.get("tags") or []),
+                "html_content": str(item.get("html_content") or ""),
+                "source_kind": "reusable",
+            })
+        return {
+            "ok": True,
+            "region_id": str(raw.get("region_id") or clean_rid),
+            "region_name": str(raw.get("region_name") or clean_rid),
+            "description": str(raw.get("description") or ""),
+            "version": str(raw.get("version") or "1.0.0"),
+            "modules": modules_out,
+            "total": len(modules_out),
+            "stale_count": stale_count,
+        }
+
     def _intake_verbatim_docx(
         self,
         project_id: str,
@@ -1694,6 +1759,11 @@ class WorkbenchApp:
                     ai_engine=self.ai,
                 )
             )
+
+        # ---- REUSABLE REGIONAL MODULES (v1.3.0) ----
+        if path == "/api/reusable-modules" and method == "GET":
+            region_q = (query.get("region", ["beijing-chaoyang"])[0] or "beijing-chaoyang").strip()
+            return _ok(self._load_reusable_region_modules(region_q))
 
         # ---- PRECEDENT VAULT ROUTES (v1.1.0 PageIndex) ----
         if path == "/api/precedents" and method == "GET":
@@ -2809,6 +2879,91 @@ class WorkbenchApp:
                 },
             )
             return _ok({"ok": True, "locked_protected": False, "block": updated, "chapter_id": cid, "block_id": updated["id"]})
+
+        # ---- REUSABLE REGIONAL MODULES (v1.3.0) ----
+        if sub == "/reusable-modules" and method == "GET":
+            self._require_project(pid)
+            region_q = (query.get("region", ["beijing-chaoyang"])[0] or "beijing-chaoyang").strip()
+            bundle = self._load_reusable_region_modules(region_q)
+            inserted_ids = set()
+            for ch_row in self.db.list_chapters(pid):
+                for blk in self.db.get_chapter_blocks(pid, ch_row["id"]):
+                    if str(blk.get("source_kind") or "") == "reusable" and blk.get("source_file_id"):
+                        inserted_ids.add(str(blk["source_file_id"]))
+            for mod in bundle.get("modules", []):
+                mod["already_inserted"] = mod["id"] in inserted_ids
+            return _ok(bundle)
+
+        m_reuse_ins = re.match(r"^/reusable-modules/([A-Za-z0-9_\-]+)/insert$", sub)
+        if m_reuse_ins and method == "POST":
+            self._require_project(pid)
+            mid = m_reuse_ins.group(1)
+            data = _json_body()
+            region_q = str(data.get("region_id") or "beijing-chaoyang").strip()
+            bundle = self._load_reusable_region_modules(region_q)
+            mod = next((m for m in bundle.get("modules", []) if m["id"] == mid), None)
+            if not mod:
+                raise APIError(f"区域底稿模块不存在: {mid}", status=404, code="MODULE_NOT_FOUND")
+            cid = str(data.get("chapter_id") or mod.get("chapter_id") or "ch05").strip()
+            ch_blocks = self.db.get_chapter_blocks(pid, cid)
+            norm_title = re.sub(r"[\s·:：]+", "", str(mod["title"])).lower()
+            existing = next(
+                (
+                    b for b in ch_blocks
+                    if str(b.get("source_file_id") or "") == mid
+                    or re.sub(r"[\s·:：]+", "", str(b.get("title") or "")).lower() == norm_title
+                ),
+                None,
+            )
+            mod_html = str(mod.get("html_content") or "")
+            if mod.get("freshness") == "stale_warn":
+                age_d = mod.get("age_days")
+                mod_html = (
+                    f'<div class="verbatim-gap-note"><strong>时效复核提醒：</strong>'
+                    f'本区域复用底稿基准日期为 {html_lib.escape(str(mod.get("effective_date") or ""))}（距今约 {age_d} 天），请结合最新年度规划与统计公报复核后报批。</div>\n'
+                    + mod_html
+                )
+            if existing and existing.get("locked"):
+                sug_obj = {
+                    "id": make_id("sug_reuse"),
+                    "source": "reusable_insert",
+                    "reason": f"插入区域复用底稿「{mod['title']}」（目标段落已锁定，已生成建议卡）",
+                    "old_excerpt": re.sub(r"<[^>]+>", " ", existing.get("html_content") or "")[:180],
+                    "new_excerpt": re.sub(r"<[^>]+>", " ", mod_html)[:220],
+                    "proposed_html": mod_html,
+                    "changed_slots": [],
+                    "verdict": "reusable_patch",
+                    "created_at": utc_now(),
+                }
+                self.db.set_block_suggestion(pid, existing["id"], sug_obj)
+                return _ok({"ok": True, "locked_protected": True, "suggestion": sug_obj, "chapter_id": cid, "block_id": existing["id"]})
+
+            bid = str(existing["id"]) if existing else f"reuse_{cid}_{mid[-10:]}"
+            seq_val = int(existing["seq"]) if existing else (max((int(b.get("seq") or 0) for b in ch_blocks), default=0) + 1)
+            saved_blk = self.db.upsert_block(
+                pid,
+                {
+                    "id": bid,
+                    "chapter_id": cid,
+                    "seq": seq_val,
+                    "title": mod["title"],
+                    "stage": "pending" if mod.get("freshness") == "stale_warn" else "ready",
+                    "owner": "human",
+                    "locked": False,
+                    "html_content": mod_html,
+                    "source_kind": "reusable",
+                    "source_file_id": mid,
+                },
+            )
+            self.db.log_decision(
+                pid,
+                "insert_reusable_module",
+                "reusable_module",
+                mid,
+                {"chapter_id": cid, "title": mod["title"], "freshness": mod.get("freshness")},
+                actor="human",
+            )
+            return _ok({"ok": True, "locked_protected": False, "block": saved_blk, "chapter_id": cid, "block_id": saved_blk["id"]})
 
         m_media_item = re.match(r"^/media/([A-Za-z0-9_\-]+)$", sub)
         if m_media_item and method == "PATCH":

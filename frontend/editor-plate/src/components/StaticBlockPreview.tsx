@@ -263,18 +263,28 @@ export const StaticBlockPreview = React.memo(function StaticBlockPreview({
       case NODE_TYPES.hr:
         return <hr key={key} className="plate-hr" />;
 
-      case NODE_TYPES.callout:
+      case NODE_TYPES.callout: {
+        const cIcon = String(node.icon || 'info');
+        const isWarn = cIcon === 'conflict' || cIcon === 'gap' || cIcon === 'warn' || cIcon === 'warning';
         return (
-          <div key={key} className="plate-callout-el" data-plate-callout="true">
+          <div key={key} className="plate-callout-el" data-plate-callout="true" data-icon={cIcon}>
             <span className="plate-callout-icon" aria-hidden="true">
-              <svg className="ui-ico ui-ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="8" cy="8" r="5.5" />
-                <path d="M8 7.2v3.5M8 5.2h.01" />
-              </svg>
+              {isWarn ? (
+                <svg className="ui-ico ui-ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M8 2.2 14 13H2L8 2.2Z" />
+                  <path d="M8 6.4v3.2M8 11.4h.01" />
+                </svg>
+              ) : (
+                <svg className="ui-ico ui-ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                  <circle cx="8" cy="8" r="5.5" />
+                  <path d="M8 7.2v3.5M8 5.2h.01" />
+                </svg>
+              )}
             </span>
             <div className="plate-callout-body">{kids}</div>
           </div>
         );
+      }
 
       case NODE_TYPES.toggle:
         return (
