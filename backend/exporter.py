@@ -1378,6 +1378,15 @@ def _add_toc_page(
         r_ch.font.size = Pt(11)
         _set_run_east_asia_font(r_ch, "黑体")
 
+    for extra_ch in ("第11章  附表", "第12章  附图", "第13章  附件"):
+        p_item = doc.add_paragraph()
+        p_item.paragraph_format.space_after = Pt(4)
+        p_item.paragraph_format.left_indent = Cm(0.4)
+        r_ch = p_item.add_run(extra_ch)
+        r_ch.bold = True
+        r_ch.font.size = Pt(11)
+        _set_run_east_asia_font(r_ch, "黑体")
+
     p_app = doc.add_paragraph()
     p_app.paragraph_format.space_before = Pt(8)
     p_app.paragraph_format.space_after = Pt(4)
@@ -2034,6 +2043,247 @@ def _inject_word_comments_part(docx_bytes: bytes, comments_records: List[Dict[st
     return out_buf.getvalue()
 
 
+def _resolve_staff_roster(
+    export_settings: Dict[str, Any],
+    proj: Dict[str, Any],
+) -> List[Dict[str, str]]:
+    """Extract sanitized staff_roster entries from export_settings (with raw export_settings_json fallback)."""
+    raw_roster = export_settings.get("staff_roster")
+    if not isinstance(raw_roster, list):
+        raw_json = proj.get("export_settings_json")
+        if isinstance(raw_json, str) and raw_json.strip():
+            try:
+                parsed = json.loads(raw_json)
+                if isinstance(parsed, dict) and isinstance(parsed.get("staff_roster"), list):
+                    raw_roster = parsed["staff_roster"]
+            except Exception:
+                raw_roster = []
+    if not isinstance(raw_roster, list):
+        return []
+    cleaned: List[Dict[str, str]] = []
+    for item in raw_roster:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "").strip()
+        name = str(item.get("name") or "").strip()
+        title = str(item.get("title") or "").strip()
+        cert_no = str(item.get("cert_no") or "").strip()
+        if any((role, name, title, cert_no)):
+            cleaned.append(
+                {
+                    "role": role or "—",
+                    "name": name or "—",
+                    "title": title or "—",
+                    "cert_no": cert_no or "—",
+                }
+            )
+    return cleaned
+
+
+def _add_staff_roster_page(
+    doc: Any,
+    staff_roster: List[Dict[str, str]],
+    *,
+    head_font_ea: str = "黑体",
+    body_font_ea: str = "仿宋_GB2312",
+    author_org: str = "",
+) -> None:
+    """Insert a formal centered 《编制人员名单》 sign-off page right after the cover page."""
+    if not staff_roster:
+        return
+    p_hd = doc.add_paragraph()
+    p_hd.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p_hd.paragraph_format.space_before = Pt(10)
+    p_hd.paragraph_format.space_after = Pt(12)
+    r_hd = p_hd.add_run("编 制 人 员 名 单")
+    r_hd.bold = True
+    r_hd.font.size = Pt(16)
+    _set_run_east_asia_font(r_hd, head_font_ea)
+
+    if author_org:
+        p_org = doc.add_paragraph()
+        p_org.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        p_org.paragraph_format.space_after = Pt(8)
+        r_org = p_org.add_run(f"编制单位：{author_org}")
+        r_org.font.size = Pt(11)
+        r_org.font.color.rgb = RGBColor(0x48, 0x50, 0x56)
+        _set_run_east_asia_font(r_org, body_font_ea)
+
+    rows = [
+        [r["role"], r["name"], r["title"], r["cert_no"]]
+        for r in staff_roster
+    ]
+    _add_styled_table(doc, ["职责分工", "姓名", "职称", "执业资格证书号"], rows)
+    doc.add_page_break()
+
+
+def _add_approval_chapters_11_to_13(
+    doc: Any,
+    *,
+    pack_id: str,
+    slots_map: Dict[str, Dict[str, Any]],
+    vitals: Dict[str, Any],
+    proj: Dict[str, Any],
+    export_settings: Dict[str, Any],
+    charts_list: List[Dict[str, Any]],
+    files: List[Dict[str, Any]],
+    existing_body_html: str,
+    head_font_ea: str = "黑体",
+) -> None:
+    """Append standard government-approval structural chapters 11 (附表), 12 (附图), 13 (附件)."""
+    # ===== 第11章 附表 =====
+    doc.add_page_break()
+    doc.add_heading("第11章 附表", level=1)
+
+    # 11.1 投资估算汇总表
+    doc.add_heading("11.1 投资估算汇总表", level=2)
+    eng_slot = slots_map.get("eng_cost") or {}
+    other_slot = slots_map.get("other_cost") or {}
+    cont_slot = slots_map.get("contingency_cost") or {}
+    tot_slot = slots_map.get("total_investment") or {}
+    tot_val = tot_slot.get("value") if isinstance(tot_slot.get("value"), (int, float)) else None
+
+    def _inv_pct(slot_obj: Dict[str, Any]) -> str:
+        val = slot_obj.get("value")
+        if isinstance(val, (int, float)) and tot_val and tot_val > 0:
+            return f"{(val / tot_val) * 100.0:.2f}%"
+        return "—"
+
+    inv_rows = [
+        ["第一部分", "工程费用（建安工程及设备购置费）", _fmt_val(eng_slot), _inv_pct(eng_slot), "含主体建筑、安装及室外配套工程"],
+        ["第二部分", "工程建设其他费用", _fmt_val(other_slot), _inv_pct(other_slot), "按现行国家及地方取费标准核算"],
+        ["第三部分", "预备费（基本预备费）", _fmt_val(cont_slot), _inv_pct(cont_slot), "按第一、二部分费用之和计列"],
+        ["合计", "项目估算总投资", _fmt_val(tot_slot), "100.00%" if tot_val else "—", f"资金模式：{'专项债 / 经营性' if str(proj.get('funding_mode') or export_settings.get('funding_mode') or '').strip().lower() in {'special_bond', '专项债'} else '政府直接投资'}"],
+    ]
+    _add_styled_table(doc, ["序号", "费用构成项目", "估算金额（万元）", "占总投资比例", "测算说明"], inv_rows)
+
+    # 11.2 edu-school 定额附表（教学用房需求表、招标方案核准表、二类费取费标准表）
+    if pack_id == "edu-school":
+        try:
+            construction_mode = str(
+                proj.get("construction_mode")
+                or export_settings.get("construction_mode")
+                or (slots_map.get("construction_mode") or {}).get("value")
+                or "new"
+            ).strip()
+            funding_mode = str(
+                proj.get("funding_mode")
+                or export_settings.get("funding_mode")
+                or (slots_map.get("funding_mode") or {}).get("value")
+                or "gov_direct"
+            ).strip()
+            if hasattr(calc_mod, "build_school_norm_tables"):
+                norm_tables = calc_mod.build_school_norm_tables(
+                    slots_map,
+                    construction_mode=construction_mode,
+                    funding_mode=funding_mode,
+                )
+                target_keys = ("room_area_norms", "bidding_approval", "other_cost_fees")
+                sub_idx = 2
+                for tkey in target_keys:
+                    tbl = norm_tables.get(tkey)
+                    if not isinstance(tbl, dict) or not tbl.get("html"):
+                        continue
+                    t_title = str(tbl.get("title") or tkey)
+                    already_embedded = (
+                        f'data-norm-table="{tkey}"' in existing_body_html
+                        or f"data-norm-table='{tkey}'" in existing_body_html
+                        or (t_title and t_title in existing_body_html)
+                    )
+                    doc.add_heading(f"11.{sub_idx} {t_title}", level=2)
+                    if already_embedded:
+                        p_ref = doc.add_paragraph(f"（本表已在正文对应章节中完整列示，详见正文 {tbl.get('table_no') or ''}《{t_title}》。）")
+                        p_ref.paragraph_format.first_line_indent = Cm(0.74)
+                    else:
+                        _render_html_block_to_docx(doc, str(tbl["html"]), slots_map, block_title=t_title)
+                    sub_idx += 1
+        except Exception:
+            pass
+
+    # ===== 第12章 附图 =====
+    doc.add_page_break()
+    doc.add_heading("第12章 附图", level=1)
+    p_fig_hd = doc.add_paragraph()
+    p_fig_hd.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p_fig_hd.paragraph_format.space_before = Pt(4)
+    p_fig_hd.paragraph_format.space_after = Pt(4)
+    r_fig_hd = p_fig_hd.add_run("附图清册")
+    r_fig_hd.bold = True
+    r_fig_hd.font.size = Pt(11)
+    _set_run_east_asia_font(r_fig_hd, head_font_ea)
+
+    fig_rows: List[List[str]] = []
+    seq = 1
+    for ch_obj in (charts_list or []):
+        fig_rows.append(
+            [
+                str(seq),
+                str(ch_obj.get("fig_no") or f"附图-{seq}"),
+                str(ch_obj.get("title") or "工程与财务统计图"),
+                "系统自动绘制工程统计图",
+                "已生成并嵌入正文",
+            ]
+        )
+        seq += 1
+
+    std_drawings = [
+        ("附图-01", "项目区域位置图", ("区位", "位置图")),
+        ("附图-02", "总平面布置图（含日照分析与消防车道）", ("总平面", "总图")),
+        ("附图-03", "项目鸟瞰图及主要视角效果图", ("鸟瞰", "效果图", "透视")),
+        ("附图-04", "主要建筑各层平面图", ("平面图", "首层", "标准层")),
+        ("附图-05", "主要建筑立面图", ("立面图", "立面")),
+        ("附图-06", "主要建筑剖面图", ("剖面图", "剖面")),
+        ("附图-07", "室外管线综合及竖向设计示意图", ("管线", "竖向")),
+    ]
+    for fig_no, fig_name, kw_tuple in std_drawings:
+        matched_file = next(
+            (
+                str(f.get("filename") or "")
+                for f in (files or [])
+                if any(kw in str(f.get("filename") or "") for kw in kw_tuple)
+            ),
+            "",
+        )
+        status_str = f"已关联提资原件（{matched_file}）" if matched_file else "待设计院出图后装订"
+        fig_rows.append([str(seq), fig_no, fig_name, "报批标准建筑/工程附图位", status_str])
+        seq += 1
+    _add_styled_table(doc, ["序号", "图号", "附图名称", "图纸类别", "编制 / 装订状态"], fig_rows)
+
+    # ===== 第13章 附件 =====
+    doc.add_page_break()
+    doc.add_heading("第13章 附件", level=1)
+    p_att_hd = doc.add_paragraph()
+    p_att_hd.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p_att_hd.paragraph_format.space_before = Pt(4)
+    p_att_hd.paragraph_format.space_after = Pt(4)
+    r_att_hd = p_att_hd.add_run("附件目录清册")
+    r_att_hd.bold = True
+    r_att_hd.font.size = Pt(11)
+    _set_run_east_asia_font(r_att_hd, head_font_ea)
+
+    att_rows: List[List[str]] = []
+    status_label_map = {
+        "parsed": "已解析入库",
+        "uploaded": "已上传归档",
+        "pending": "待解析核验",
+        "error": "解析异常待核",
+    }
+    for idx, f in enumerate(files or [], start=1):
+        pg = int(f.get("page_count") or 0)
+        st_cn = status_label_map.get(str(f.get("status") or "").strip().lower(), str(f.get("status") or "已归档"))
+        att_rows.append(
+            [
+                str(idx),
+                str(f.get("filename") or f"附件{idx}"),
+                str(f.get("folder_cat") or "报批支撑文件"),
+                f"{pg} 页 / {st_cn}" if pg > 0 else st_cn,
+            ]
+        )
+    if not att_rows:
+        att_rows.append(["1", "立项批复、规划意见、地勘报告及资金落实证明等红头文件", "报批必备要件", "待上传原件后装订"])
+    _add_styled_table(doc, ["序号", "附件名称", "资料类别", "页数 / 状态"], att_rows)
+
+
 def build_report_docx(
     db: WorkbenchDB,
     project_id: str,
@@ -2191,6 +2441,17 @@ def build_report_docx(
             _set_run_east_asia_font(ps.runs[0], head_font_ea)
     doc.add_page_break()
 
+    # ===== STAFF ROSTER SIGN-OFF PAGE (WHEN CONFIGURED) =====
+    staff_roster = _resolve_staff_roster(export_settings, proj)
+    if staff_roster:
+        _add_staff_roster_page(
+            doc,
+            staff_roster,
+            head_font_ea=head_font_ea,
+            body_font_ea=body_font_ea,
+            author_org=str(export_settings.get("author_org") or "").strip(),
+        )
+
     # ===== WORD NATIVE TABLE OF CONTENTS + TABLE & FIGURE INDEX =====
     _add_toc_page(doc, chapters, std_tables, charts_list=charts_list)
     _add_table_figure_index_page(doc, std_tables, extra_index_tables, charts_list=charts_list)
@@ -2338,6 +2599,25 @@ def build_report_docx(
             _anchor_ooxml_comment_to_paragraph(target_p, cid, anchor_text=rec["anchor_text"])
             word_comments_records.append(rec)
             attached_disc_ids.add(did)
+
+    # ===== CHAPTERS 11-13: STANDARD APPROVAL SCHEDULES, DRAWINGS & ATTACHMENTS =====
+    existing_body_html = "\n".join(
+        str(blk.get("html_content") or "")
+        for blks in chapter_blocks_cache.values()
+        for blk in blks
+    )
+    _add_approval_chapters_11_to_13(
+        doc,
+        pack_id=pack_id,
+        slots_map=slots_map,
+        vitals=vitals,
+        proj=proj,
+        export_settings=export_settings,
+        charts_list=charts_list,
+        files=files,
+        existing_body_html=existing_body_html,
+        head_font_ea=head_font_ea,
+    )
 
     # ===== APPENDIX: FULL SLOT REGISTRY & SENSITIVITY =====
     doc.add_page_break()

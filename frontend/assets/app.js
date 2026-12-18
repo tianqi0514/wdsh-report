@@ -2966,6 +2966,24 @@
         <label>建设地点</label>
         <input id="new-proj-location" value="" placeholder="如：北京市丰台区 / 上海市浦东新区" />
       </div>
+      <div class="new-proj-modes-grid">
+        <div class="form-field">
+          <label>建设性质</label>
+          <input type="hidden" id="new-proj-construction-mode" value="new" />
+          <div class="mode-pill-group" role="radiogroup" aria-label="建设性质">
+            <button type="button" class="mode-pill-btn active" data-mode-group="construction" data-mode-val="new" onclick="selectNewProjMode('construction','new')">新建</button>
+            <button type="button" class="mode-pill-btn" data-mode-group="construction" data-mode-val="expansion" onclick="selectNewProjMode('construction','expansion')">改扩建</button>
+          </div>
+        </div>
+        <div class="form-field">
+          <label>资金模式</label>
+          <input type="hidden" id="new-proj-funding-mode" value="gov_direct" />
+          <div class="mode-pill-group" role="radiogroup" aria-label="资金模式">
+            <button type="button" class="mode-pill-btn active" data-mode-group="funding" data-mode-val="gov_direct" onclick="selectNewProjMode('funding','gov_direct')">政府直投</button>
+            <button type="button" class="mode-pill-btn" data-mode-group="funding" data-mode-val="special_bond" onclick="selectNewProjMode('funding','special_bond')">专项债 / 经营性</button>
+          </div>
+        </div>
+      </div>
       <div class="info-card" style="font-size:12px;color:var(--ink-2);" id="new-proj-pack-hint">
         新建项目将自动预置：发改 304 号文 10 章大纲、对应行业核心工程参数、强条规范底库、V8 行业防串词门禁与团队常驻审校清单（团队审校规范模板）。
       </div>`;
@@ -2992,10 +3010,21 @@
     }
   }
 
+  function selectNewProjMode(group, val) {
+    const isConstruction = group === 'construction';
+    const hiddenEl = $(isConstruction ? 'new-proj-construction-mode' : 'new-proj-funding-mode');
+    if (hiddenEl) hiddenEl.value = val;
+    document.querySelectorAll(`.mode-pill-btn[data-mode-group="${group}"]`).forEach((btn) => {
+      btn.classList.toggle('active', btn.getAttribute('data-mode-val') === val);
+    });
+  }
+
   async function submitNewProject() {
     const name = ($('new-proj-name')?.value || '').trim();
     const location = ($('new-proj-location')?.value || '').trim() || '北京市';
     const pack_id = $('new-proj-pack')?.value || 'edu-school';
+    const construction_mode = ($('new-proj-construction-mode')?.value || 'new').trim();
+    const funding_mode = ($('new-proj-funding-mode')?.value || 'gov_direct').trim();
     if (!name) {
       toast('请输入项目名称');
       return;
@@ -3005,7 +3034,7 @@
     try {
       const res = await apiFetch('api/projects', {
         method: 'POST',
-        body: { name, location, pack_id, copy_demo: false },
+        body: { name, location, pack_id, construction_mode, funding_mode, copy_demo: false },
       });
       closeModal();
       await refreshProjectList();
@@ -5940,6 +5969,7 @@
           : `${statusDot('ready')}<span>已成稿</span>`);
       const verdictText = b.verdict ? String(typeof b.verdict === 'string' ? b.verdict : (b.verdict.label || '')) : '';
       const isAbnormalVerdict = Boolean(verdictText && !['已核验', '通过', '合规', '已成稿'].includes(verdictText));
+      const defendedList = getBlockDefendedChallenges(b);
       const blkDisplayTitle = isReadySkeleton
         ? String(b.title || '').replace(/[（(](?:骨架留白|待提资与生成)[）)]/g, '（待 AI 写稿）')
         : (b.title || '');
@@ -5958,6 +5988,7 @@
             <div class="blk-head-left">
               <span class="stage-tag ${stageTagCls}">${stageTagHtml}</span>
               <span class="blk-title">${escHtml(blkDisplayTitle)}</span>
+              ${defendedList.length ? `<button type="button" class="defended-pill" onclick="event.stopPropagation();openDefendedChallengesModal('${escAttr(b.id)}')" title="点击查看蓝军发改委退审拷问与正文封堵回应摘要">${uiIco('shield', 'ui-ico-xs')}<span>已封堵 ${defendedList.length} 条退审质疑</span></button>` : ''}
               <span class="presence-pill-slot" id="presence-slot-${escAttr(b.id)}"></span>
               ${isAbnormalVerdict ? `<span class="pill warn">${escHtml(verdictText)}</span>` : ''}
             </div>
@@ -7027,7 +7058,60 @@
     renderFactStrip();
   }
 
+  function getBlockDefendedChallenges(b) {
+    if (!b || typeof b !== 'object') return [];
+    if (Array.isArray(b.defended_challenges) && b.defended_challenges.length) return b.defended_challenges;
+    if (b.verdict && typeof b.verdict === 'object' && Array.isArray(b.verdict.defended_challenges) && b.verdict.defended_challenges.length) {
+      return b.verdict.defended_challenges;
+    }
+    return [];
+  }
+
+  function openDefendedChallengesModal(blockId) {
+    const b = (STATE.blocks || []).find((x) => x.id === blockId);
+    const items = getBlockDefendedChallenges(b);
+    if (!b || !items.length) {
+      toast('当前段落暂无退审质疑封堵记录');
+      return;
+    }
+    $('modal-title').textContent = `退审质疑封堵记录 · ${b.title || blockId}`;
+    $('modal-body').innerHTML = `
+      <p style="font-size:12px;color:var(--ink-2);margin-bottom:12px;">
+        以下为写作阶段模拟发改委/行业评审专家发起的退审拷问，以及本段正文已完成的定量与强条封堵回应摘要（共 ${items.length} 条）：
+      </p>
+      <div class="defended-list">
+        ${items.map((item, idx) => {
+          const isObj = item && typeof item === 'object';
+          const q = isObj ? (item.challenge || item.question || item.critique || item.issue || item.title || '') : String(item);
+          const a = isObj ? (item.defense || item.response || item.resolution || item.summary || item.answer || '') : '';
+          const tag = isObj ? (item.dimension || item.category || item.severity || '') : '';
+          return `
+            <div class="defended-item">
+              <div class="defended-item-head">
+                <span class="defended-item-no">质疑 #${idx + 1}</span>
+                ${tag ? `<span class="pill neutral">${escHtml(String(tag))}</span>` : ''}
+                <span class="pill ok">已封堵</span>
+              </div>
+              <div class="defended-item-q"><strong>发改委拷问：</strong>${escHtml(q || '—')}</div>
+              ${a ? `<div class="defended-item-a"><strong>正文封堵回应：</strong>${escHtml(a)}</div>` : ''}
+            </div>`;
+        }).join('')}
+      </div>`;
+    $('modal-foot').innerHTML = `<button class="btn btn-dark" onclick="closeModal()">关闭</button>`;
+    openModal();
+  }
+
   /* ==================== CENTER VIEW 2: PARAMETERS TABLE ==================== */
+
+  function renderProjectModeTags() {
+    const el = $('params-mode-tags');
+    if (!el || !STATE.project) return;
+    const cm = String(STATE.project.construction_mode || (STATE.slotMap?.construction_mode?.value) || 'new').toLowerCase();
+    const fm = String(STATE.project.funding_mode || (STATE.slotMap?.funding_mode?.value) || 'gov_direct').toLowerCase();
+    const cmLabel = (cm === 'expansion' || cm === 'renovation' || cm === '改扩建') ? '改扩建' : '新建';
+    const fmLabel = (fm === 'special_bond' || fm === '专项债') ? '专项债 / 经营性' : '政府直投';
+    el.innerHTML = `<span class="pill neutral">${escHtml(cmLabel)}</span><span class="pill ok">${escHtml(fmLabel)}</span>`;
+  }
 
   function renderParamsTable() {
     const root = $('params-table-root');
@@ -7035,6 +7119,7 @@
     if (STATE.project) {
       const titleEl = $('params-view-title');
       if (titleEl) titleEl.textContent = '项目参数表';
+      renderProjectModeTags();
     }
     syncFreezeAllButton();
 
@@ -9569,6 +9654,124 @@
     if (STATE.wavePollTimer) {
       clearInterval(STATE.wavePollTimer);
       STATE.wavePollTimer = null;
+    }
+  }
+
+  /* ----- PRECEDENT VAULT (PAGEINDEX) CONTROL BAR ----- */
+
+  async function fetchPrecedentBar() {
+    if (!STATE.projectId) return;
+    const [listRes, bindRes] = await Promise.allSettled([
+      apiFetch('api/precedents'),
+      apiFetch(projApi('precedent-binding')),
+    ]);
+    const rawList = listRes.status === 'fulfilled' ? listRes.value : null;
+    const items = Array.isArray(rawList)
+      ? rawList
+      : (rawList && Array.isArray(rawList.cases)
+        ? rawList.cases
+        : (rawList && Array.isArray(rawList.precedents)
+          ? rawList.precedents
+          : (rawList && Array.isArray(rawList.items) ? rawList.items : [])));
+    STATE.precedentsList = items;
+    const rawBind = bindRes.status === 'fulfilled' ? bindRes.value : null;
+    STATE.precedentBinding = (rawBind && (rawBind.binding || rawBind)) || null;
+    renderPrecedentBar();
+  }
+
+  function renderPrecedentBar() {
+    const sel = $('precedent-select');
+    const pill = $('precedent-status-pill');
+    if (!sel) return;
+    const items = Array.isArray(STATE.precedentsList) ? STATE.precedentsList : [];
+    const bind = STATE.precedentBinding || {};
+    const boundIds = Array.isArray(bind.precedent_case_ids) ? bind.precedent_case_ids : [];
+    const autoIds = Array.isArray(bind.auto_selected_case_ids) ? bind.auto_selected_case_ids : [];
+    const boundId = String(bind.precedent_id || bind.selected_id || bind.id || boundIds[0] || '').trim();
+    const matchedObj = items.find((p) => String(p.case_id || p.id || '') === (autoIds[0] || boundId));
+    const matchedTitle = String(bind.matched_title || bind.title || bind.precedent_title || (matchedObj && (matchedObj.title || matchedObj.case_id)) || '').trim();
+    const isManual = Boolean(boundId && bind.mode !== 'auto' && bind.precedent_auto_pair !== true);
+
+    const opts = [`<option value="auto" ${!isManual ? 'selected' : ''}>自动匹配${matchedTitle ? ` · ${escHtml(matchedTitle)}` : '（按行业与模式）'}</option>`];
+    items.forEach((p) => {
+      const pid = String(p.case_id || p.id || p.precedent_id || '').trim();
+      if (!pid) return;
+      const ptitle = String(p.title || p.name || p.filename || pid).trim();
+      const tag = p.build_nature ? ` [${p.build_nature}]` : (p.pack_id ? ` [${p.pack_id}]` : '');
+      opts.push(`<option value="${escAttr(pid)}" ${isManual && boundId === pid ? 'selected' : ''}>${escHtml(ptitle + tag)}</option>`);
+    });
+    sel.innerHTML = opts.join('');
+
+    if (pill) {
+      if (isManual) {
+        pill.className = 'pill ok';
+        pill.textContent = '已手动指定';
+      } else if (matchedTitle || items.length > 0) {
+        pill.className = 'pill ok';
+        pill.textContent = items.length ? `自动匹配 · 库内 ${items.length} 份` : '自动匹配';
+      } else {
+        pill.className = 'pill neutral';
+        pill.textContent = '暂无过会判例';
+      }
+    }
+  }
+
+  async function handlePrecedentBindingChange(val) {
+    if (!STATE.projectId) return;
+    const isAuto = !val || val === 'auto';
+    try {
+      const res = await apiFetch(projApi('precedent-binding'), {
+        method: 'PUT',
+        body: {
+          precedent_id: isAuto ? '' : val,
+          mode: isAuto ? 'auto' : 'manual',
+          precedent_case_ids: isAuto ? [] : [val],
+          precedent_auto_pair: isAuto,
+        },
+      });
+      STATE.precedentBinding = (res && (res.binding || res)) || { precedent_id: isAuto ? '' : val, mode: isAuto ? 'auto' : 'manual' };
+      renderPrecedentBar();
+      toast(isAuto ? '已切换为自动匹配参考判例' : '已更新当前项目的参考判例绑定');
+    } catch (_) {
+      STATE.precedentBinding = { precedent_id: isAuto ? '' : val, mode: isAuto ? 'auto' : 'manual' };
+      renderPrecedentBar();
+    }
+  }
+
+  function triggerPrecedentDocxUpload() {
+    const inp = $('precedent-docx-input');
+    if (inp) {
+      inp.value = '';
+      inp.click();
+    }
+  }
+
+  async function handlePrecedentDocxSelected(input) {
+    const file = input && input.files && input.files[0];
+    if (!file) return;
+    const btn = $('btn-import-precedent');
+    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> 解析建库中...'; }
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      if (STATE.project && STATE.project.pack_id) fd.append('pack_id', STATE.project.pack_id);
+      if (STATE.project && STATE.project.construction_mode) fd.append('construction_mode', STATE.project.construction_mode);
+      if (STATE.project && STATE.project.funding_mode) fd.append('funding_mode', STATE.project.funding_mode);
+      const res = await fetch(apiUrl('api/precedents/import-docx'), { method: 'POST', body: fd });
+      if (!res.ok) {
+        if (res.status === 404) {
+          toast('判例库接口暂未就绪，稍后重试', 3000);
+          return;
+        }
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.detail || errData.error || `HTTP ${res.status}`);
+      }
+      toast(`已导入过会终稿判例：${file.name}`, 3200);
+      await fetchPrecedentBar();
+    } catch (err) {
+      toast(`导入参考判例失败：${err.message}`, 3500);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '导入过会终稿 (.docx)'; }
     }
   }
 
@@ -12404,7 +12607,7 @@
     }).join('');
   }
 
-  /* ---- Argument Spine Drawer / Modal (🧭 论证脊梁) ---- */
+  /* ---- Argument Spine Drawer / Modal (论证脊梁) ---- */
   function normalizeArgumentSpineResponse(res) {
     if (!res || typeof res !== 'object') return { spine: null, takeaways: {}, meta: {} };
     const rec = res.argument_spine || res.record || res;
@@ -14064,6 +14267,31 @@
         </div>
       </div>
 
+      <div class="form-field" style="margin-top:12px;">
+        <div class="staff-roster-head">
+          <label>编制人员名单（配置后自动在 Word 封面后生成规范签字页）</label>
+          <button type="button" class="btn btn-xs" onclick="addStaffRosterRow()">＋ 添加编制人员</button>
+        </div>
+        <div class="staff-roster-table-wrap">
+          <table class="staff-roster-table">
+            <thead>
+              <tr>
+                <th>职责分工</th>
+                <th>姓名</th>
+                <th>职称</th>
+                <th>执业资格证书号</th>
+                <th style="width:40px;">操作</th>
+              </tr>
+            </thead>
+            <tbody id="exp-staff-roster-tbody">
+              ${(Array.isArray(cfg.staff_roster) && cfg.staff_roster.length)
+                ? cfg.staff_roster.map((item) => buildStaffRosterRowHtml(item)).join('')
+                : `<tr class="staff-roster-empty-row"><td colspan="5">暂未配置编制人员（点击右上角「＋ 添加编制人员」按需添加，留空则导出时跳过签字页）</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       <div class="cover-preview-box" id="cover-preview-box"></div>`;
 
     STATE.settingsPendingSecurityMode = effectiveSecurityMode();
@@ -14117,6 +14345,62 @@
       </div>`;
   }
 
+  const STAFF_ROSTER_ROLES = ['公司领导', '部门负责人', '项目审核人', '项目负责人', '主要编制人员'];
+
+  function buildStaffRosterRowHtml(item = {}) {
+    const roleVal = String(item.role || '主要编制人员').trim();
+    const roleOptions = STAFF_ROSTER_ROLES.includes(roleVal)
+      ? STAFF_ROSTER_ROLES
+      : [roleVal, ...STAFF_ROSTER_ROLES];
+    return `
+      <tr class="staff-roster-row">
+        <td>
+          <select class="staff-role-input">
+            ${roleOptions.map((r) => `<option value="${escAttr(r)}" ${r === roleVal ? 'selected' : ''}>${escHtml(r)}</option>`).join('')}
+          </select>
+        </td>
+        <td><input type="text" class="staff-name-input" value="${escAttr(item.name || '')}" placeholder="姓名" /></td>
+        <td><input type="text" class="staff-title-input" value="${escAttr(item.title || '')}" placeholder="如：高级工程师" /></td>
+        <td><input type="text" class="staff-cert-input" value="${escAttr(item.cert_no || '')}" placeholder="如：咨登2024xxxx" /></td>
+        <td style="text-align:center;">
+          <button type="button" class="btn btn-xs blk-action-ghost" onclick="removeStaffRosterRow(this)" title="移除此行">${uiIco('trash', 'ui-ico-xs')}</button>
+        </td>
+      </tr>`;
+  }
+
+  function addStaffRosterRow(preset = {}) {
+    const tbody = $('exp-staff-roster-tbody');
+    if (!tbody) return;
+    tbody.querySelector('.staff-roster-empty-row')?.remove();
+    const existingCnt = tbody.querySelectorAll('tr.staff-roster-row').length;
+    const defaultRole = preset.role || STAFF_ROSTER_ROLES[Math.min(existingCnt, STAFF_ROSTER_ROLES.length - 1)];
+    tbody.insertAdjacentHTML('beforeend', buildStaffRosterRowHtml({ ...preset, role: defaultRole }));
+  }
+
+  function removeStaffRosterRow(btn) {
+    const tr = btn && btn.closest('tr.staff-roster-row');
+    const tbody = tr && tr.parentElement;
+    if (tr) tr.remove();
+    if (tbody && !tbody.querySelector('tr.staff-roster-row')) {
+      tbody.innerHTML = `<tr class="staff-roster-empty-row"><td colspan="5">暂未配置编制人员（点击右上角「＋ 添加编制人员」按需添加，留空则导出时跳过签字页）</td></tr>`;
+    }
+  }
+
+  function collectStaffRosterFromModal() {
+    const rows = document.querySelectorAll('#exp-staff-roster-tbody tr.staff-roster-row');
+    const out = [];
+    rows.forEach((tr) => {
+      const role = (tr.querySelector('.staff-role-input')?.value || '').trim();
+      const name = (tr.querySelector('.staff-name-input')?.value || '').trim();
+      const title = (tr.querySelector('.staff-title-input')?.value || '').trim();
+      const cert_no = (tr.querySelector('.staff-cert-input')?.value || '').trim();
+      if (name || title || cert_no) {
+        out.push({ role: role || '主要编制人员', name, title, cert_no });
+      }
+    });
+    return out;
+  }
+
   async function saveExportSettings(opts = {}) {
     if (!STATE.projectId || STATE.isSavingExportSettings) return;
     STATE.isSavingExportSettings = true;
@@ -14131,6 +14415,7 @@
       report_date: ($('exp-set-report-date')?.value || '').trim(),
       typography_preset: ($('exp-set-typography')?.value || 'gov_fangsong'),
       default_export_mode: ($('exp-set-default-mode')?.value || STATE.exportMode || 'clean'),
+      staff_roster: collectStaffRosterFromModal(),
     };
 
     try {
@@ -14457,6 +14742,7 @@
       if (v === 'progress') {
         syncDraftModeUi();
         fetchWaveStatus(false);
+        fetchPrecedentBar();
       }
     }
   }
@@ -14856,7 +15142,7 @@
       }
     });
 
-    // Delegated click handler: 0ms immediate fused SlotPopover on SlotChip click & CitationPill -> 📏 约束
+    // Delegated click handler: 0ms immediate fused SlotPopover on SlotChip click & CitationPill -> 约束
     document.addEventListener('click', (e) => {
       const chip = e.target.closest ? e.target.closest('.slot-chip') : null;
       if (chip && $('editor-root')?.contains(chip)) {
@@ -15282,6 +15568,14 @@
     saveArgumentSpine,
     regenerateArgumentSpine,
     applyCopilotSuggestionFromChat,
+    selectNewProjMode,
+    openDefendedChallengesModal,
+    addStaffRosterRow,
+    removeStaffRosterRow,
+    fetchPrecedentBar,
+    handlePrecedentBindingChange,
+    triggerPrecedentDocxUpload,
+    handlePrecedentDocxSelected,
   });
 
   document.addEventListener('DOMContentLoaded', initApp);

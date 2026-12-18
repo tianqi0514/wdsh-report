@@ -1,0 +1,605 @@
+{
+  "schema_version": "1.1.0",
+  "pack_id": "edu-school",
+  "region": "北京市",
+  "description": "北京市中小学校可行性研究报告公开定额与标准表格基线库（源于国标/京标公开规范）",
+  "room_area_norms": {
+    "table_id": "room_area_norms",
+    "chapter_id": "ch03",
+    "table_no": "表 3-2",
+    "title": "教学及辅助用房定额测算表（按班数折算）",
+    "basis": "《北京市中小学校办学条件标准（建设部分—试行）》（京教建〔2018〕11号）、GB 50099-2011《中小学校设计规范》",
+    "use_coefficients": {
+      "teaching_aux": 0.55,
+      "office_admin": 0.70,
+      "living_service": 0.75
+    },
+    "school_types": {
+      "primary": {
+        "label": "小学",
+        "students_per_class": 40,
+        "classroom_unit_area": 68.0
+      },
+      "middle": {
+        "label": "初级中学",
+        "students_per_class": 40,
+        "classroom_unit_area": 73.0
+      },
+      "complete": {
+        "label": "完全中学",
+        "students_per_class": 45,
+        "classroom_unit_area": 73.0
+      },
+      "nine_year": {
+        "label": "九年一贯制学校",
+        "students_per_class": 40,
+        "classroom_unit_area": 70.0
+      }
+    },
+    "items": [
+      {
+        "code": "1.1",
+        "category": "教学及教学辅助用房",
+        "category_key": "teaching_aux",
+        "name": "普通教室",
+        "use_coeff": 0.55,
+        "room_rule": {
+          "type": "per_class",
+          "ratio": 1.0,
+          "min": 6
+        },
+        "unit_area_by_type": {
+          "primary": 68.0,
+          "middle": 73.0,
+          "complete": 73.0,
+          "nine_year": 70.0
+        },
+        "note": "1间/班，按GB 50099-2011及京教建〔2018〕11号核定"
+      },
+      {
+        "code": "1.2",
+        "category": "教学及教学辅助用房",
+        "category_key": "teaching_aux",
+        "name": "物理实验室及准备室",
+        "use_coeff": 0.55,
+        "room_rule": {
+          "type": "by_stage_ratio",
+          "primary": 0.0,
+          "middle": 0.085,
+          "complete": 0.095,
+          "nine_year": 0.055,
+          "min_when_active": 2
+        },
+        "unit_area_by_type": {
+          "primary": 0.0,
+          "middle": 115.0,
+          "complete": 120.0,
+          "nine_year": 115.0
+        },
+        "note": "含力学/电学实验室及仪器准备室"
+      },
+      {
+        "code": "1.3",
+        "category": "教学及教学辅助用房",
+        "category_key": "teaching_aux",
+        "name": "化学实验室及准备室",
+        "use_coeff": 0.55,
+        "room_rule": {
+          "type": "by_stage_ratio",
+          "primary": 0.0,
+          "middle": 0.075,
+          "complete": 0.09,
+          "nine_year": 0.045,
+          "min_when_active": 1
+        },
+        "unit_area_by_type": {
+          "primary": 0.0,
+          "middle": 115.0,
+          "complete": 120.0,
+          "nine_year": 115.0
+        },
+        "note": "含药品室、危险品贮藏室及事故排风设施"
+      },
+      {
+        "code": "1.4",
+        "category": "教学及教学辅助用房",
+        "category_key": "teaching_aux",
+        "name": "生物实验室及准备室",
+        "use_coeff": 0.55,
+        "room_rule": {
+          "type": "by_stage_ratio",
+          "primary": 0.0,
+          "middle": 0.065,
+          "complete": 0.075,
+          "nine_year": 0.045,
+          "min_when_active": 1
+        },
+        "unit_area_by_type": {
+          "primary": 0.0,
+          "middle": 110.0,
+          "complete": 115.0,
+          "nine_year": 110.0
+        },
+        "note": "含标本室及生物培养辅助间"
+      },
+      {
+        "code": "1.5",
+        "category": "教学及教学辅助用房",
+        "category_key": "teaching_aux",
+        "name": "科学教室（小学段）",
+        "use_coeff": 0.55,
+        "room_rule": {
+          "type": "by_stage_ratio",
+          "primary": 0.125,
+          "middle": 0.0,
+          "complete": 0.0,
+          "nine_year": 0.065,
+          "min_when_active": 2
+        },
+        "unit_area_by_type": {
+          "primary": 96.0,
+          "middle": 0.0,
+          "complete": 0.0,
+          "nine_year": 96.0
+        },
+        "note": "小学科学探究教室及仪器室"
+      },
+      {
+        "code": "1.6",
+        "category": "教学及教学辅助用房",
+        "category_key": "teaching_aux",
+        "name": "计算机（信息科技）教室",
+        "use_coeff": 0.55,
+        "room_rule": {
+          "type": "by_stage_ratio",
+          "primary": 0.085,
+          "middle": 0.085,
+          "complete": 0.09,
+          "nine_year": 0.085,
+          "min_when_active": 2
+        },
+        "unit_area_by_type": {
+          "primary": 92.0,
+          "middle": 96.0,
+          "complete": 96.0,
+          "nine_year": 94.0
+        },
+        "note": "含网络中心机房与信息科技教室"
+      },
+      {
+        "code": "1.7",
+        "category": "教学及教学辅助用房",
+        "category_key": "teaching_aux",
+        "name": "美术教室及器材室",
+        "use_coeff": 0.55,
+        "room_rule": {
+          "type": "by_stage_ratio",
+          "primary": 0.085,
+          "middle": 0.065,
+          "complete": 0.065,
+          "nine_year": 0.075,
+          "min_when_active": 2
+        },
+        "unit_area_by_type": {
+          "primary": 90.0,
+          "middle": 96.0,
+          "complete": 96.0,
+          "nine_year": 92.0
+        },
+        "note": "含画室、教具贮藏室及作品展示区"
+      },
+      {
+        "code": "1.8",
+        "category": "教学及教学辅助用房",
+        "category_key": "teaching_aux",
+        "name": "音乐教室、舞蹈及排练室",
+        "use_coeff": 0.55,
+        "room_rule": {
+          "type": "by_stage_ratio",
+          "primary": 0.085,
+          "middle": 0.065,
+          "complete": 0.065,
+          "nine_year": 0.075,
+          "min_when_active": 2
+        },
+        "unit_area_by_type": {
+          "primary": 96.0,
+          "middle": 105.0,
+          "complete": 108.0,
+          "nine_year": 100.0
+        },
+        "note": "含隔声处理、乐器室及舞蹈形体排练空间"
+      },
+      {
+        "code": "1.9",
+        "category": "教学及教学辅助用房",
+        "category_key": "teaching_aux",
+        "name": "书法、劳技及通用技术教室",
+        "use_coeff": 0.55,
+        "room_rule": {
+          "type": "by_stage_ratio",
+          "primary": 0.065,
+          "middle": 0.065,
+          "complete": 0.08,
+          "nine_year": 0.07,
+          "min_when_active": 2
+        },
+        "unit_area_by_type": {
+          "primary": 90.0,
+          "middle": 102.0,
+          "complete": 110.0,
+          "nine_year": 96.0
+        },
+        "note": "含通用技术设计制作室、书法与劳动教育实践室"
+      },
+      {
+        "code": "1.10",
+        "category": "教学及教学辅助用房",
+        "category_key": "teaching_aux",
+        "name": "阶梯合班教室 / 学术报告厅",
+        "use_coeff": 0.55,
+        "room_rule": {
+          "type": "stepped",
+          "thresholds": [[24, 1], [42, 2], [999, 2]]
+        },
+        "unit_area_by_type": {
+          "primary": 220.0,
+          "middle": 260.0,
+          "complete": 300.0,
+          "nine_year": 250.0
+        },
+        "note": "满足年级合班授课、教研展示及德育讲座需求"
+      },
+      {
+        "code": "1.11",
+        "category": "教学及教学辅助用房",
+        "category_key": "teaching_aux",
+        "name": "图书馆（藏书、阅览及电子阅览）",
+        "use_coeff": 0.55,
+        "room_rule": {
+          "type": "fixed",
+          "rooms": 1
+        },
+        "area_per_class_by_type": {
+          "primary": 12.0,
+          "middle": 15.0,
+          "complete": 16.5,
+          "nine_year": 14.0
+        },
+        "note": "按班数阶梯折算书库、师生阅览室与电子阅览区使用面积"
+      },
+      {
+        "code": "1.12",
+        "category": "教学及教学辅助用房",
+        "category_key": "teaching_aux",
+        "name": "风雨操场（室内体育活动用房）",
+        "use_coeff": 0.55,
+        "room_rule": {
+          "type": "fixed",
+          "rooms": 1
+        },
+        "area_per_class_by_type": {
+          "primary": 24.0,
+          "middle": 32.0,
+          "complete": 36.0,
+          "nine_year": 28.0
+        },
+        "note": "含室内球场、体质测试与器材室（遵循京教建〔2022〕2号勤俭节约标准）"
+      },
+      {
+        "code": "2.1",
+        "category": "办公及管理用房",
+        "category_key": "office_admin",
+        "name": "行政办公、教研室及会议室",
+        "use_coeff": 0.70,
+        "room_rule": {
+          "type": "per_class",
+          "ratio": 0.35,
+          "min": 8
+        },
+        "unit_area_by_type": {
+          "primary": 36.0,
+          "middle": 40.0,
+          "complete": 42.0,
+          "nine_year": 38.0
+        },
+        "note": "按教职工定编及行政教学管理架构配置（k=0.70）"
+      },
+      {
+        "code": "2.2",
+        "category": "办公及管理用房",
+        "category_key": "office_admin",
+        "name": "卫生保健室、心理咨询及社团活动室",
+        "use_coeff": 0.70,
+        "room_rule": {
+          "type": "stepped",
+          "thresholds": [[24, 3], [42, 4], [999, 5]]
+        },
+        "unit_area_by_type": {
+          "primary": 42.0,
+          "middle": 46.0,
+          "complete": 48.0,
+          "nine_year": 45.0
+        },
+        "note": "含卫生保健观察室、心理辅导室、德育及广播室（k=0.70）"
+      },
+      {
+        "code": "3.1",
+        "category": "生活服务用房",
+        "category_key": "living_service",
+        "name": "师生食堂、配餐间及厨房",
+        "use_coeff": 0.75,
+        "room_rule": {
+          "type": "fixed",
+          "rooms": 1
+        },
+        "area_per_class_by_type": {
+          "primary": 26.0,
+          "middle": 34.0,
+          "complete": 38.0,
+          "nine_year": 30.0
+        },
+        "note": "按就餐分批率及京教建〔2018〕11号生活用房标准核算（k=0.75）"
+      },
+      {
+        "code": "3.2",
+        "category": "生活服务用房",
+        "category_key": "living_service",
+        "name": "门卫值班、总务库房及后勤辅助用房",
+        "use_coeff": 0.75,
+        "room_rule": {
+          "type": "stepped",
+          "thresholds": [[24, 3], [42, 4], [999, 5]]
+        },
+        "unit_area_by_type": {
+          "primary": 40.0,
+          "middle": 45.0,
+          "complete": 48.0,
+          "nine_year": 44.0
+        },
+        "note": "含安防监控值班、总务库房、垃圾分类站等（k=0.75）"
+      }
+    ]
+  },
+  "land_and_building_benchmarks": {
+    "table_id": "land_building_benchmark",
+    "chapter_id": "ch04",
+    "table_no": "表 4-1",
+    "title": "学校用地与校舍建设标准对标偏差表",
+    "basis": "《北京市中小学校办学条件标准（建设部分—试行）》（京教建〔2018〕11号）、GB 50099-2011、建标 109-2008",
+    "by_school_type": {
+      "primary": {
+        "label": "小学",
+        "students_per_class_std": 40.0,
+        "land_per_student_std": 15.0,
+        "above_area_per_student_std": 8.5,
+        "far_max": 1.00,
+        "height_max_m": 18.0,
+        "civil_defense_pct": 9.0
+      },
+      "middle": {
+        "label": "初级中学",
+        "students_per_class_std": 40.0,
+        "land_per_student_std": 23.0,
+        "above_area_per_student_std": 11.2,
+        "far_max": 1.20,
+        "height_max_m": 24.0,
+        "civil_defense_pct": 9.0
+      },
+      "complete": {
+        "label": "完全中学",
+        "students_per_class_std": 45.0,
+        "land_per_student_std": 23.0,
+        "above_area_per_student_std": 12.0,
+        "far_max": 1.20,
+        "height_max_m": 24.0,
+        "civil_defense_pct": 9.0
+      },
+      "nine_year": {
+        "label": "九年一贯制学校",
+        "students_per_class_std": 40.0,
+        "land_per_student_std": 19.0,
+        "above_area_per_student_std": 10.0,
+        "far_max": 1.20,
+        "height_max_m": 24.0,
+        "civil_defense_pct": 9.0
+      }
+    }
+  },
+  "prefab_scoring": {
+    "table_id": "prefab_scoring",
+    "chapter_id": "ch05",
+    "table_no": "表 5-3",
+    "title": "北京市装配式建筑评价评分表（21项标准评价项）",
+    "basis": "DB11/T 1831-2021《北京市装配式建筑评价标准》、京政办发〔2022〕16号",
+    "pass_threshold_score": 60.0,
+    "items": [
+      {"seq": 1, "category": "主体结构(Q1)", "item": "柱、支撑、承重墙、延性墙板等竖向构件", "score_range": "20~30", "standard_req": "应用比例35%~80%", "adopted_scheme": "预制框架柱/钢柱局部应用（比例约40%）", "score": 21.0},
+      {"seq": 2, "category": "主体结构(Q1)", "item": "梁、板、楼梯、阳台、空调板等水平构件", "score_range": "10~20", "standard_req": "应用比例70%~80%", "adopted_scheme": "预制叠合梁、叠合楼板及预制楼梯（比例≥75%）", "score": 16.0},
+      {"seq": 3, "category": "主体结构(Q1)", "item": "大跨度屋盖钢结构体系（风雨操场/报告厅）", "score_range": "0~4", "standard_req": "大跨空间采用钢桁架/网架", "adopted_scheme": "风雨操场及报告厅屋盖采用钢结构", "score": 2.0},
+      {"seq": 4, "category": "主体结构(Q1)", "item": "高强钢筋及高强混凝土应用", "score_range": "0~2", "standard_req": "HRB400E/HRB500E应用率≥85%", "adopted_scheme": "主体结构全面采用HRB400E高强抗震钢筋", "score": 1.0},
+      {"seq": 5, "category": "围护墙和内隔墙(Q2)", "item": "非承重围护墙非砌筑", "score_range": "0~5", "standard_req": "应用比例≥80%", "adopted_scheme": "采用预制轻质外墙板/ALC外墙条板（比例≥80%）", "score": 5.0},
+      {"seq": 6, "category": "围护墙和内隔墙(Q2)", "item": "围护墙与保温、隔热、装饰一体化", "score_range": "2~5", "standard_req": "应用比例50%~80%", "adopted_scheme": "外墙保温装饰一体板应用比例≥60%", "score": 3.0},
+      {"seq": 7, "category": "围护墙和内隔墙(Q2)", "item": "内隔墙非砌筑", "score_range": "0~5", "standard_req": "应用比例≥50%", "adopted_scheme": "教室及办公区采用ALC轻质隔墙板（比例≥80%）", "score": 5.0},
+      {"seq": 8, "category": "围护墙和内隔墙(Q2)", "item": "内隔墙与管线、装修一体化", "score_range": "2~5", "standard_req": "应用比例50%~80%", "adopted_scheme": "局部隔墙与强弱电管线工厂预埋一体化（比例50%）", "score": 2.0},
+      {"seq": 9, "category": "围护墙和内隔墙(Q2)", "item": "标准化外窗与附框一体化安装", "score_range": "0~2", "standard_req": "断桥铝附框标准化率≥80%", "adopted_scheme": "教学楼外窗采用标准化节能窗及金属附框", "score": 1.0},
+      {"seq": 10, "category": "装修和设备管线(Q3)", "item": "全装修", "score_range": "0~6", "standard_req": "全装修交付", "adopted_scheme": "校舍公共区、教室及功能用房100%全装修交付", "score": 6.0},
+      {"seq": 11, "category": "装修和设备管线(Q3)", "item": "干式工法楼面、地面", "score_range": "0~6", "standard_req": "应用比例≥70%", "adopted_scheme": "计算机教室、报告厅等采用架空干式地面（比例35%）", "score": 2.0},
+      {"seq": 12, "category": "装修和设备管线(Q3)", "item": "集成厨房（食堂操作间模块化）", "score_range": "3~6", "standard_req": "应用比例70%~90%", "adopted_scheme": "食堂配餐区采用标准化不锈钢集成设备模块", "score": 0.0},
+      {"seq": 13, "category": "装修和设备管线(Q3)", "item": "集成卫生间（装配式卫浴）", "score_range": "3~6", "standard_req": "应用比例70%~90%", "adopted_scheme": "学生及教师卫生间采用干式快装隔断与同层排水", "score": 0.0},
+      {"seq": 14, "category": "装修和设备管线(Q3)", "item": "管线分离", "score_range": "4~6", "standard_req": "应用比例50%~70%", "adopted_scheme": "走廊吊顶及教室管井实现机电管线与结构分离（≥55%）", "score": 4.0},
+      {"seq": 15, "category": "装修和设备管线(Q3)", "item": "装配式吊顶与吸声墙面系统", "score_range": "0~2", "standard_req": "应用比例≥70%", "adopted_scheme": "教室及走廊全面采用矿棉板/穿孔吸声装配式吊顶", "score": 1.0},
+      {"seq": 16, "category": "机电与BIM协同", "item": "装配式机电管综支吊架", "score_range": "0~2", "standard_req": "地下室及主干走廊应用≥70%", "adopted_scheme": "地下室及教学楼主廊采用成品抗震综合支吊架", "score": 1.0},
+      {"seq": 17, "category": "机电与BIM协同", "item": "预制装配式机房模块（冷热源/水泵）", "score_range": "0~2", "standard_req": "冷热源或给水机房模块化预制", "adopted_scheme": "地源热泵机房管道预制装配与BIM深化", "score": 1.0},
+      {"seq": 18, "category": "设计建造管理", "item": "建筑模数协调与标准化柱网设计", "score_range": "0~2", "standard_req": "标准层柱网与构件规格重复率≥70%", "adopted_scheme": "教室采用标准模数柱网，叠合板规格高度归并", "score": 1.0},
+      {"seq": 19, "category": "设计建造管理", "item": "BIM全生命周期正向设计与构件编码", "score_range": "0~2", "standard_req": "设计-生产-施工BIM贯通", "adopted_scheme": "全专业BIM碰撞检查及预制构件深化出图", "score": 1.0},
+      {"seq": 20, "category": "设计建造管理", "item": "绿色建材应用比例达标", "score_range": "0~2", "standard_req": "绿色建材应用比例≥70%", "adopted_scheme": "预制构件、墙板、涂料及保温材料绿色认证≥70%", "score": 1.0},
+      {"seq": 21, "category": "设计建造管理", "item": "信息化智慧工地与构件溯源管理", "score_range": "0~2", "standard_req": "预制构件二维码/RFID全过程溯源", "adopted_scheme": "建立构件生产、运输、吊装及灌浆旁站数字化台账", "score": 1.0}
+    ]
+  },
+  "lighting_lpd": {
+    "table_id": "lighting_lpd",
+    "chapter_id": "ch05",
+    "table_no": "表 5-6",
+    "title": "主要场所照度标准与照明功率密度（LPD）控制表",
+    "basis": "GB 50034-2024《建筑照明设计标准》、GB 55015-2021《建筑节能与可再生能源利用通用规范》",
+    "items": [
+      {"seq": 1, "space": "普通教室（课桌面）", "ref_plane": "0.75m 水平面", "illuminance_lx": 300.0, "ugr_max": 19, "ra_min": 80, "lpd_limit": 8.0, "lpd_target": 7.0, "note": "黑板面垂直照度≥500 lx，配专用防眩光黑板灯"},
+      {"seq": 2, "space": "理化生实验室及科学教室", "ref_plane": "0.75m 水平面", "illuminance_lx": 300.0, "ugr_max": 19, "ra_min": 80, "lpd_limit": 8.0, "lpd_target": 7.0, "note": "实验台局部设防潮防腐蚀LED灯具"},
+      {"seq": 3, "space": "美术教室、书法教室", "ref_plane": "0.75m 水平面", "illuminance_lx": 500.0, "ugr_max": 19, "ra_min": 90, "lpd_limit": 13.5, "lpd_target": 11.0, "note": "高显色指数Ra≥90，色温4000K~5000K"},
+      {"seq": 4, "space": "计算机（信息科技）教室", "ref_plane": "0.75m 水平面", "illuminance_lx": 300.0, "ugr_max": 19, "ra_min": 80, "lpd_limit": 8.0, "lpd_target": 7.0, "note": "控制屏幕反射眩光，UGR≤19"},
+      {"seq": 5, "space": "图书馆一般阅览室", "ref_plane": "0.75m 水平面", "illuminance_lx": 300.0, "ugr_max": 19, "ra_min": 80, "lpd_limit": 8.0, "lpd_target": 7.0, "note": "靠窗区域采用分组昼光感应调光控制"},
+      {"seq": 6, "space": "阶梯合班教室 / 报告厅", "ref_plane": "0.75m 水平面", "illuminance_lx": 300.0, "ugr_max": 19, "ra_min": 80, "lpd_limit": 8.0, "lpd_target": 7.0, "note": "设智能场景调光模式（授课/投影/会议）"},
+      {"seq": 7, "space": "风雨操场（室内体育馆）", "ref_plane": "地面水平面", "illuminance_lx": 300.0, "ugr_max": 22, "ra_min": 80, "lpd_limit": 7.5, "lpd_target": 6.5, "note": "高悬LED防眩光防撞体育场馆灯具"},
+      {"seq": 8, "space": "师生食堂餐厅", "ref_plane": "0.75m 水平面", "illuminance_lx": 200.0, "ugr_max": 22, "ra_min": 80, "lpd_limit": 6.5, "lpd_target": 5.5, "note": "厨房操作区照度≥300 lx且设防水防油烟灯具"},
+      {"seq": 9, "space": "行政办公及教师教研室", "ref_plane": "0.75m 水平面", "illuminance_lx": 300.0, "ugr_max": 19, "ra_min": 80, "lpd_limit": 8.0, "lpd_target": 7.0, "note": "采用高效LED格栅灯盘，分区独立控制"},
+      {"seq": 10, "space": "教学楼走廊、楼梯间及门厅", "ref_plane": "地面水平面", "illuminance_lx": 100.0, "ugr_max": 22, "ra_min": 80, "lpd_limit": 3.5, "lpd_target": 3.0, "note": "采用红外/声光感应控制并兼顾应急疏散照明"},
+      {"seq": 11, "space": "地下车库（含人防车库）", "ref_plane": "地面水平面", "illuminance_lx": 50.0, "ugr_max": 25, "ra_min": 60, "lpd_limit": 2.0, "lpd_target": 1.6, "note": "采用雷达微波感应调光LED灯具，无人时降至20%功率"},
+      {"seq": 12, "space": "设备机房（变配电/热泵/水泵）", "ref_plane": "0.75m 水平面", "illuminance_lx": 150.0, "ugr_max": 25, "ra_min": 60, "lpd_limit": 5.0, "lpd_target": 4.5, "note": "配三防LED灯具及备用应急照明"}
+    ]
+  },
+  "bidding_approval": {
+    "table_id": "bidding_approval",
+    "chapter_id": "ch05",
+    "table_no": "表 5-8",
+    "title": "北京市固定资产投资项目招标方案核准表",
+    "basis": "《必须招标的工程项目规定》（国家发展改革委令第16号：施工≥400万元、货物≥200万元、服务≥100万元依法必招）",
+    "thresholds_wan": {
+      "construction": 400.0,
+      "goods": 200.0,
+      "service": 100.0
+    },
+    "items": [
+      {"seq": 1, "name": "勘察", "category": "service", "source_pool": "other_cost", "weight": 0.10, "remark": "含工程地质勘察、岩土热响应测试及水文勘测"},
+      {"seq": 2, "name": "设计", "category": "service", "source_pool": "other_cost", "weight": 0.28, "remark": "含方案深化、初步设计、施工图及绿建/装配式专项设计"},
+      {"seq": 3, "name": "建筑工程（土建及装饰）", "category": "construction", "source_pool": "eng_cost", "weight": 0.62, "remark": "含主体结构、减隔震工程、防水、保温及精装修"},
+      {"seq": 4, "name": "安装工程（机电及消防）", "category": "construction", "source_pool": "eng_cost", "weight": 0.18, "remark": "含给排水、暖通空调、强弱电智能化及消防安装"},
+      {"seq": 5, "name": "室外及红线内市政工程", "category": "construction", "source_pool": "eng_cost", "weight": 0.08, "remark": "含室外运动场、海绵设施、道路绿化及综合管网"},
+      {"seq": 6, "name": "监理", "category": "service", "source_pool": "other_cost", "weight": 0.16, "remark": "含施工全过程质量、安全、进度与投资监理"},
+      {"seq": 7, "name": "重要设备采购", "category": "goods", "source_pool": "eng_cost", "weight": 0.07, "remark": "含地源/空气源热泵主机、电梯、变配电及光伏设备"},
+      {"seq": 8, "name": "重要材料采购", "category": "goods", "source_pool": "eng_cost", "weight": 0.05, "remark": "含装配式预制构件、隔震阻尼器及绿色建材"},
+      {"seq": 9, "name": "造价咨询与招标代理", "category": "service", "source_pool": "other_cost", "weight": 0.12, "remark": "含工程量清单编制、全过程造价控制及招标代理"},
+      {"seq": 10, "name": "专项咨询评估与检测", "category": "service", "source_pool": "other_cost", "weight": 0.34, "remark": "含可研、环评、稳评、水保、BIM、绿建咨询及工程检测"}
+    ]
+  },
+  "other_cost_fees": {
+    "table_id": "other_cost_fees",
+    "chapter_id": "ch07",
+    "table_no": "表 7-3",
+    "title": "工程建设其他费用取费标准明细表（16项）",
+    "basis": "CECA/GC 1-2015《建设项目投资估算编审规程》、财建〔2016〕504号、发改价格〔2015〕299号（市场调节价）",
+    "items": [
+      {"seq": 1, "name": "建设单位管理费", "weight": 0.14, "rate_desc": "按财建〔2016〕504号分档累进计取", "policy_basis": "财建〔2016〕504号《基本建设项目建设成本管理规定》"},
+      {"seq": 2, "name": "代建管理费", "weight": 0.05, "rate_desc": "实施代建制时与建设单位管理费统筹不重复计取", "policy_basis": "财建〔2016〕504号 / 北京市政府投资代建管理规定"},
+      {"seq": 3, "name": "可行性研究报告编制及评估费", "weight": 0.05, "rate_desc": "实行市场调节价，结合投资规模合理测算", "policy_basis": "发改价格〔2015〕299号（市场调节价）"},
+      {"seq": 4, "name": "工程勘察费（含热响应测试）", "weight": 0.07, "rate_desc": "实行市场调节价，含岩土勘察与地源热泵热响应测试", "policy_basis": "发改价格〔2015〕299号（市场调节价）"},
+      {"seq": 5, "name": "工程设计费（含专项深化）", "weight": 0.24, "rate_desc": "实行市场调节价，含方案/初设/施工图及减隔震专项", "policy_basis": "发改价格〔2015〕299号（市场调节价）"},
+      {"seq": 6, "name": "施工图设计文件审查费", "weight": 0.03, "rate_desc": "按工程设计费或建筑面积比例市场调节计取", "policy_basis": "北京市施工图多审合一管理规定 / 市场调节价"},
+      {"seq": 7, "name": "工程建设监理费", "weight": 0.13, "rate_desc": "实行市场调节价，按施工工期与工程费规模测算", "policy_basis": "发改价格〔2015〕299号（市场调节价）"},
+      {"seq": 8, "name": "招标代理及交易服务费", "weight": 0.03, "rate_desc": "实行市场调节价，按招标标段估算价测算", "policy_basis": "发改价格〔2015〕299号 / 国家发改委令第16号"},
+      {"seq": 9, "name": "全过程造价咨询及结算审核费", "weight": 0.04, "rate_desc": "实行市场调节价，含清单控制价与全过程造价跟踪", "policy_basis": "发改价格〔2015〕299号 / CECA/GC 1-2015"},
+      {"seq": 10, "name": "环境影响评价费", "weight": 0.02, "rate_desc": "实行市场调节价，按环评登记表/报告表口径测算", "policy_basis": "发改价格〔2015〕299号 / 建设项目环评分类管理名录"},
+      {"seq": 11, "name": "社会稳定风险评估费", "weight": 0.02, "rate_desc": "重大政府投资项目立项前置专项评估", "policy_basis": "发改投资〔2012〕2492号"},
+      {"seq": 12, "name": "水土保持及水影响评价费", "weight": 0.03, "rate_desc": "含水影响评价、海绵城市评估及水保监测验收", "policy_basis": "DB11/685-2021 / 北京市水影响评价审查规定"},
+      {"seq": 13, "name": "绿色建筑三星及节能碳排放咨询费", "weight": 0.03, "rate_desc": "含绿建三星标识申报、日照及全年能耗模拟", "policy_basis": "《北京市建筑绿色发展条例》、GB 55015-2021"},
+      {"seq": 14, "name": "BIM全过程技术咨询费", "weight": 0.04, "rate_desc": "按总建筑面积单方指标测算（设计-施工-竣工模型）", "policy_basis": "京政办发〔2022〕16号 / 北京市BIM应用推广指导意见"},
+      {"seq": 15, "name": "场地准备及临时设施费", "weight": 0.04, "rate_desc": "按第一部分工程费比例计取（含三通一平与临建）", "policy_basis": "CECA/GC 1-2015《建设项目投资估算编审规程》"},
+      {"seq": 16, "name": "工程保险、竣工测绘及专项检测费", "weight": 0.04, "rate_desc": "含工程质量检测、桩基/减隔震检测、空气检测与竣工测绘", "policy_basis": "CECA/GC 1-2015 / 建设工程质量检测管理办法"}
+    ]
+  },
+  "risk_tables": {
+    "classification": {
+      "table_id": "risk_classification",
+      "chapter_id": "ch09",
+      "table_no": "表 9-1",
+      "title": "项目主要风险因素识别与分级管控表",
+      "basis": "发改投资规〔2023〕304号第九章、发改投资〔2012〕2492号",
+      "items": [
+        {"seq": 1, "category": "政策与审批风险", "risk_name": "控规调整、多规合一及前置批复进度滞后", "prob": "中(P3)", "impact": "较大(C3)", "level": "中等风险", "mitigation": "提前对接规自委、教委与发改委并联审批，压实立项前置条件清单", "owner": "建设单位"},
+        {"seq": 2, "category": "工程地质与地勘风险", "risk_name": "正式地勘与岩土热响应参数偏差导致基础或钻孔增量", "prob": "中(P3)", "impact": "较大(C3)", "level": "中等风险", "mitigation": "初设前完成详勘及岩土热响应试验，在基本预备费内预留弹性", "owner": "勘察及设计单位"},
+        {"seq": 3, "category": "工程技术与强条风险", "risk_name": "8度区减隔震、装配式评分及绿建三星协同落地难度", "prob": "低(P2)", "impact": "较大(C3)", "level": "一般风险", "mitigation": "开展超限/减隔震专项审查与BIM全专业管综碰撞，锁定装配率≥60分", "owner": "设计及咨询单位"},
+        {"seq": 4, "category": "投资与造价风险", "risk_name": "建材价格波动、政策增量项漏计导致概算超估算", "prob": "中(P3)", "impact": "较大(C3)", "level": "中等风险", "mitigation": "严格实行限额设计，单列绿建三星/减隔震/装配式增量并足额计取5%预备费", "owner": "建设及造价单位"},
+        {"seq": 5, "category": "资金筹措风险", "risk_name": "财政资金分年拨付节奏或新能源30%补助申报节点滞后", "prob": "低(P2)", "impact": "重大(C4)", "level": "中等风险", "mitigation": "按工期编制S型分年资金计划并提前纳入区级年度预算与1309号文申报库", "owner": "建设单位及财政部门"},
+        {"seq": 6, "category": "工期与施工管理风险", "risk_name": "冬雨季施工、扬尘环保停工影响春季/秋季开学节点", "prob": "中(P3)", "impact": "较大(C3)", "level": "中等风险", "mitigation": "采用装配式建造压缩主体工期，倒排关键线路并制定绿色施工防尘预案", "owner": "施工总承包单位"},
+        {"seq": 7, "category": "周边环境与社会稳定风险", "risk_name": "施工噪声、渣土运输及建成后上下学交通拥堵引发投诉", "prob": "中(P3)", "impact": "一般(C2)", "level": "一般风险", "mitigation": "落实发改投资〔2012〕2492号稳评措施，设置地下接送缓冲与错峰交通组织", "owner": "建设及施工单位"},
+        {"seq": 8, "category": "运行与能源平衡风险", "risk_name": "地源热泵长期运行土壤冷热失衡导致能效衰减", "prob": "低(P2)", "impact": "一般(C2)", "level": "一般风险", "mitigation": "配置空气源热泵/冷却塔复合调峰与能耗监测平台，定期校准土壤温度场", "owner": "校方运维及能源单位"}
+      ],
+      "special_bond_extra_item": {
+        "seq": 9,
+        "category": "专项债偿债平衡风险",
+        "risk_name": "专项债对应项目收益不及预期导致本息覆盖倍数(DSCR)低于1.20倍",
+        "prob": "中(P3)",
+        "impact": "重大(C4)",
+        "level": "较高风险",
+        "mitigation": "依据财预〔2020〕94号开展收益压力测试，压实配套服务收入边界并建立专项偿债备付机制",
+        "owner": "建设单位及财政部门"
+      }
+    },
+    "matrix": {
+      "table_id": "risk_matrix",
+      "chapter_id": "ch09",
+      "table_no": "表 9-2",
+      "title": "风险概率—后果评价矩阵表",
+      "basis": "GB/T 24353-2022《风险管理 指南》、发改投资规〔2023〕304号",
+      "consequence_levels": [
+        "C1 轻微（偏差<2%）",
+        "C2 一般（偏差2%~5%）",
+        "C3 较大（偏差5%~10%）",
+        "C4 重大（偏差10%~20%）",
+        "C5 特别重大（偏差>20%）"
+      ],
+      "rows": [
+        {"prob_level": "P5 极高（>80%）", "cells": ["中等风险", "较高风险", "高风险", "极高风险", "极高风险"]},
+        {"prob_level": "P4 较高（50%~80%）", "cells": ["一般风险", "中等风险", "较高风险", "高风险", "极高风险"]},
+        {"prob_level": "P3 中等（20%~50%）", "cells": ["低风险", "一般风险", "中等风险", "较高风险", "高风险"]},
+        {"prob_level": "P2 较低（5%~20%）", "cells": ["低风险", "低风险", "一般风险", "中等风险", "较高风险"]},
+        {"prob_level": "P1 极低（<5%）", "cells": ["低风险", "低风险", "低风险", "一般风险", "中等风险"]}
+      ]
+    }
+  },
+  "expansion_tables": {
+    "exp_existing_buildings": {
+      "table_id": "exp_existing_buildings",
+      "chapter_id": "ch03",
+      "table_no": "表 3-3",
+      "title": "现状建筑物及产权情况表",
+      "basis": "改扩建项目现状测绘及权属核查口径（发改投资规〔2023〕304号）",
+      "headers": ["序号", "现状建筑名称", "建成年代", "结构形式", "层数", "现状建筑面积 (m²)", "不动产权属状态", "拟处置方式"],
+      "default_rows": [
+        ["1", "现状主教学楼", "待核实", "砖混/框架（待核实）", "4", "待补充", "区教委划拨教育用地（待核验权证号）", "保留加固/翻建（待定）"],
+        ["2", "现状实验及办公综合楼", "待核实", "框架结构", "3", "待补充", "区教委划拨教育用地（待核验权证号）", "保留利用"],
+        ["3", "现状食堂及后勤辅助用房", "待核实", "砖混结构", "2", "待补充", "无产权证/临时建筑（待核实）", "拟拆除新建"],
+        ["4", "现状门卫及附属配电用房", "待核实", "砖混结构", "1", "待补充", "现状校内配套（待核实）", "拟拆除重建"]
+      ]
+    },
+    "exp_facility_gap": {
+      "table_id": "exp_facility_gap",
+      "chapter_id": "ch03",
+      "table_no": "表 3-4",
+      "title": "现状教学设施与标准缺口一览表",
+      "basis": "《北京市中小学校办学条件标准（建设部分—试行）》（京教建〔2018〕11号）",
+      "headers": ["序号", "校舍功能类别", "现状面积 (m²)", "定额标准面积 (m²)", "现状缺口 (m²)", "改扩建后配置", "补齐缺口说明"]
+    },
+    "exp_demolition_list": {
+      "table_id": "exp_demolition_list",
+      "chapter_id": "ch05",
+      "table_no": "表 5-9",
+      "title": "拆除建筑情况表",
+      "basis": "改扩建工程拆除评估及建筑垃圾资源化处置规范（京管发相关规定）",
+      "headers": ["序号", "拟拆除建（构）筑物名称", "结构类型", "拆除建筑面积 (m²)", "拟拆除原因", "建筑垃圾处置及扬尘管控措施"],
+      "default_rows": [
+        ["1", "现状老旧食堂及锅炉/辅助用房", "砖混结构", "待补充", "抗震设防不满足8度乙类标准且阻碍总图布局", "湿法作业、密闭运输并送至备案消纳场资源化利用"],
+        ["2", "现状临时活动板房及附属用房", "轻钢/砖混", "待补充", "超期服役且消防间距不足", "分类拆解回收钢材，落实绿色施工降噪围挡"],
+        ["3", "现状老旧围墙及室外硬化场地", "砌体/混凝土", "待补充", "配合海绵城市透水铺装及管网改造", "破碎骨料优先用于场内路基垫层回填"]
+      ]
+    },
+    "exp_water_comparison": {
+      "table_id": "exp_water_comparison",
+      "chapter_id": "ch05",
+      "table_no": "表 5-10",
+      "title": "改扩建前后给水与中水用量对比表",
+      "basis": "GB 55020-2021《建筑给水排水与节水通用规范》、DB11/685-2021《雨水控制与利用工程设计规范》",
+      "headers": ["序号", "用水类别", "改扩建前日用水量 (m³/d)", "改扩建后日用水量 (m³/d)", "增减变化 (m³/d)", "水源类型与节水措施"]
+    }
+  }
+}

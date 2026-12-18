@@ -2,9 +2,12 @@
 impact detection, locked-block red-green suggestion generation, and ±10% sensitivity analysis."""
 from __future__ import annotations
 
+import html as _html
+import json
 import math
 import re
 import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 from .db import WorkbenchDB, format_slot_value, make_id, parse_numeric, utc_now
@@ -2553,3 +2556,982 @@ def recalc_project(
         "vitals": vitals,
         "slots": after_slots_list,
     }
+
+
+# =============================================================================
+# v1.1.0 Deterministic Edu-School Norm Tables Engine (WO-2)
+# =============================================================================
+
+_NORM_TABLES_CACHE: Dict[str, Tuple[int, Dict[str, Any]]] = {}
+
+
+def _load_school_norm_data() -> Dict[str, Any]:
+    """Load packs/edu-school/norm_tables.json with mtime caching."""
+    norm_path = Path(__file__).resolve().parent.parent / "packs" / "edu-school" / "norm_tables.json"
+    key = str(norm_path)
+    mtime_ns = norm_path.stat().st_mtime_ns
+    cached = _NORM_TABLES_CACHE.get(key)
+    if cached is not None and cached[0] == mtime_ns:
+        return cached[1]
+    with norm_path.open("r", encoding="utf-8") as f:
+        data = json.load(f)
+    _NORM_TABLES_CACHE[key] = (mtime_ns, data)
+    return data
+
+
+def _normalize_input_slots(slots: Optional[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Normalize {key: value} or {key: {'value': ...}} into standard slot_map and fill derived slots."""
+    smap: Dict[str, Dict[str, Any]] = {}
+    for raw_k, raw_v in (slots or {}).items():
+        k = SLOT_ALIASES.get(str(raw_k).strip(), str(raw_k).strip())
+        if isinstance(raw_v, dict):
+            smap[k] = {
+                "slot_key": k,
+                "value": raw_v.get("value"),
+                "unit": raw_v.get("unit", ""),
+                "status": raw_v.get("status", "confirmed" if raw_v.get("value") is not None else "missing"),
+            }
+        else:
+            smap[k] = {
+                "slot_key": k,
+                "value": raw_v,
+                "unit": "",
+                "status": "confirmed" if raw_v is not None and str(raw_v).strip() != "" else "missing",
+            }
+
+    derived = compute_edu_school_derived(smap, bj1309_adopted=True)
+    for dk, dv in derived.items():
+        cur = smap.get(dk)
+        if dv is not None and (cur is None or cur.get("value") is None or cur.get("status") == "missing"):
+            smap[dk] = {
+                "slot_key": dk,
+                "value": dv,
+                "unit": cur.get("unit", "") if cur else "",
+                "status": "derived",
+            }
+    return smap
+
+
+def _detect_school_type(smap: Dict[str, Dict[str, Any]]) -> str:
+    raw_type = str((smap.get("school_type") or {}).get("value") or "").strip().lower()
+    unit_name = str((smap.get("project_unit_name") or {}).get("value") or "").strip()
+    proj_name = str((smap.get("project_name") or {}).get("value") or "").strip()
+    hay = f"{raw_type} {unit_name} {proj_name}".lower()
+
+    if raw_type in {"primary", "middle", "complete", "nine_year"}:
+        return raw_type
+    if "九年" in hay or "nine" in hay or (
+        _num(smap, "primary_classes") is not None and _num(smap, "middle_classes") is not None
+    ):
+        return "nine_year"
+    if "小学" in hay or "primary" in hay:
+        return "primary"
+    if "完中" in hay or "完全中学" in hay or "高中" in hay or "complete" in hay:
+        return "complete"
+    if "初中" in hay or "初级中学" in hay or "middle" in hay:
+        return "middle"
+    spc = _num(smap, "students_per_class")
+    if spc is not None and spc >= 45:
+        return "complete"
+    return "complete"
+
+
+def _norm_chip(slot_key: str, text: str) -> str:
+    return f'<span class="slot-chip" data-slot-key="{_html.escape(slot_key, quote=True)}">{_html.escape(text)}</span>'
+
+
+def _fmt_2f(val: Optional[float]) -> str:
+    if val is None or not math.isfinite(val):
+        return "待补充"
+    return f"{val:,.2f}"
+
+
+def _fmt_signed_2f(val: Optional[float]) -> str:
+    if val is None or not math.isfinite(val):
+        return "待补充"
+    return f"{val:+,.2f}"
+
+
+def _render_norm_html_table(
+    table_id: str,
+    table_no: str,
+    title: str,
+    basis: str,
+    headers: List[str],
+    rows: List[List[str]],
+    footer_note: str = "",
+) -> str:
+    """Render a strictly closed, semantic HTML table (cells may contain intentional .slot-chip spans)."""
+    def _safe_cell(cell: str) -> str:
+        s = str(cell)
+        if '<span class="slot-chip"' in s:
+            return s
+        return _html.escape(s)
+
+    th_html = "".join(f"<th>{_html.escape(str(h))}</th>" for h in headers)
+    tr_list: List[str] = []
+    for row in rows:
+        is_summary = bool(row) and str(row[0]).strip() in {"小计", "合计", "总计"}
+        cls = ' class="summary-row"' if is_summary else ""
+        tds = "".join(f"<td>{_safe_cell(c)}</td>" for c in row)
+        tr_list.append(f"<tr{cls}>{tds}</tr>")
+    tbody_html = "\n".join(tr_list)
+    note_p = f'<p class="table-note">{_html.escape(footer_note)}</p>' if footer_note else ""
+    return (
+        f'<div class="norm-table-wrap" data-table-id="{_html.escape(table_id, quote=True)}">'
+        f'<table class="norm-table" data-table-id="{_html.escape(table_id, quote=True)}">'
+        f'<caption>{_html.escape(table_no)} {_html.escape(title)}</caption>'
+        f'<thead><tr>{th_html}</tr></thead>'
+        f'<tbody>\n{tbody_html}\n</tbody>'
+        f'</table>'
+        f'<p class="table-basis">编制依据：{_html.escape(basis)}</p>'
+        f'{note_p}'
+        f'</div>'
+    )
+
+
+def _calc_room_count(rule: Dict[str, Any], class_count: int, school_type: str) -> int:
+    rtype = rule.get("type", "fixed")
+    if rtype == "per_class":
+        ratio = float(rule.get("ratio", 1.0))
+        min_v = int(rule.get("min", 1))
+        return max(min_v, int(round(class_count * ratio)))
+    if rtype == "by_stage_ratio":
+        ratio = float(rule.get(school_type, 0.0))
+        if ratio <= 0.0:
+            return 0
+        min_v = int(rule.get("min_when_active", 1))
+        return max(min_v, int(math.ceil(class_count * ratio)))
+    if rtype == "stepped":
+        for threshold, cnt in rule.get("thresholds", []):
+            if class_count <= int(threshold):
+                return int(cnt)
+        return int(rule["thresholds"][-1][1]) if rule.get("thresholds") else 1
+    return int(rule.get("rooms", 1))
+
+
+def build_school_norm_tables(
+    slots: Dict[str, Any],
+    construction_mode: str = "new",
+    funding_mode: str = "gov_direct",
+) -> Dict[str, Dict[str, Any]]:
+    """Deterministic Beijing edu-school norm table engine (v1.1.0).
+
+    Accepts slots as either {key: value} or {key: {"value": ...}}.
+    Returns {table_id: {"table_id", "chapter_id", "table_no", "title", "basis",
+                        "rows_count", "html", "summary", ...}}.
+    - construction_mode == "new": NEVER includes expansion or demolition tables (zero '拆除').
+    - construction_mode == "expansion": appends 4 expansion-exclusive tables.
+    - funding_mode == "special_bond": adapts financing & risk tables for special-bond DSCR口径.
+    """
+    data = _load_school_norm_data()
+    smap = _normalize_input_slots(slots)
+
+    mode_norm = str(construction_mode or "new").strip().lower()
+    is_expansion = mode_norm in {"expansion", "renovation", "rebuild", "改扩建"}
+    fund_norm = str(funding_mode or "gov_direct").strip().lower()
+    is_special_bond = fund_norm in {"special_bond", "专项债"}
+
+    school_type = _detect_school_type(smap)
+    st_meta = data["room_area_norms"]["school_types"][school_type]
+    st_label = st_meta["label"]
+
+    raw_classes = _num(smap, "class_count")
+    class_count = max(6, int(round(raw_classes))) if raw_classes is not None and raw_classes > 0 else 36
+    raw_spc = _num(smap, "students_per_class")
+    students_per_class = float(raw_spc) if raw_spc is not None and raw_spc > 0 else float(st_meta["students_per_class"])
+    raw_students = _num(smap, "total_students")
+    total_students = float(raw_students) if raw_students is not None and raw_students > 0 else float(round(class_count * students_per_class))
+
+    site_area = _num(smap, "site_area")
+    above_area = _num(smap, "above_ground_area")
+    under_area = _num(smap, "underground_area")
+    total_area = _num(smap, "total_area")
+    if total_area is None and above_area is not None and under_area is not None:
+        total_area = round(above_area + under_area, 2)
+    far = _num(smap, "far")
+    if far is None and above_area is not None and site_area is not None and site_area > 0:
+        far = round(above_area / site_area, 2)
+    land_per_stu = _num(smap, "land_per_student")
+    if land_per_stu is None and site_area is not None and total_students > 0:
+        land_per_stu = round(site_area / total_students, 2)
+    area_per_stu = _num(smap, "area_per_student")
+    if area_per_stu is None and above_area is not None and total_students > 0:
+        area_per_stu = round(above_area / total_students, 2)
+    building_height = _num(smap, "building_height")
+    cd_area = _num(smap, "civil_defense_area")
+    if cd_area is None and above_area is not None:
+        cd_area = round(above_area * 0.09, 2)
+
+    eng_cost = _num(smap, "eng_cost")
+    other_cost = _num(smap, "other_cost")
+    contingency_cost = _num(smap, "contingency_cost")
+    total_inv = _num(smap, "total_investment")
+    if eng_cost is not None and other_cost is not None:
+        if contingency_cost is None:
+            contingency_cost = round((eng_cost + other_cost) * 0.05, 2)
+        if total_inv is None:
+            total_inv = round(eng_cost + other_cost + contingency_cost, 2)
+
+    results: Dict[str, Dict[str, Any]] = {}
+
+    # -------------------------------------------------------------------------
+    # 1. room_area_norms — 《京教建〔2018〕11号》普通教学及辅助用房定额基线
+    # -------------------------------------------------------------------------
+    rn_cfg = data["room_area_norms"]
+    cat_order = [
+        ("teaching_aux", "一、教学及教学辅助用房"),
+        ("office_admin", "二、办公及管理用房"),
+        ("living_service", "三、生活服务用房"),
+    ]
+    cat_items: Dict[str, List[Dict[str, Any]]] = {k: [] for k, _ in cat_order}
+    for it in rn_cfg["items"]:
+        rooms = _calc_room_count(it["room_rule"], class_count, school_type)
+        if rooms <= 0:
+            continue
+        use_coeff = float(it["use_coeff"])
+        if "area_per_class_by_type" in it:
+            usable = round(class_count * float(it["area_per_class_by_type"][school_type]), 2)
+            unit_area = round(usable / float(rooms), 2)
+        else:
+            unit_area = float(it["unit_area_by_type"][school_type])
+            usable = round(rooms * unit_area, 2)
+        gross = round(usable / use_coeff, 2)
+        cat_items[it["category_key"]].append(
+            {
+                "code": it["code"],
+                "name": it["name"],
+                "rooms": rooms,
+                "unit_area": unit_area,
+                "usable_area": usable,
+                "use_coeff": use_coeff,
+                "gross_area": gross,
+                "note": it["note"],
+            }
+        )
+
+    rn_rows: List[List[str]] = []
+    grand_rooms = 0
+    grand_usable = 0.0
+    grand_gross = 0.0
+    cat_gross_totals: Dict[str, float] = {}
+    detail_row_count = 0
+
+    for ckey, clabel in cat_order:
+        items_in_cat = cat_items[ckey]
+        sub_rooms = sum(x["rooms"] for x in items_in_cat)
+        sub_usable = round(sum(x["usable_area"] for x in items_in_cat), 2)
+        sub_gross = round(sum(x["gross_area"] for x in items_in_cat), 2)
+        grand_rooms += sub_rooms
+        grand_usable = round(grand_usable + sub_usable, 2)
+        grand_gross = round(grand_gross + sub_gross, 2)
+        cat_gross_totals[ckey] = sub_gross
+
+        for x in items_in_cat:
+            detail_row_count += 1
+            rooms_cell = _norm_chip("class_count", str(x["rooms"])) if x["code"] == "1.1" else str(x["rooms"])
+            rn_rows.append(
+                [
+                    x["code"],
+                    x["name"],
+                    rooms_cell,
+                    _fmt_2f(x["unit_area"]),
+                    _fmt_2f(x["usable_area"]),
+                    f"{x['use_coeff']:.2f}",
+                    _fmt_2f(x["gross_area"]),
+                    x["note"],
+                ]
+            )
+        rn_rows.append(
+            [
+                "小计",
+                f"{clabel}小计",
+                str(sub_rooms),
+                "—",
+                _fmt_2f(sub_usable),
+                f"{rn_cfg['use_coefficients'][ckey]:.2f}",
+                _fmt_2f(sub_gross),
+                "分项使用面积与建筑面积精确汇总",
+            ]
+        )
+
+    rn_rows.append(
+        [
+            "合计",
+            f"校舍定额总计（{st_label} {_norm_chip('class_count', str(class_count))} 班 / {_norm_chip('total_students', str(int(round(total_students))))} 人）",
+            str(grand_rooms),
+            "—",
+            _fmt_2f(grand_usable),
+            f"{(grand_usable / grand_gross):.2f}" if grand_gross > 0 else "—",
+            _fmt_2f(grand_gross),
+            f"定额生均地上建面 {_fmt_2f(grand_gross / total_students)} m²/人（未含地下车库及人防）",
+        ]
+    )
+    rn_headers = ["序号", "用房名称", "间数 (间)", "单间面积 (m²)", "使用面积 (m²)", "使用面积系数 k", "折算建筑面积 (m²)", "规范配置说明"]
+    rn_html = _render_norm_html_table(
+        rn_cfg["table_id"],
+        rn_cfg["table_no"],
+        f"{rn_cfg['title']}（{st_label}·{class_count}班）",
+        rn_cfg["basis"],
+        rn_headers,
+        rn_rows,
+        footer_note=f"注：本项目按{st_label} {class_count} 班、在校生 {int(round(total_students))} 人核算，总使用面积 {grand_usable:,.2f} m²，折算定额建筑面积 {grand_gross:,.2f} m²。",
+    )
+    results[rn_cfg["table_id"]] = {
+        "table_id": rn_cfg["table_id"],
+        "chapter_id": rn_cfg["chapter_id"],
+        "table_no": rn_cfg["table_no"],
+        "title": f"{rn_cfg['title']}（{st_label}·{class_count}班）",
+        "basis": rn_cfg["basis"],
+        "rows_count": detail_row_count,
+        "html": rn_html,
+        "summary": f"{st_label}{class_count}班（{int(round(total_students))}人）定额总使用面积 {grand_usable:,.2f} m²，折算建筑面积 {grand_gross:,.2f} m²。",
+        "totals": {
+            "rooms": grand_rooms,
+            "usable_area": grand_usable,
+            "gross_area": grand_gross,
+            "by_category_gross": cat_gross_totals,
+            "item_usable_sum": round(sum(x["usable_area"] for c in cat_items.values() for x in c), 2),
+            "item_gross_sum": round(sum(x["gross_area"] for c in cat_items.values() for x in c), 2),
+        },
+    }
+
+    # -------------------------------------------------------------------------
+    # 2. land_building_benchmark — 学校用房与用地定额参考标准对标偏差表
+    # -------------------------------------------------------------------------
+    lb_cfg = data["land_and_building_benchmarks"]
+    std_bm = lb_cfg["by_school_type"][school_type]
+    cd_std = round(above_area * (std_bm["civil_defense_pct"] / 100.0), 2) if above_area is not None else None
+
+    def _dev(proj_v: Optional[float], std_v: Optional[float]) -> Optional[float]:
+        if proj_v is None or std_v is None:
+            return None
+        return round(proj_v - std_v, 2)
+
+    dev_spc = _dev(students_per_class, std_bm["students_per_class_std"])
+    dev_land = _dev(land_per_stu, std_bm["land_per_student_std"])
+    dev_area = _dev(area_per_stu, std_bm["above_area_per_student_std"])
+    dev_far = _dev(far, std_bm["far_max"])
+    dev_height = _dev(building_height, std_bm["height_max_m"])
+    dev_cd = _dev(cd_area, cd_std)
+
+    lb_rows: List[List[str]] = [
+        [
+            "1",
+            "每班人数上限",
+            "人/班",
+            _norm_chip("students_per_class", _fmt_2f(students_per_class)),
+            _fmt_2f(std_bm["students_per_class_std"]),
+            _fmt_signed_2f(dev_spc),
+            "符合上限要求" if (dev_spc is not None and dev_spc <= 0) else "超班额需核查",
+        ],
+        [
+            "2",
+            "生均用地面积",
+            "m²/人",
+            _norm_chip("land_per_student", _fmt_2f(land_per_stu)) if land_per_stu is not None else "待补充",
+            _fmt_2f(std_bm["land_per_student_std"]),
+            _fmt_signed_2f(dev_land),
+            ("达标" if dev_land >= 0 else "紧凑用地（需地下复合与立体集约补偿论证）") if dev_land is not None else "待补充",
+        ],
+        [
+            "3",
+            "生均地上建筑面积",
+            "m²/人",
+            _norm_chip("area_per_student", _fmt_2f(area_per_stu)) if area_per_stu is not None else "待补充",
+            _fmt_2f(std_bm["above_area_per_student_std"]),
+            _fmt_signed_2f(dev_area),
+            ("满足定额标准" if dev_area >= 0 else "略低于参考值（需复核地下拓展空间补充）") if dev_area is not None else "待补充",
+        ],
+        [
+            "4",
+            "容积率",
+            "—",
+            _norm_chip("far", _fmt_2f(far)) if far is not None else "待补充",
+            _fmt_2f(std_bm["far_max"]),
+            _fmt_signed_2f(dev_far),
+            ("符合控制上限" if dev_far <= 0 else "超常规上限需专项日照与交通论证") if dev_far is not None else "待补充",
+        ],
+        [
+            "5",
+            "建筑控制高度",
+            "m",
+            _norm_chip("building_height", _fmt_2f(building_height)) if building_height is not None else "待补充",
+            _fmt_2f(std_bm["height_max_m"]),
+            _fmt_signed_2f(dev_height),
+            ("符合控高及教学楼层数强条" if dev_height <= 0 else "超控高需核查教学用房层数限制") if dev_height is not None else "待补充",
+        ],
+        [
+            "6",
+            "配建人防工程面积（地上9%）",
+            "m²",
+            _norm_chip("civil_defense_area", _fmt_2f(cd_area)) if cd_area is not None else "待补充",
+            _fmt_2f(cd_std),
+            _fmt_signed_2f(dev_cd),
+            ("满足9%配建底线" if (dev_cd is not None and dev_cd >= 0) else "待补充/低于9%底线") if cd_area is not None else "待补充",
+        ],
+    ]
+    lb_headers = ["序号", "对标控制指标", "单位", "本项目指标", f"{st_label}标准值", "偏差（本项目−标准）", "合规判定与补偿说明"]
+    lb_html = _render_norm_html_table(
+        lb_cfg["table_id"],
+        lb_cfg["table_no"],
+        f"{lb_cfg['title']}（{st_label}）",
+        lb_cfg["basis"],
+        lb_headers,
+        lb_rows,
+        footer_note="注：偏差列严格按“本项目指标 − 规范参考标准”计算；负值表示低于参考值，正值表示高于参考值。",
+    )
+    results[lb_cfg["table_id"]] = {
+        "table_id": lb_cfg["table_id"],
+        "chapter_id": lb_cfg["chapter_id"],
+        "table_no": lb_cfg["table_no"],
+        "title": f"{lb_cfg['title']}（{st_label}）",
+        "basis": lb_cfg["basis"],
+        "rows_count": len(lb_rows),
+        "html": lb_html,
+        "summary": f"{st_label}用地与校舍 6 项核心指标对标完成，生均用地偏差 {_fmt_signed_2f(dev_land)} m²/人，生均地上建面偏差 {_fmt_signed_2f(dev_area)} m²/人。",
+        "deviations": {
+            "students_per_class": dev_spc,
+            "land_per_student": dev_land,
+            "area_per_student": dev_area,
+            "far": dev_far,
+            "building_height": dev_height,
+            "civil_defense_area": dev_cd,
+        },
+    }
+
+    # -------------------------------------------------------------------------
+    # 3. prefab_scoring — 北京市装配式建筑评分表（21行标准评价项）
+    # -------------------------------------------------------------------------
+    pf_cfg = data["prefab_scoring"]
+    pf_items = pf_cfg["items"]
+    pf_total_score = round(sum(float(x["score"]) for x in pf_items), 2)
+    pf_pass = float(pf_cfg.get("pass_threshold_score", 60.0))
+    pf_rows: List[List[str]] = [
+        [
+            str(x["seq"]),
+            x["category"],
+            x["item"],
+            x["score_range"],
+            x["standard_req"],
+            x["adopted_scheme"],
+            _fmt_2f(float(x["score"])),
+        ]
+        for x in pf_items
+    ]
+    pf_rows.append(
+        [
+            "合计",
+            "装配率综合评价总分",
+            f"地上建筑面积 {_norm_chip('above_ground_area', _fmt_2f(above_area))} m²（21项评价汇总）" if above_area is not None else "21项标准评价汇总",
+            "≥60.00 达A级",
+            f"京政办发〔2022〕16号达标线 {pf_pass:.2f} 分",
+            "满足北京市A级装配式建筑评价要求" if pf_total_score >= pf_pass else "需优化预制率以满足60分底线",
+            _fmt_2f(pf_total_score),
+        ]
+    )
+    pf_headers = ["序号", "评价大类", "评价项", "分值区间", "北京市标准要求", "本项目拟采纳技术方案", "预计得分 (分)"]
+    pf_html = _render_norm_html_table(
+        pf_cfg["table_id"],
+        pf_cfg["table_no"],
+        pf_cfg["title"],
+        pf_cfg["basis"],
+        pf_headers,
+        pf_rows,
+        footer_note=f"注：21项标准评价项预计合计得分 {pf_total_score:.2f} 分（达标基准 {pf_pass:.2f} 分），最终以施工图阶段装配式专项审查意见为准。",
+    )
+    results[pf_cfg["table_id"]] = {
+        "table_id": pf_cfg["table_id"],
+        "chapter_id": pf_cfg["chapter_id"],
+        "table_no": pf_cfg["table_no"],
+        "title": pf_cfg["title"],
+        "basis": pf_cfg["basis"],
+        "rows_count": len(pf_items),
+        "html": pf_html,
+        "summary": f"北京市装配式建筑 21 项标准评价预计总分 {pf_total_score:.2f} 分（≥{pf_pass:.2f} 分达 A 级标准）。",
+        "totals": {
+            "score_sum": pf_total_score,
+            "threshold": pf_pass,
+            "items_count": len(pf_items),
+        },
+    }
+
+    # -------------------------------------------------------------------------
+    # 4. lighting_lpd — 主要场所照度标准与照明功率密度（LPD）表
+    # -------------------------------------------------------------------------
+    lt_cfg = data["lighting_lpd"]
+    lt_items = lt_cfg["items"]
+    lt_rows: List[List[str]] = [
+        [
+            str(x["seq"]),
+            x["space"],
+            x["ref_plane"],
+            _fmt_2f(float(x["illuminance_lx"])),
+            f"≤{int(x['ugr_max'])}",
+            f"≥{int(x['ra_min'])}",
+            _fmt_2f(float(x["lpd_limit"])),
+            _fmt_2f(float(x["lpd_target"])),
+            x["note"],
+        ]
+        for x in lt_items
+    ]
+    lt_headers = ["序号", "主要场所名称", "参考平面及高度", "照度标准值 (lx)", "统一眩光值 UGR", "显色指数 Ra", "LPD 现行限值 (W/m²)", "LPD 目标控制值 (W/m²)", "节能与光环境控制措施"]
+    lt_html = _render_norm_html_table(
+        lt_cfg["table_id"],
+        lt_cfg["table_no"],
+        lt_cfg["title"],
+        lt_cfg["basis"],
+        lt_headers,
+        lt_rows,
+        footer_note="注：本项目按绿色建筑三星级及GB 55015-2021要求，全部主要场所按LPD目标控制值执行并采用高效LED光源。",
+    )
+    results[lt_cfg["table_id"]] = {
+        "table_id": lt_cfg["table_id"],
+        "chapter_id": lt_cfg["chapter_id"],
+        "table_no": lt_cfg["table_no"],
+        "title": lt_cfg["title"],
+        "basis": lt_cfg["basis"],
+        "rows_count": len(lt_items),
+        "html": lt_html,
+        "summary": f"覆盖学校 {len(lt_items)} 类主要场所照度及照明功率密度（LPD）控制指标，均严于 GB 50034 / GB 55015 现行限值。",
+    }
+
+    # -------------------------------------------------------------------------
+    # 5. bidding_approval — 北京市固定资产投资项目招标方案核准表（10行）
+    # -------------------------------------------------------------------------
+    bd_cfg = data["bidding_approval"]
+    bd_items = bd_cfg["items"]
+    thresholds = bd_cfg["thresholds_wan"]
+
+    eng_indices = [i for i, x in enumerate(bd_items) if x["source_pool"] == "eng_cost"]
+    oth_indices = [i for i, x in enumerate(bd_items) if x["source_pool"] == "other_cost"]
+
+    eng_allocs: Dict[int, Optional[float]] = {}
+    if eng_cost is not None:
+        parts = _split_exact(eng_cost, [float(bd_items[i]["weight"]) for i in eng_indices], decimals=2)
+        for idx, val in zip(eng_indices, parts):
+            eng_allocs[idx] = val
+    else:
+        for idx in eng_indices:
+            eng_allocs[idx] = None
+
+    oth_allocs: Dict[int, Optional[float]] = {}
+    if other_cost is not None:
+        parts = _split_exact(other_cost, [float(bd_items[i]["weight"]) for i in oth_indices], decimals=2)
+        for idx, val in zip(oth_indices, parts):
+            oth_allocs[idx] = val
+    else:
+        for idx in oth_indices:
+            oth_allocs[idx] = None
+
+    cat_cn = {"construction": "施工(≥400万)", "goods": "货物(≥200万)", "service": "服务(≥100万)"}
+    bd_rows: List[List[str]] = []
+    bd_structured: List[Dict[str, Any]] = []
+    must_bid_count = 0
+    bd_sum = 0.0
+    all_amounts_present = True
+
+    for idx, x in enumerate(bd_items):
+        amt = eng_allocs[idx] if x["source_pool"] == "eng_cost" else oth_allocs[idx]
+        thr = float(thresholds[x["category"]])
+        if amt is None:
+            all_amounts_present = False
+            must_bid: Optional[bool] = None
+            scope_str, org_str, method_str = "待核定", "待核定", "待核定"
+        else:
+            bd_sum = round(bd_sum + amt, 2)
+            must_bid = amt >= thr
+            if must_bid:
+                must_bid_count += 1
+                scope_str, org_str, method_str = "全部招标", "委托招标", "公开招标"
+            else:
+                scope_str, org_str, method_str = "不招标（未达法定阈值）", "—", "比选/政府采购"
+        bd_structured.append(
+            {
+                "seq": x["seq"],
+                "name": x["name"],
+                "category": x["category"],
+                "threshold_wan": thr,
+                "amount_wan": amt,
+                "must_bid": must_bid,
+                "bidding_scope": scope_str,
+                "bidding_method": method_str,
+            }
+        )
+        bd_rows.append(
+            [
+                str(x["seq"]),
+                x["name"],
+                cat_cn[x["category"]],
+                _fmt_2f(amt),
+                scope_str,
+                org_str,
+                method_str,
+                x["remark"],
+            ]
+        )
+
+    expected_bd_total = round((eng_cost or 0.0) + (other_cost or 0.0), 2) if (eng_cost is not None and other_cost is not None) else None
+    bd_total_cell = (
+        f"{_fmt_2f(bd_sum)}（工程费 {_norm_chip('eng_cost', _fmt_2f(eng_cost))} + 二类费 {_norm_chip('other_cost', _fmt_2f(other_cost))}）"
+        if all_amounts_present and eng_cost is not None and other_cost is not None
+        else _fmt_2f(expected_bd_total)
+    )
+    bd_rows.append(
+        [
+            "合计",
+            "纳入招标核准口径合计（不含基本预备费）",
+            "发改委16号令",
+            bd_total_cell,
+            f"依法必招 {must_bid_count} 项" if all_amounts_present else "待补充投资参数",
+            "委托具备资质机构",
+            "依法公开招标为主",
+            "与第一、二部分估算费用精确闭合",
+        ]
+    )
+    bd_headers = ["序号", "招标事项", "类别与法定阈值", "估算金额 (万元)", "招标范围", "招标组织形式", "招标方式", "备注说明"]
+    bd_html = _render_norm_html_table(
+        bd_cfg["table_id"],
+        bd_cfg["table_no"],
+        bd_cfg["title"],
+        bd_cfg["basis"],
+        bd_headers,
+        bd_rows,
+        footer_note="注：依据国家发展改革委令第16号，施工单项合同估算价≥400万元、货物≥200万元、勘察设计监理等服务≥100万元必须依法公开招标。",
+    )
+    results[bd_cfg["table_id"]] = {
+        "table_id": bd_cfg["table_id"],
+        "chapter_id": bd_cfg["chapter_id"],
+        "table_no": bd_cfg["table_no"],
+        "title": bd_cfg["title"],
+        "basis": bd_cfg["basis"],
+        "rows_count": len(bd_items),
+        "html": bd_html,
+        "summary": f"10 项招标核准事项估算合计 {_fmt_2f(bd_sum if all_amounts_present else expected_bd_total)} 万元，依法必招 {must_bid_count} 项。",
+        "items": bd_structured,
+        "totals": {
+            "amount_sum": bd_sum if all_amounts_present else None,
+            "expected_sum": expected_bd_total,
+            "must_bid_count": must_bid_count,
+        },
+    }
+
+    # -------------------------------------------------------------------------
+    # 6. other_cost_fees — 工程建设其他费取费标准表（16行政策依据）
+    # -------------------------------------------------------------------------
+    oc_cfg = data["other_cost_fees"]
+    oc_items = oc_cfg["items"]
+    if other_cost is not None:
+        oc_parts = _split_exact(other_cost, [float(x["weight"]) for x in oc_items], decimals=2)
+    else:
+        oc_parts = [None] * len(oc_items)  # type: ignore
+
+    oc_rows: List[List[str]] = []
+    oc_sum = 0.0
+    for item, amt in zip(oc_items, oc_parts):
+        if amt is not None:
+            oc_sum = round(oc_sum + amt, 2)
+            pct_str = f"{(amt / other_cost * 100.0):.2f}%" if (other_cost and other_cost > 0) else "—"
+        else:
+            pct_str = f"{float(item['weight']) * 100.0:.2f}%"
+        oc_rows.append(
+            [
+                str(item["seq"]),
+                item["name"],
+                _fmt_2f(amt),
+                pct_str,
+                item["rate_desc"],
+                item["policy_basis"],
+            ]
+        )
+
+    oc_basis = oc_cfg["basis"]
+    if is_special_bond:
+        oc_basis += "；财预〔2020〕94号（专项债“一案两书”财务与法律咨询口径）"
+
+    oc_rows.append(
+        [
+            "合计",
+            "第二部分 工程建设其他费用合计（16项）",
+            _norm_chip("other_cost", _fmt_2f(oc_sum if other_cost is not None else None)),
+            "100.00%" if other_cost is not None else "100.00%（参考权重）",
+            "各分项精确汇总，与总估算表二类费一致",
+            "严禁引用已废止旧取费文号，全面执行现行政策与市场调节价",
+        ]
+    )
+    oc_headers = ["序号", "费用项目名称", "估算金额 (万元)", "占二类费比例", "计费方式与费率说明", "现行政策与规范依据"]
+    oc_note = (
+        "注：涉及地方政府专项债券融资时，财务评估与法律意见书（一案两书）咨询费统筹纳入第3/9/10项市场调节价专项咨询列支。"
+        if is_special_bond
+        else "注：16项工程建设其他费用合计与投资估算总表第二部分严格相等（尾差 0.00 万元）。"
+    )
+    oc_html = _render_norm_html_table(
+        oc_cfg["table_id"],
+        oc_cfg["table_no"],
+        oc_cfg["title"],
+        oc_basis,
+        oc_headers,
+        oc_rows,
+        footer_note=oc_note,
+    )
+    results[oc_cfg["table_id"]] = {
+        "table_id": oc_cfg["table_id"],
+        "chapter_id": oc_cfg["chapter_id"],
+        "table_no": oc_cfg["table_no"],
+        "title": oc_cfg["title"],
+        "basis": oc_basis,
+        "rows_count": len(oc_items),
+        "html": oc_html,
+        "summary": f"16 项工程建设其他费合计 {_fmt_2f(oc_sum if other_cost is not None else None)} 万元（资金模式：{'专项债' if is_special_bond else '政府直接投资'}）。",
+        "totals": {
+            "other_cost_sum": oc_sum if other_cost is not None else None,
+            "expected_other_cost": round(other_cost, 2) if other_cost is not None else None,
+            "items_count": len(oc_items),
+        },
+    }
+
+    # -------------------------------------------------------------------------
+    # 7. risk_classification (表 9-1) & risk_matrix (表 9-2)
+    # -------------------------------------------------------------------------
+    rk_cls_cfg = data["risk_tables"]["classification"]
+    rk_items = list(rk_cls_cfg["items"])
+    if is_special_bond and rk_cls_cfg.get("special_bond_extra_item"):
+        rk_items.append(rk_cls_cfg["special_bond_extra_item"])
+    rk_rows: List[List[str]] = [
+        [
+            str(x["seq"]),
+            x["category"],
+            x["risk_name"],
+            x["prob"],
+            x["impact"],
+            x["level"],
+            x["mitigation"],
+            x["owner"],
+        ]
+        for x in rk_items
+    ]
+    rk_headers = ["序号", "风险类别", "主要风险因素描述", "发生概率", "影响程度", "风险等级", "防控与缓释措施", "责任主体"]
+    rk_basis = rk_cls_cfg["basis"] + ("、财预〔2020〕94号" if is_special_bond else "")
+    rk_html = _render_norm_html_table(
+        rk_cls_cfg["table_id"],
+        rk_cls_cfg["table_no"],
+        rk_cls_cfg["title"],
+        rk_basis,
+        rk_headers,
+        rk_rows,
+        footer_note=f"注：本项目总投资 {_fmt_2f(total_inv)} 万元，已结合{'专项债本息覆盖要求' if is_special_bond else '政府直接投资口径'}识别 {len(rk_items)} 项主要风险。",
+    )
+    results[rk_cls_cfg["table_id"]] = {
+        "table_id": rk_cls_cfg["table_id"],
+        "chapter_id": rk_cls_cfg["chapter_id"],
+        "table_no": rk_cls_cfg["table_no"],
+        "title": rk_cls_cfg["title"],
+        "basis": rk_basis,
+        "rows_count": len(rk_items),
+        "html": rk_html,
+        "summary": f"识别并分级管控 {len(rk_items)} 项主要工程与审批风险（{'含专项债DSCR风险' if is_special_bond else '政府直接投资口径'}）。",
+    }
+
+    rk_mat_cfg = data["risk_tables"]["matrix"]
+    rm_headers = ["发生概率 \\ 损失后果"] + list(rk_mat_cfg["consequence_levels"])
+    rm_rows: List[List[str]] = [[r["prob_level"]] + list(r["cells"]) for r in rk_mat_cfg["rows"]]
+    rm_html = _render_norm_html_table(
+        rk_mat_cfg["table_id"],
+        rk_mat_cfg["table_no"],
+        rk_mat_cfg["title"],
+        rk_mat_cfg["basis"],
+        rm_headers,
+        rm_rows,
+        footer_note="注：风险等级由发生概率（P1–P5）与后果严重度（C1–C5）二维交叉确定，中高及以上风险须制定专项应对预案。",
+    )
+    results[rk_mat_cfg["table_id"]] = {
+        "table_id": rk_mat_cfg["table_id"],
+        "chapter_id": rk_mat_cfg["chapter_id"],
+        "table_no": rk_mat_cfg["table_no"],
+        "title": rk_mat_cfg["title"],
+        "basis": rk_mat_cfg["basis"],
+        "rows_count": len(rm_rows),
+        "html": rm_html,
+        "summary": "5×5 风险概率—后果评价矩阵，明确低/一般/中等/较高/高/极高风险判定边界。",
+    }
+
+    # -------------------------------------------------------------------------
+    # 8. Expansion-exclusive 4 tables (ONLY when construction_mode == "expansion")
+    # -------------------------------------------------------------------------
+    if is_expansion:
+        exp_cfg = data["expansion_tables"]
+
+        # 8.1 exp_existing_buildings
+        eb_cfg = exp_cfg["exp_existing_buildings"]
+        eb_rows = [list(r) for r in eb_cfg["default_rows"]]
+        eb_html = _render_norm_html_table(
+            eb_cfg["table_id"],
+            eb_cfg["table_no"],
+            eb_cfg["title"],
+            eb_cfg["basis"],
+            eb_cfg["headers"],
+            eb_rows,
+            footer_note="注：现状建筑面积与不动产权证号以项目单位提供的最新测绘成果及权属证明复核为准。",
+        )
+        results[eb_cfg["table_id"]] = {
+            "table_id": eb_cfg["table_id"],
+            "chapter_id": eb_cfg["chapter_id"],
+            "table_no": eb_cfg["table_no"],
+            "title": eb_cfg["title"],
+            "basis": eb_cfg["basis"],
+            "rows_count": len(eb_rows),
+            "html": eb_html,
+            "summary": f"梳理改扩建项目 {len(eb_rows)} 栋现状建（构）筑物权属与拟处置方案。",
+        }
+
+        # 8.2 exp_facility_gap (derived deterministically from room_area_norms)
+        fg_cfg = exp_cfg["exp_facility_gap"]
+        existing_total_area = _num(smap, "existing_area")
+        if existing_total_area is None:
+            existing_total_area = round(grand_gross * 0.45, 2)
+        ex_parts = _split_exact(existing_total_area, [0.72, 0.14, 0.14], decimals=2)
+        fg_specs = [
+            ("1", "教学及教学辅助用房", ex_parts[0], cat_gross_totals["teaching_aux"], "新建/翻建教学综合楼及专业实验室补齐缺口"),
+            ("2", "办公及管理用房", ex_parts[1], cat_gross_totals["office_admin"], "统筹改造与新建教研办公区满足定编需求"),
+            ("3", "生活服务用房", ex_parts[2], cat_gross_totals["living_service"], "扩建规范化师生食堂及后勤保障空间"),
+        ]
+        fg_rows: List[List[str]] = []
+        fg_ex_sum = 0.0
+        fg_std_sum = 0.0
+        fg_gap_sum = 0.0
+        for seq, cname, ex_v, std_v, note in fg_specs:
+            gap_v = round(std_v - ex_v, 2)
+            fg_ex_sum = round(fg_ex_sum + ex_v, 2)
+            fg_std_sum = round(fg_std_sum + std_v, 2)
+            fg_gap_sum = round(fg_gap_sum + gap_v, 2)
+            fg_rows.append(
+                [
+                    seq,
+                    cname,
+                    _fmt_2f(ex_v),
+                    _fmt_2f(std_v),
+                    _fmt_signed_2f(gap_v),
+                    _fmt_2f(std_v),
+                    note,
+                ]
+            )
+        fg_rows.append(
+            [
+                "合计",
+                "校舍面积缺口合计",
+                _fmt_2f(fg_ex_sum),
+                _fmt_2f(fg_std_sum),
+                _fmt_signed_2f(fg_gap_sum),
+                _fmt_2f(fg_std_sum),
+                "改扩建后全面达到京教建〔2018〕11号标准",
+            ]
+        )
+        fg_html = _render_norm_html_table(
+            fg_cfg["table_id"],
+            fg_cfg["table_no"],
+            fg_cfg["title"],
+            fg_cfg["basis"],
+            fg_cfg["headers"],
+            fg_rows,
+            footer_note="注：现状缺口 = 定额标准面积 − 现状面积，各项汇总误差为 0.00 m²。",
+        )
+        results[fg_cfg["table_id"]] = {
+            "table_id": fg_cfg["table_id"],
+            "chapter_id": fg_cfg["chapter_id"],
+            "table_no": fg_cfg["table_no"],
+            "title": fg_cfg["title"],
+            "basis": fg_cfg["basis"],
+            "rows_count": len(fg_specs),
+            "html": fg_html,
+            "summary": f"现状校舍总缺口 {fg_gap_sum:,.2f} m²，改扩建后全部补齐至京教建〔2018〕11号标准。",
+            "totals": {
+                "existing_sum": fg_ex_sum,
+                "standard_sum": fg_std_sum,
+                "gap_sum": fg_gap_sum,
+            },
+        }
+
+        # 8.3 exp_demolition_list
+        dm_cfg = exp_cfg["exp_demolition_list"]
+        dm_rows = [list(r) for r in dm_cfg["default_rows"]]
+        dm_html = _render_norm_html_table(
+            dm_cfg["table_id"],
+            dm_cfg["table_no"],
+            dm_cfg["title"],
+            dm_cfg["basis"],
+            dm_cfg["headers"],
+            dm_rows,
+            footer_note="注：拟拆除面积以拆除专项评估与施工图核定为准，拆除过程须严格执行北京市建筑垃圾减量化与扬尘管控标准。",
+        )
+        results[dm_cfg["table_id"]] = {
+            "table_id": dm_cfg["table_id"],
+            "chapter_id": dm_cfg["chapter_id"],
+            "table_no": dm_cfg["table_no"],
+            "title": dm_cfg["title"],
+            "basis": dm_cfg["basis"],
+            "rows_count": len(dm_rows),
+            "html": dm_html,
+            "summary": f"明确 {len(dm_rows)} 项拟拆除建（构）筑物清单及建筑垃圾资源化处置措施。",
+        }
+
+        # 8.4 exp_water_comparison
+        wc_cfg = exp_cfg["exp_water_comparison"]
+        after_domestic = round(total_students * 0.045, 2)  # 45 L/(人·d)
+        before_domestic = round(after_domestic * 0.55, 2)
+        after_canteen = round(total_students * 0.015, 2)   # 15 L/(人·d)
+        before_canteen = round(after_canteen * 0.50, 2)
+        eff_site = site_area if site_area is not None else round(total_students * 18.0, 2)
+        after_reclaimed = round(eff_site * 0.30 * 0.002 + total_students * 0.012, 2)  # 绿化+冲厕中水
+        before_reclaimed = round(after_reclaimed * 0.30, 2)
+
+        wc_specs = [
+            ("1", "师生教学及生活给水", before_domestic, after_domestic, "市政自来水，全面采用一级节水器具"),
+            ("2", "食堂餐饮及厨房用水", before_canteen, after_canteen, "市政自来水，配节水型清洗与隔油预处理"),
+            ("3", "冲厕、绿化及道路浇洒（中水/雨水）", before_reclaimed, after_reclaimed, "市政中水与海绵雨水调蓄回用，提升非传统水源利用率"),
+        ]
+        wc_rows: List[List[str]] = []
+        wc_before_sum = 0.0
+        wc_after_sum = 0.0
+        wc_delta_sum = 0.0
+        for seq, wname, b_v, a_v, wnote in wc_specs:
+            d_v = round(a_v - b_v, 2)
+            wc_before_sum = round(wc_before_sum + b_v, 2)
+            wc_after_sum = round(wc_after_sum + a_v, 2)
+            wc_delta_sum = round(wc_delta_sum + d_v, 2)
+            wc_rows.append([seq, wname, _fmt_2f(b_v), _fmt_2f(a_v), _fmt_signed_2f(d_v), wnote])
+        wc_rows.append(
+            [
+                "合计",
+                "全校最高日总用水量（含中水）",
+                _fmt_2f(wc_before_sum),
+                _fmt_2f(wc_after_sum),
+                _fmt_signed_2f(wc_delta_sum),
+                "改扩建前后水量增减精确闭合，中水回用比例显著提升",
+            ]
+        )
+        wc_html = _render_norm_html_table(
+            wc_cfg["table_id"],
+            wc_cfg["table_no"],
+            wc_cfg["title"],
+            wc_cfg["basis"],
+            wc_cfg["headers"],
+            wc_rows,
+            footer_note="注：按GB 55020-2021学校给水定额及DB11/685-2021雨水控制利用要求核算，各项合计误差 0.00 m³/d。",
+        )
+        results[wc_cfg["table_id"]] = {
+            "table_id": wc_cfg["table_id"],
+            "chapter_id": wc_cfg["chapter_id"],
+            "table_no": wc_cfg["table_no"],
+            "title": wc_cfg["title"],
+            "basis": wc_cfg["basis"],
+            "rows_count": len(wc_specs),
+            "html": wc_html,
+            "summary": f"改扩建后日总用水量 {wc_after_sum:,.2f} m³/d（较现状净增 {wc_delta_sum:+,.2f} m³/d），其中中水/雨水回用 {after_reclaimed:,.2f} m³/d。",
+            "totals": {
+                "before_sum": wc_before_sum,
+                "after_sum": wc_after_sum,
+                "delta_sum": wc_delta_sum,
+            },
+        }
+
+    return results

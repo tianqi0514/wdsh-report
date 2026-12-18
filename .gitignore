@@ -22,6 +22,7 @@ Thumbs.db
 # Generated exports, runtime state & databases
 outputs/
 runtime_data/
+runtime_data/precedent_vault/
 *.db
 *.db-wal
 *.db-shm

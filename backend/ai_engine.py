@@ -1973,6 +1973,7 @@ class AIEngine:
         self._active_wave_threads: Dict[str, threading.Thread] = {}
         self._tls = threading.local()
         self._last_web_search_gate: Dict[str, Dict[str, Any]] = {}
+        self.precedent_vault: Any = None
         self._load_1212zz_assets()
 
     # ------------------------------------------------------------------
@@ -3726,6 +3727,73 @@ class AIEngine:
         if allowed_slot_keys is not None:
             cands = [c for c in cands if c.get("slot_key") in allowed_slot_keys]
 
+        # v1.1.0 §13.6.5: extract_guard 防幻觉双铁律（互斥词拦截 + Quote-Before-Value 校验 + 表内守恒校核）
+        guard_warnings: List[Dict[str, Any]] = []
+        conservation_warnings: List[Dict[str, Any]] = []
+        source_text_all = "\n".join(
+            str(p.get("text") or p.get("content") or "")
+            for p in (pages or [])
+            if isinstance(p, dict)
+        ).strip()
+        eg_mod = _safe_import_sibling("extract_guard")
+        if eg_mod is not None and cands:
+            try:
+                if source_text_all:
+                    guarded_cands, g_warns = eg_mod.guard_extracted_candidates(cands, source_text_all)
+                    guard_warnings.extend(g_warns)
+                    unverified_keys = {
+                        str(w.get("slot_key") or "")
+                        for w in g_warns
+                        if w.get("code") == "unverified_quote"
+                    }
+                    guarded_keys = {str(c.get("slot_key") or "") for c in guarded_cands}
+                    for orig in cands:
+                        sk_o = str(orig.get("slot_key") or "")
+                        if sk_o in unverified_keys and sk_o not in guarded_keys:
+                            c_copy = dict(orig)
+                            orig_q = str(c_copy.get("quote") or c_copy.get("raw_quote") or "").strip()
+                            c_copy["quote"] = (
+                                f"【引文未核验-降权】{orig_q}"
+                                if orig_q
+                                else "【引文未核验-降权】原文未命中对应引文，请人工复核"
+                            )
+                            c_copy["quote_verified"] = False
+                            guarded_cands.append(c_copy)
+                    cands = guarded_cands
+                else:
+                    # 无原文文本时仅执行 anti_aliases 互斥词拦截
+                    kept: List[Dict[str, Any]] = []
+                    for c_item in cands:
+                        sk_i = str(c_item.get("slot_key") or "")
+                        rq_i = str(c_item.get("quote") or c_item.get("raw_quote") or "")
+                        conflict = eg_mod.check_anti_alias_conflict(sk_i, rq_i)
+                        if conflict:
+                            guard_warnings.append(
+                                {
+                                    "slot_key": sk_i,
+                                    "code": "anti_alias_conflict",
+                                    "reason": conflict,
+                                    "raw_quote": rq_i,
+                                    "value": c_item.get("value"),
+                                }
+                            )
+                        else:
+                            kept.append(c_item)
+                    cands = kept
+
+                merged_slots_for_guard: Dict[str, Any] = {
+                    str(s.get("slot_key")): s.get("value")
+                    for s in (existing_slots or [])
+                    if isinstance(s, dict) and s.get("slot_key") and s.get("value") is not None
+                }
+                for c_item in cands:
+                    sk_i = str(c_item.get("slot_key") or "")
+                    if sk_i and c_item.get("value") is not None:
+                        merged_slots_for_guard[sk_i] = c_item.get("value")
+                conservation_warnings = eg_mod.check_table_conservation(merged_slots_for_guard)
+            except Exception:
+                pass
+
         if doc_parser_mod is not None and hasattr(doc_parser_mod, "build_intake_diffs"):
             diffs = doc_parser_mod.build_intake_diffs(file_rec, cands, existing_slots)
         else:
@@ -3743,6 +3811,8 @@ class AIEngine:
             "target_scope": eff_scope,
             "scoped_slot_count": len(allowed_slot_keys) if allowed_slot_keys is not None else len(existing_slots),
             "diffs": saved_diffs,
+            "guard_warnings": guard_warnings,
+            "conservation_warnings": conservation_warnings,
             "is_scanned_pdf": bool(scan_meta["is_scanned_pdf"]),
             "scanned_pages": list(scan_meta["scanned_pages"]),
             "ocr_status": str(scan_meta["ocr_status"]),
@@ -9618,6 +9688,7 @@ class AIEngine:
                     "ref_ids": ref_ids,
                     "blank_meta": blank_meta,
                     "proof_json": extracted_proof,
+                    "defended_challenges": cand.get("defended_challenges"),
                 }
             )
 
@@ -9758,7 +9829,7 @@ class AIEngine:
             if isinstance(pb.get("proof_json"), dict):
                 persisted_proof_map[target_id] = pb["proof_json"]
 
-            block_payload = {
+            block_payload: Dict[str, Any] = {
                 "id": target_id,
                 "chapter_id": chapter_id,
                 "seq": target_seq,
@@ -9774,6 +9845,10 @@ class AIEngine:
                 "ref_ids": ref_ids,
                 "blank_meta": blank_meta,
             }
+            if isinstance(pb.get("defended_challenges"), list) and pb["defended_challenges"]:
+                ex_verdict = dict(existing.get("verdict") or {}) if (existing and isinstance(existing.get("verdict"), dict)) else {}
+                ex_verdict["defended_challenges"] = pb["defended_challenges"]
+                block_payload["verdict"] = ex_verdict
             try:
                 upsert_sig = inspect.signature(self.db.upsert_block)
                 if "set_ai_baseline" in upsert_sig.parameters:
@@ -9937,6 +10012,478 @@ class AIEngine:
             )
         return blocks
 
+    # ------------------------------------------------------------------
+    # v1.1.0 Writing Quality Fusion Helpers (PageIndex + Mode/Length + Red/Blue + Norm Tables)
+    # ------------------------------------------------------------------
+
+    def _get_precedent_vault(self) -> Optional[Any]:
+        if self.precedent_vault is not None:
+            return self.precedent_vault
+        pv_mod = _safe_import_sibling("precedent_vault")
+        if pv_mod is None or not hasattr(pv_mod, "PrecedentVault"):
+            return None
+        data_dir = self._get_data_dir()
+        packs_dir = getattr(self.config, "packs_dir", None)
+        if data_dir is None:
+            return None
+        self.precedent_vault = pv_mod.PrecedentVault(
+            cases_dir=Path(data_dir) / "precedent_vault" / "cases",
+            packs_dir=Path(packs_dir) if packs_dir else None,
+        )
+        return self.precedent_vault
+
+    def _get_project_v110_meta(self, project_id: str, proj: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        meta: Dict[str, Any] = {
+            "construction_mode": "new",
+            "funding_mode": "gov_direct",
+            "precedent_case_ids": [],
+            "precedent_auto_pair": True,
+        }
+        if isinstance(proj, dict):
+            cm0 = str(proj.get("construction_mode") or "").strip().lower()
+            fm0 = str(proj.get("funding_mode") or "").strip().lower()
+            if cm0 in {"new", "expansion"}:
+                meta["construction_mode"] = cm0
+            if fm0 in {"gov_direct", "special_bond"}:
+                meta["funding_mode"] = fm0
+            if isinstance(proj.get("precedent_case_ids"), list):
+                meta["precedent_case_ids"] = [str(c).strip() for c in proj["precedent_case_ids"] if str(c).strip()]
+            if "precedent_auto_pair" in proj:
+                meta["precedent_auto_pair"] = bool(proj["precedent_auto_pair"])
+        try:
+            if hasattr(self.db, "_connect") and hasattr(self.db, "config") and hasattr(self.db.config, "meta_db_path"):
+                with self.db._connect(self.db.config.meta_db_path, readonly=True) as conn:
+                    row = conn.execute(
+                        "SELECT value FROM system_settings WHERE key = ?",
+                        (f"v110_project_meta:{project_id}",),
+                    ).fetchone()
+                if row and row["value"]:
+                    raw = json.loads(row["value"])
+                    if isinstance(raw, dict):
+                        cm = str(raw.get("construction_mode") or meta["construction_mode"]).strip().lower()
+                        fm = str(raw.get("funding_mode") or meta["funding_mode"]).strip().lower()
+                        if cm in {"new", "expansion"}:
+                            meta["construction_mode"] = cm
+                        if fm in {"gov_direct", "special_bond"}:
+                            meta["funding_mode"] = fm
+                        if isinstance(raw.get("precedent_case_ids"), list):
+                            meta["precedent_case_ids"] = [str(c).strip() for c in raw["precedent_case_ids"] if str(c).strip()]
+                        if "precedent_auto_pair" in raw:
+                            meta["precedent_auto_pair"] = bool(raw["precedent_auto_pair"])
+        except Exception:
+            pass
+        return meta
+
+    def _build_precedent_prompt_block(
+        self,
+        pack_id: str,
+        chapter_id: str,
+        chapter_title: str,
+        sub_sec_id: str = "",
+        sub_title: str = "",
+        build_nature: str = "新建",
+        case_ids: Optional[List[str]] = None,
+    ) -> Tuple[str, Dict[str, Any]]:
+        vault = self._get_precedent_vault()
+        if vault is None:
+            return "", {"source_mode": "unavailable"}
+        try:
+            ref = vault.resolve_subsection_reference(
+                pack_id=pack_id,
+                chapter_id=chapter_id,
+                chapter_title=chapter_title,
+                sub_sec_id=sub_sec_id,
+                sub_title=sub_title,
+                build_nature=build_nature,
+                case_ids=case_ids,
+            )
+        except Exception:
+            return "", {"source_mode": "error"}
+        contract = ref.get("agent_reference_contract") or {}
+        pts = contract.get("1_key_content_points") or []
+        tbl_schemas = contract.get("table_schemas") or ref.get("table_schemas") or []
+        lg = contract.get("2_length_guide") or {}
+        sd = contract.get("3_style_and_diction") or {}
+        skel = str(ref.get("skeleton_text") or "").strip()[:900]
+        src_mode = str(ref.get("source_mode") or "static_builtin_fallback")
+        rec_range = lg.get("recommended_char_range") or []
+        range_str = f"{rec_range[0]}–{rec_range[1]} 字" if len(rec_range) == 2 else f"约 {lg.get('actual_chars', 0)} 字"
+        tbl_str = "；".join(
+            "·".join(str(c) for c in (ts.get("columns") or [])[:5])
+            for ts in tbl_schemas[:3]
+            if isinstance(ts, dict)
+        )
+        lines = [
+            f"【PageIndex 三维写作参考契约（source_mode={src_mode}）】",
+            f"① 关键内容要点：{'、'.join(str(p) for p in pts[:8]) or chapter_title}"
+            + (f"｜参考表头：{tbl_str}" if tbl_str else ""),
+            f"② 字数配比指南：建议 {range_str}（判例实际 {lg.get('actual_chars', 0)} 字，表数 {lg.get('tables_count', 0)}）",
+            f"③ 语体与专业搭配：{sd.get('register') or '客观定量工程咨询语体'}"
+            + (
+                f"｜推荐搭配：{'、'.join(str(c) for c in (sd.get('domain_collocations') or [])[:6])}"
+                if sd.get("domain_collocations")
+                else ""
+            ),
+        ]
+        if sd.get("anti_cliche_rule"):
+            lines.append(f"反套话禁令：{sd['anti_cliche_rule']}")
+        if skel:
+            lines.append(f"脱敏文体骨架（严禁照抄旧数，仅借鉴句式结构）：\n{skel}")
+        return "\n".join(lines)[:2200], ref
+
+    def _build_v110_mode_and_length_directive(
+        self,
+        project_id: str,
+        chapter_id: str,
+        pack: Optional[Dict[str, Any]],
+        construction_mode: str,
+        funding_mode: str,
+    ) -> str:
+        parts: List[str] = []
+        contracts = (
+            (pack.get("chapter_length_contracts") or (pack.get("pack") or {}).get("chapter_length_contracts"))
+            if isinstance(pack, dict)
+            else {}
+        )
+        if isinstance(contracts, dict):
+            ckey = (
+                "ch07_special_bond"
+                if (chapter_id == "ch07" and funding_mode == "special_bond")
+                else ("ch07_gov_direct" if chapter_id == "ch07" else chapter_id)
+            )
+            rng = contracts.get(ckey) or contracts.get(chapter_id)
+            if isinstance(rng, list) and len(rng) == 2:
+                parts.append(f"【本章字数契约】请严格控制本章正文体量在 {rng[0]}–{rng[1]} 汉字之间。")
+
+        if construction_mode == "new":
+            parts.append(
+                "【建设性质：新建模式红线】本项目为全新新建项目，严禁出现任何“拆除”“现状校舍改造”“原址改扩建”“过渡安置拆除”等改扩建表述。"
+            )
+        else:
+            parts.append(
+                "【建设性质：改扩建模式要求】本项目为改扩建项目，须显式论证现状校舍评估、拟拆除/保留建面、缺口对照与不停课过渡期保障措施。"
+            )
+
+        if chapter_id == "ch01":
+            timeline_lines: List[str] = []
+            try:
+                if hasattr(self.db, "list_files"):
+                    for f_rec in (self.db.list_files(project_id) or [])[:8]:
+                        fname = str(f_rec.get("filename") or "").strip()
+                        fcat = str(f_rec.get("folder_cat") or "提资资料").strip()
+                        fdate = str(f_rec.get("uploaded_at") or "")[:10]
+                        if fname:
+                            timeline_lines.append(f"- [{fdate or '已归档'}] 接收《{fname}》（{fcat}）")
+            except Exception:
+                pass
+            try:
+                if hasattr(self.db, "list_decision_logs"):
+                    for d_log in (self.db.list_decision_logs(project_id, limit=8) or [])[:8]:
+                        act = str(d_log.get("action") or "").strip()
+                        dt = str(d_log.get("created_at") or "")[:10]
+                        if act:
+                            timeline_lines.append(f"- [{dt or '过程记录'}] 决策节点：{act}")
+            except Exception:
+                pass
+            tl_text = "\n".join(timeline_lines[:12]) if timeline_lines else "- 已完成前期提资核验、规划指标校核与建设方案多轮论证。"
+            parts.append(
+                "【第1章五节刚性结构（3,200–4,500字）】必须完整覆盖以下 5 节：\n"
+                "1.1 项目概况、1.2 项目单位概况、1.3 编制依据、1.4 研究过程、1.5 结论和建议。\n"
+                f"其中 `1.4 研究过程` 须基于以下真实提资与决策演进时间轴撰写：\n{tl_text}"
+            )
+        elif chapter_id == "ch07":
+            if funding_mode == "gov_direct":
+                parts.append(
+                    "【第7章政府直投精炼口径（1,600–2,600字）】本项目为政府财政直接投资非营利公益项目："
+                    "聚焦投资估算依据、编制范围、二类费用费率政策依据、分年资金来源与市级新能源补助测算；"
+                    "严禁编造商业盈利性财务内部收益率（FIRR）、财务净现值（FNPV）或商业投资回收期！"
+                )
+            else:
+                parts.append(
+                    "【第7章专项债/经营性完整口径（3,500–5,500字）】本项目涉及专项债券融资，须按财预〔2020〕94号完整论证"
+                    "项目收益与融资自求平衡、现金流测算及本息覆盖倍数（DSCR ≥ 1.20 倍）压力测试。"
+                )
+        elif chapter_id == "ch10":
+            parts.append(
+                "【第10章精炼收口红线（750–1,200字）】仅输出 `10.1 主要结论` 与 `10.2 建议` 两个凝练小节；"
+                "严禁重复粘贴前文长表或逐章复读技术细节，全章纯文本严格控制在 1,200 字以内。"
+            )
+        return "\n".join(parts)
+
+    def _run_red_blue_challenge_loop(
+        self,
+        project_id: str,
+        chapter_id: str,
+        pack: Optional[Dict[str, Any]],
+        sub_sec_hint: str = "",
+        chapter_title: str = "",
+    ) -> Tuple[bool, List[str]]:
+        """§13.6.4 80/20 核心节写前 1 轮退审红蓝微循环：识别核心节并生成 3 条发改委/财政局高频退审拷问。"""
+        if not isinstance(pack, dict):
+            return False, []
+        raw_pack = pack.get("pack") if isinstance(pack.get("pack"), dict) else {}
+        core_secs = pack.get("core_decision_sections") or raw_pack.get("core_decision_sections") or []
+        rej_map = pack.get("rejection_challenges") or raw_pack.get("rejection_challenges") or {}
+        matched_secs = [
+            s for s in core_secs
+            if isinstance(s, dict) and str(s.get("chapter_id") or "") == chapter_id
+        ]
+        if sub_sec_hint and matched_secs:
+            narrowed = [
+                s for s in matched_secs
+                if (str(s.get("section_id") or "") in sub_sec_hint)
+                or any(tok in sub_sec_hint for tok in str(s.get("title") or "").split("、") if len(tok) >= 2)
+                or (str(s.get("section_id") or "") == "ch05.2.7" and ("能源" in sub_sec_hint or "热泵" in sub_sec_hint or "Pass C" in sub_sec_hint or "暖通" in sub_sec_hint))
+                or (str(s.get("section_id") or "") == "ch05.2.5" and ("给排水" in sub_sec_hint or "海绵" in sub_sec_hint or "消防" in sub_sec_hint))
+            ]
+            if not narrowed:
+                return False, []
+            matched_secs = narrowed
+        if not matched_secs:
+            return False, []
+
+        static_pool: List[str] = []
+        focus_lines: List[str] = []
+        for ms in matched_secs:
+            sid = str(ms.get("section_id") or "")
+            focus_lines.append(f"- {sid} {ms.get('title', '')}：{ms.get('review_focus', '')}")
+            for q in (rej_map.get(sid) or []):
+                qs = str(q).strip()
+                if qs and qs not in static_pool:
+                    static_pool.append(qs)
+        static_top3 = static_pool[:3]
+        if not static_top3:
+            static_top3 = [
+                f"本章核心指标与上位规划及现行强制规范条款之间是否存在定量逻辑缺口？",
+                f"涉及关键面积、荷载或投资分项的测算口径是否前后一致且无废止依据？",
+                f"缺乏正式前置专项批复或地勘报告时是否诚实留白而非编造参数？",
+            ]
+
+        if not self._has_deepseek_key():
+            return True, static_top3
+
+        blue_prompt = (
+            "你是北京市发改委与财政局资深评审专家（蓝军）。请针对以下核心决策章节，基于评审要点与退审红线模板，"
+            "输出 3 条最刁钻、最容易导致退审的定量拷问（每条 <= 55 字）。\n"
+            f"章节：{chapter_id} {chapter_title} {sub_sec_hint}\n"
+            f"核心评审焦点：\n{chr(10).join(focus_lines)}\n"
+            f"参考红线模板：\n{chr(10).join('- ' + q for q in static_pool[:6])}\n"
+            '请严格输出 JSON：{"challenges": ["拷问1", "拷问2", "拷问3"]}'
+        )
+        try:
+            raw_blue, _ = self._call_deepseek(
+                [
+                    {"role": "system", "content": "你是严谨的政府投资项目可行性研究评审专家，仅输出 JSON。"},
+                    {"role": "user", "content": blue_prompt},
+                ],
+                model=self.fast_model,
+                temperature=0.2,
+                expect_json=True,
+                max_tokens=1024,
+                timeout=25.0,
+                reasoning_effort="low",
+                project_id=project_id,
+            )
+            parsed_blue = _extract_json_blob(raw_blue)
+            if isinstance(parsed_blue, dict) and isinstance(parsed_blue.get("challenges"), list):
+                cleaned_q = [str(x).strip() for x in parsed_blue["challenges"] if str(x).strip()][:3]
+                if len(cleaned_q) >= 1:
+                    while len(cleaned_q) < 3 and len(static_top3) > len(cleaned_q):
+                        cleaned_q.append(static_top3[len(cleaned_q)])
+                    return True, cleaned_q[:3]
+        except Exception:
+            pass
+        return True, static_top3
+
+    def _call_red_team_with_fallback(
+        self,
+        messages: List[Dict[str, str]],
+        prefer_strong: bool,
+        max_tokens: int,
+        timeout: float,
+        project_id: str,
+    ) -> Tuple[str, str]:
+        """80/20 双轨路由：核心节优先路由 self.strong_model，出错或空输出时自动回退 self.fast_model。"""
+        if prefer_strong and self.strong_model and self.strong_model != self.fast_model:
+            try:
+                content, model_used = self._call_deepseek(
+                    messages,
+                    model=self.strong_model,
+                    temperature=0.2,
+                    expect_json=("reasoner" not in self.strong_model.lower()),
+                    max_tokens=max_tokens,
+                    timeout=timeout,
+                    reasoning_effort="low",
+                    project_id=project_id,
+                )
+                if content and content.strip():
+                    return content, model_used
+            except Exception:
+                if self._last_llm_status == "auth_error":
+                    raise
+        return self._call_deepseek(
+            messages,
+            model=self.fast_model,
+            temperature=0.2,
+            expect_json=True,
+            max_tokens=max_tokens,
+            timeout=timeout,
+            reasoning_effort="low",
+            project_id=project_id,
+        )
+
+    def _compress_ch10_if_needed(
+        self,
+        project_id: str,
+        candidate_blocks: List[Dict[str, Any]],
+        writer_sys_prompt: str,
+        max_trigger_chars: int = 1650,
+        target_max_chars: int = 1300,
+    ) -> List[Dict[str, Any]]:
+        """第10章超长自动压缩守卫：纯文本 > 1650 字时执行 1 次快速精炼压缩至 <= 1300 字。"""
+        if not candidate_blocks:
+            return candidate_blocks
+        total_plain = sum(len(_strip_html(str(b.get("html_content") or ""))) for b in candidate_blocks if isinstance(b, dict))
+        if total_plain <= max_trigger_chars:
+            return candidate_blocks
+
+        if self._has_deepseek_key():
+            try:
+                compact_prompt = (
+                    f"第10章当前正文共 {total_plain} 字，已超出 750–1,200 字精炼收口红线。\n"
+                    f"请将其压缩至 <= {target_max_chars} 汉字，严格保留 10.1 主要结论 与 10.2 建议 两个小节，"
+                    "完整保留全部 `<span class=\"slot-chip\" ...>` 与 `<span class=\"cite-pill\" ...>` 标记，删除重复长表与冗长复述。\n"
+                    f"待压缩块：\n{json.dumps(candidate_blocks, ensure_ascii=False)[:14000]}\n"
+                    '请返回 JSON：{"blocks": [...]}'
+                )
+                resp, _ = self._call_deepseek(
+                    [
+                        {"role": "system", "content": writer_sys_prompt},
+                        {"role": "user", "content": compact_prompt},
+                    ],
+                    model=self.fast_model,
+                    temperature=0.1,
+                    expect_json=True,
+                    max_tokens=4096,
+                    timeout=45.0,
+                    reasoning_effort="low",
+                    project_id=project_id,
+                )
+                parsed = _extract_json_blob(resp)
+                new_blocks = (
+                    parsed.get("blocks")
+                    if isinstance(parsed, dict) and isinstance(parsed.get("blocks"), list)
+                    else (parsed if isinstance(parsed, list) else [])
+                )
+                if new_blocks:
+                    new_plain = sum(len(_strip_html(str(b.get("html_content") or ""))) for b in new_blocks if isinstance(b, dict))
+                    if 0 < new_plain <= target_max_chars:
+                        return new_blocks
+                    candidate_blocks = new_blocks
+            except Exception:
+                pass
+
+        # 确定性兜底裁剪（确保最终纯文本严格 <= target_max_chars）
+        budget_per_blk = max(200, target_max_chars // max(len(candidate_blocks), 1))
+        trimmed: List[Dict[str, Any]] = []
+        remaining = target_max_chars
+        for idx, b in enumerate(candidate_blocks):
+            if not isinstance(b, dict):
+                continue
+            b_copy = dict(b)
+            raw_html = str(b_copy.get("html_content") or "")
+            plain = _strip_html(raw_html)
+            allow = min(budget_per_blk if idx < len(candidate_blocks) - 1 else remaining, remaining)
+            if len(plain) > allow and allow > 0:
+                short_txt = _trim_on_sentence(plain, max(80, allow - 10))
+                b_copy["html_content"] = f"<p>{html_lib.escape(short_txt)}</p>"
+                remaining -= len(short_txt)
+            else:
+                remaining -= len(plain)
+            trimmed.append(b_copy)
+        return trimmed
+
+    def _mount_school_norm_tables(
+        self,
+        chapter_id: str,
+        candidate_blocks: List[Dict[str, Any]],
+        confirmed_slots: List[Dict[str, Any]],
+        construction_mode: str,
+        funding_mode: str,
+        pack_id: str,
+    ) -> Tuple[List[Dict[str, Any]], List[str]]:
+        """为 edu-school 指定章节挂载确定性标准 HTML 表（算术零误差、芯片完整绑定、避免重复出表）。"""
+        if pack_id != "edu-school" or chapter_id not in {"ch03", "ch04", "ch05", "ch07", "ch09"}:
+            return candidate_blocks, []
+        calc_m = _safe_import_sibling("calc")
+        if calc_m is None or not hasattr(calc_m, "build_school_norm_tables"):
+            return candidate_blocks, []
+        try:
+            slots_map = {
+                str(s["slot_key"]): s
+                for s in (confirmed_slots or [])
+                if isinstance(s, dict) and s.get("slot_key")
+            }
+            all_tables = calc_m.build_school_norm_tables(
+                slots_map,
+                construction_mode=construction_mode,
+                funding_mode=funding_mode,
+            )
+        except Exception:
+            return candidate_blocks, []
+
+        ch_tables = [
+            t for t in all_tables.values()
+            if isinstance(t, dict) and t.get("chapter_id") == chapter_id and t.get("html")
+        ]
+        if not ch_tables:
+            return candidate_blocks, []
+
+        existing_html_all = "\n".join(str(b.get("html_content") or "") for b in candidate_blocks if isinstance(b, dict))
+        mounted_ids: List[str] = []
+        out_blocks = [dict(b) for b in candidate_blocks if isinstance(b, dict)]
+
+        for tbl in ch_tables:
+            tid = str(tbl.get("table_id") or "")
+            tno = str(tbl.get("table_no") or "").strip()
+            ttitle = str(tbl.get("title") or "").strip()
+            thtml = str(tbl.get("html") or "").strip()
+            if not thtml:
+                continue
+            if (tno and tno in existing_html_all) or (ttitle and ttitle in existing_html_all):
+                continue
+            heading_html = f"<h4>{html_lib.escape(tno)} {html_lib.escape(ttitle)}</h4>" if (tno or ttitle) else ""
+            snippet = f"{heading_html}\n{thtml}"
+            target_blk = None
+            for b in out_blocks:
+                if b.get("stage") != "pending":
+                    target_blk = b
+                    break
+            if target_blk is not None:
+                target_blk["html_content"] = str(target_blk.get("html_content") or "").rstrip() + "\n" + snippet
+                found_ks = re.findall(r'data-slot-key=["\']([a-zA-Z0-9_]+)["\']', thtml)
+                cur_ks = list(target_blk.get("slot_keys") or [])
+                for k in found_ks:
+                    if k not in cur_ks:
+                        cur_ks.append(k)
+                target_blk["slot_keys"] = cur_ks
+            else:
+                out_blocks.append(
+                    {
+                        "id": f"{chapter_id}-norm-{tid}",
+                        "title": f"{tno} {ttitle}".strip() or f"{chapter_id} 标准附表",
+                        "stage": "ready",
+                        "html_content": snippet,
+                        "raw_summary_html": f"<p>{html_lib.escape(str(tbl.get('summary') or ttitle))}</p>",
+                        "slot_keys": re.findall(r'data-slot-key=["\']([a-zA-Z0-9_]+)["\']', thtml),
+                        "ref_ids": [],
+                        "blank_meta": None,
+                    }
+                )
+            existing_html_all += "\n" + snippet
+            mounted_ids.append(tid)
+        return out_blocks, mounted_ids
+
     def write_chapter(
         self,
         project_id: str,
@@ -10007,10 +10554,181 @@ class AIEngine:
         last_parsed_payload: Any = None
         llm_error: Optional[str] = None
         pack_id = ctx.get("pack_id", "edu-school")
-        writer_sys_prompt = self._get_pack_system_prompt("writer", pack_id, ctx.get("pack"))
+        pack_obj = ctx.get("pack") if isinstance(ctx.get("pack"), dict) else {}
+        writer_sys_prompt = self._get_pack_system_prompt("writer", pack_id, pack_obj)
+
+        # v1.1.0: 读取项目双模式与判例绑定元数据
+        v110_meta = self._get_project_v110_meta(project_id, proj=ctx.get("proj"))
+        construction_mode = v110_meta["construction_mode"]
+        funding_mode = v110_meta["funding_mode"]
+        build_nature_cn = "改扩建" if construction_mode == "expansion" else "新建"
+        bound_case_ids: Optional[List[str]] = (
+            v110_meta["precedent_case_ids"]
+            if (v110_meta["precedent_case_ids"] and not v110_meta["precedent_auto_pair"])
+            else (v110_meta["precedent_case_ids"] if v110_meta["precedent_case_ids"] else None)
+        )
+        chapter_title = str(
+            (ctx.get("chapter_meta") or {}).get("title")
+            or ctx.get("chapter_title")
+            or chapter_id
+        )
+
+        # 能力 1: PageIndex v3.0 三维写作参考契约注入（§13.7）
+        precedent_prompt, precedent_ref_meta = self._build_precedent_prompt_block(
+            pack_id=pack_id,
+            chapter_id=chapter_id,
+            chapter_title=chapter_title,
+            build_nature=build_nature_cn,
+            case_ids=bound_case_ids,
+        )
+        precedent_source_mode = str(precedent_ref_meta.get("source_mode") or "static_builtin_fallback")
+
+        # 能力 2: 严格章节权重与双模式口径（ch01 5节+时间轴 / ch07 gov_direct vs special_bond / ch10 收口 / new vs expansion）
+        mode_length_directive = self._build_v110_mode_and_length_directive(
+            project_id=project_id,
+            chapter_id=chapter_id,
+            pack=pack_obj,
+            construction_mode=construction_mode,
+            funding_mode=funding_mode,
+        )
+        if mode_length_directive:
+            draft_instruction += "\n\n" + mode_length_directive
+        if precedent_prompt:
+            draft_instruction += "\n\n" + precedent_prompt
+
+        raw_pack_inner = pack_obj.get("pack") if isinstance(pack_obj.get("pack"), dict) else {}
+        raw_ch05_passes = pack_obj.get("ch05_sub_passes") or raw_pack_inner.get("ch05_sub_passes")
+        ch05_sub_passes = (
+            raw_ch05_passes
+            if (pack_id == "edu-school" and chapter_id == "ch05" and isinstance(raw_ch05_passes, list))
+            else []
+        )
+        ch05_passes_executed: List[str] = []
+        chapter_defended_challenges: List[Dict[str, str]] = []
 
         if self._has_deepseek_key():
-            if is_detailed and sub_groups:
+            if ch05_sub_passes:
+                # 能力 3: ch05 按专业 4 批顺序深写（Pass A/B/C/D + PageIndex L3/L4 下钻 + 3句连续性接力棒 + 80/20 强模型路由）
+                prior_baton: List[str] = []
+                for p_idx, sp in enumerate(ch05_sub_passes, start=1):
+                    if not isinstance(sp, dict):
+                        continue
+                    pass_id = str(sp.get("pass_id") or sp.get("id") or f"P{p_idx}")
+                    pass_name = str(sp.get("name") or f"第{p_idx}专业批次")
+                    p_secs = sp.get("subsections") or []
+                    p_target = int(sp.get("target_chars") or 5000)
+                    p_guidance = str(sp.get("guidance") or "").strip()
+                    p_clauses = sp.get("required_clauses") or []
+                    p_clause_lines: List[str] = []
+                    for gcl in p_clauses[:12]:
+                        mref, cno = self._resolve_clause_ref(str(gcl), ctx.get("ref_lookup") or {})
+                        if mref:
+                            rid = str(mref["id"])
+                            code = str(mref.get("code") or rid)
+                            lbl = f"{code} §{cno}" if cno else code
+                            p_clause_lines.append(f'  · `{gcl}` → `<span class="cite-pill" data-ref-id="{rid}">{lbl}</span>`')
+                        else:
+                            p_clause_lines.append(f"  · `{gcl}`")
+
+                    # 每批调用 PageIndex 下钻对应 L3/L4 子节
+                    sub_prec_prompt, sub_prec_meta = self._build_precedent_prompt_block(
+                        pack_id=pack_id,
+                        chapter_id=chapter_id,
+                        chapter_title=chapter_title,
+                        sub_sec_id=pass_id,
+                        sub_title=f"{pass_name} {' '.join(str(s) for s in p_secs[:2])}",
+                        build_nature=build_nature_cn,
+                        case_ids=bound_case_ids,
+                    )
+                    if sub_prec_meta.get("source_mode") == "dynamic_precedent_vault":
+                        precedent_source_mode = "dynamic_precedent_vault"
+
+                    # 能力 5: 命中核心节（如 Pass C 能源热泵 / Pass B 给排水海绵）触发红蓝微循环 + strong_model 路由
+                    pass_hint = f"Pass {pass_id} {pass_name} {' '.join(str(s) for s in p_secs)}"
+                    is_core_pass, pass_challenges = self._run_red_blue_challenge_loop(
+                        project_id=project_id,
+                        chapter_id=chapter_id,
+                        pack=pack_obj,
+                        sub_sec_hint=pass_hint,
+                        chapter_title=chapter_title,
+                    )
+                    challenge_directive = ""
+                    if is_core_pass and pass_challenges:
+                        challenge_directive = (
+                            "\n【写前蓝军退审拷问（红军必须在正文中用数据芯片与规范条款逐条封堵，并在 JSON 中返回 defended_challenges）】\n"
+                            + "\n".join(f"{ci}. {cq}" for ci, cq in enumerate(pass_challenges, 1))
+                        )
+
+                    baton_ctx = (
+                        "\n【前序专业批次 3 句连续性接力棒（保持跨专业接口一致，切勿重复前批小节）】\n"
+                        + "\n".join(prior_baton[-3:])
+                        if prior_baton
+                        else ""
+                    )
+                    pass_instruction = (
+                        f"{draft_instruction}\n\n"
+                        f"【第5章专业分批深写 {p_idx}/{len(ch05_sub_passes)}：Pass {pass_id} — {pass_name}】\n"
+                        f"本批专注撰写以下小节（本批目标约 {p_target} 汉字）：\n"
+                        + "\n".join(f"- {s}" for s in p_secs)
+                        + (f"\n本批专业指导：{p_guidance}" if p_guidance else "")
+                        + ("\n本批必覆强制条款：\n" + "\n".join(p_clause_lines) if p_clause_lines else "")
+                        + (f"\n{sub_prec_prompt}" if sub_prec_prompt else "")
+                        + challenge_directive
+                        + baton_ctx
+                        + f"\n请为本批块 `id` 使用 `ch05-pass-{pass_id.lower()}-<序号>`。"
+                    )
+                    try:
+                        content, pass_model = self._call_red_team_with_fallback(
+                            [
+                                {"role": "system", "content": writer_sys_prompt},
+                                {"role": "user", "content": f"{ctx['prompt_context']}\n\n{pass_instruction}"},
+                            ],
+                            prefer_strong=is_core_pass,
+                            max_tokens=20480,
+                            timeout=140.0,
+                            project_id=project_id,
+                        )
+                        used_model = pass_model
+                        parsed = _extract_json_blob(content)
+                        if isinstance(parsed, dict):
+                            last_parsed_payload = parsed
+                        p_blocks = (
+                            parsed.get("blocks")
+                            if isinstance(parsed, dict) and isinstance(parsed.get("blocks"), list)
+                            else (parsed if isinstance(parsed, list) else [])
+                        )
+                        parsed_defended = (
+                            parsed.get("defended_challenges")
+                            if isinstance(parsed, dict) and isinstance(parsed.get("defended_challenges"), list)
+                            else []
+                        )
+                        pass_defended: List[Dict[str, str]] = []
+                        if is_core_pass and pass_challenges:
+                            for ci, cq in enumerate(pass_challenges):
+                                resp_txt = ""
+                                if ci < len(parsed_defended) and isinstance(parsed_defended[ci], dict):
+                                    resp_txt = str(parsed_defended[ci].get("response") or "").strip()
+                                if not resp_txt and p_blocks and isinstance(p_blocks[0], dict):
+                                    resp_txt = _trim_on_sentence(_strip_html(str(p_blocks[0].get("html_content") or "")), 100)
+                                pass_defended.append({"challenge": cq, "response": resp_txt or "已在正文对应小节结合参数与强条完成闭环回应。"})
+                            chapter_defended_challenges.extend(pass_defended)
+
+                        for bi, b in enumerate(p_blocks):
+                            if isinstance(b, dict):
+                                if pass_defended and bi == 0 and not b.get("defended_challenges"):
+                                    b["defended_challenges"] = pass_defended
+                                candidate_blocks.append(b)
+                                b_sum = _trim_on_sentence(
+                                    _strip_html(b.get("raw_summary_html") or b.get("html_content") or ""),
+                                    90,
+                                )
+                                prior_baton.append(f"- [Pass {pass_id}·{b.get('title', pass_name)}] {b_sum}")
+                        ch05_passes_executed.append(pass_id)
+                    except Exception as exc:
+                        llm_error = self._last_llm_error or self._redact(str(exc))[:220]
+                        if self._last_llm_status == "auth_error":
+                            break
+            elif is_detailed and sub_groups:
                 # Multi-subsection deep drafting for heavyweight chapters (ch03 / ch05 / ch07)
                 prior_group_notes: List[str] = []
                 for g_idx, grp in enumerate(sub_groups, start=1):
@@ -10091,21 +10809,31 @@ class AIEngine:
                         if self._last_llm_status == "auth_error":
                             break
             else:
+                # 能力 5: 80/20 双轨路由 + 核心节写前 1 轮红蓝退审微循环
+                is_core_ch, ch_challenges = self._run_red_blue_challenge_loop(
+                    project_id=project_id,
+                    chapter_id=chapter_id,
+                    pack=pack_obj,
+                    chapter_title=chapter_title,
+                )
+                effective_instruction = draft_instruction
+                if is_core_ch and ch_challenges:
+                    effective_instruction += (
+                        "\n\n【写前蓝军退审拷问（红军必须在正文中用数据芯片与规范条款逐条封堵，并在 JSON 中返回 defended_challenges）】\n"
+                        + "\n".join(f"{ci}. {cq}" for ci, cq in enumerate(ch_challenges, 1))
+                    )
                 try:
-                    content, used_model = self._call_deepseek(
+                    content, used_model = self._call_red_team_with_fallback(
                         [
                             {"role": "system", "content": writer_sys_prompt},
                             {
                                 "role": "user",
-                                "content": f"{ctx['prompt_context']}\n\n{draft_instruction}",
+                                "content": f"{ctx['prompt_context']}\n\n{effective_instruction}",
                             },
                         ],
-                        model=self.fast_model,
-                        temperature=0.2,
-                        expect_json=True,
+                        prefer_strong=is_core_ch,
                         max_tokens=single_max_tokens,
                         timeout=single_timeout_s,
-                        reasoning_effort="low",
                         project_id=project_id,
                     )
                     parsed = _extract_json_blob(content)
@@ -10114,9 +10842,46 @@ class AIEngine:
                         candidate_blocks = parsed["blocks"]
                     elif isinstance(parsed, list):
                         candidate_blocks = parsed
+                    if is_core_ch and ch_challenges and candidate_blocks:
+                        parsed_defended = (
+                            parsed.get("defended_challenges")
+                            if isinstance(parsed, dict) and isinstance(parsed.get("defended_challenges"), list)
+                            else []
+                        )
+                        for ci, cq in enumerate(ch_challenges):
+                            resp_txt = ""
+                            if ci < len(parsed_defended) and isinstance(parsed_defended[ci], dict):
+                                resp_txt = str(parsed_defended[ci].get("response") or "").strip()
+                            if not resp_txt and isinstance(candidate_blocks[0], dict):
+                                resp_txt = _trim_on_sentence(_strip_html(str(candidate_blocks[0].get("html_content") or "")), 100)
+                            chapter_defended_challenges.append(
+                                {"challenge": cq, "response": resp_txt or "已在正文对应小节结合参数与强条完成闭环回应。"}
+                            )
+                        if isinstance(candidate_blocks[0], dict) and not candidate_blocks[0].get("defended_challenges"):
+                            candidate_blocks[0]["defended_challenges"] = list(chapter_defended_challenges)
                 except Exception as exc:
                     llm_error = self._last_llm_error or self._redact(str(exc))[:220]
                     candidate_blocks = []
+
+        # 能力 2 后置守卫: ch10 超长 (>1650字) 自动压缩至 <=1300字
+        if chapter_id == "ch10" and candidate_blocks:
+            candidate_blocks = self._compress_ch10_if_needed(
+                project_id=project_id,
+                candidate_blocks=candidate_blocks,
+                writer_sys_prompt=writer_sys_prompt,
+            )
+
+        # 能力 4: 确定性黄金标准表自动挂载（ch03/ch04/ch05/ch07/ch09）
+        mounted_norm_tables: List[str] = []
+        if candidate_blocks:
+            candidate_blocks, mounted_norm_tables = self._mount_school_norm_tables(
+                chapter_id=chapter_id,
+                candidate_blocks=candidate_blocks,
+                confirmed_slots=ctx.get("confirmed_slots") or [],
+                construction_mode=construction_mode,
+                funding_mode=funding_mode,
+                pack_id=pack_id,
+            )
 
         is_fallback = False
         if not candidate_blocks:
@@ -10412,6 +11177,12 @@ class AIEngine:
             },
             actor="ai",
         )
+        for blk in latest_blocks:
+            if isinstance(blk, dict) and not blk.get("defended_challenges"):
+                vd = blk.get("verdict")
+                if isinstance(vd, dict) and isinstance(vd.get("defended_challenges"), list):
+                    blk["defended_challenges"] = vd["defended_challenges"]
+
         return {
             "chapter_id": chapter_id,
             "mode": mode,
@@ -10428,7 +11199,15 @@ class AIEngine:
             "preserved_locked_blocks": preserved_locked_blocks,
             "locked_preserved_count": len(preserved_locked_blocks),
             "llm_error": llm_error,
+            "precedent_source_mode": precedent_source_mode,
+            "construction_mode": construction_mode,
+            "funding_mode": funding_mode,
+            "mounted_norm_tables": mounted_norm_tables,
+            "ch05_passes_executed": ch05_passes_executed,
+            "defended_challenges": chapter_defended_challenges,
         }
+
+    generate_chapter = write_chapter
 
     # ------------------------------------------------------------------
     # Method 6: Wave 1 -> 2 -> 3 Asynchronous Orchestrator

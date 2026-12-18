@@ -803,11 +803,38 @@ def build_intake_diffs(
     file_rec: Dict[str, Any],
     candidates: List[Dict[str, Any]],
     existing_slots: List[Dict[str, Any]],
+    source_text: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """Compare extracted candidates against current project_slots to produce file_intake_diffs."""
     slots_map = {s["slot_key"]: s for s in existing_slots}
+    effective_cands = list(candidates or [])
+    if source_text is not None and str(source_text).strip():
+        try:
+            from . import extract_guard as _eg
+
+            guarded, g_warns = _eg.guard_extracted_candidates(effective_cands, str(source_text))
+            # 拦截 anti_alias_conflict；对 unverified_quote 在保留必要人工复核或过滤的同时确保不静默放行
+            unverified_by_key = {
+                str(w.get("slot_key") or ""): w
+                for w in g_warns
+                if w.get("code") == "unverified_quote"
+            }
+            if unverified_by_key:
+                guarded_keys = {str(c.get("slot_key") or "") for c in guarded}
+                for orig in effective_cands:
+                    sk_o = str(orig.get("slot_key") or "")
+                    if sk_o in unverified_by_key and sk_o not in guarded_keys:
+                        c_copy = dict(orig)
+                        orig_q = str(c_copy.get("quote") or c_copy.get("raw_quote") or "").strip()
+                        c_copy["quote"] = f"【引文未核验-降权】{orig_q}" if orig_q else "【引文未核验-降权】原文未命中对应引文，请人工复核"
+                        c_copy["quote_verified"] = False
+                        guarded.append(c_copy)
+            effective_cands = guarded
+        except Exception:
+            pass
+
     diffs: List[Dict[str, Any]] = []
-    for cand in candidates:
+    for cand in effective_cands:
         sk = cand["slot_key"]
         new_val = format_slot_value(cand.get("value"))
         if new_val is None:

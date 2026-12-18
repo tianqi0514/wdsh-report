@@ -284,7 +284,10 @@
         <div class="view-inner wide">
           <div class="view-header">
             <div>
-              <h2 class="view-title" id="params-view-title">项目参数表</h2>
+              <div class="params-title-row">
+                <h2 class="view-title" id="params-view-title">项目参数表</h2>
+                <span class="proj-mode-tags" id="params-mode-tags"></span>
+              </div>
               <p class="view-sub">工程与投资参数联动顶部指标、正文芯片及 5 大报批附表；修改任意项 0.1s 自动重算，锁定段仅生成修订建议卡</p>
             </div>
             <div class="view-actions">
@@ -374,6 +377,23 @@
               <button class="btn btn-sm btn-slate" id="btn-argument-spine" onclick="openArgumentSpineModal()" title="查看或微调写前全篇论证脊梁，人工锁定后三波次写作将严格遵循"><svg class="ui-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M10.2 5.8L7.2 7.2 5.8 10.2 8.8 8.8z"/></svg><span>论证脊梁</span></button>
               <button class="btn btn-sm" onclick="fetchWaveStatus(true)">刷新状态</button>
               <button class="btn btn-sm btn-dark" id="btn-start-waves" onclick="startAllWaves()">启动三波次全篇生成</button>
+            </div>
+          </div>
+
+          <div class="precedent-control-bar" id="precedent-control-bar">
+            <div class="precedent-bar-left">
+              <span class="precedent-bar-label">
+                <svg class="ui-ico ui-ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 2.5h7.5L13 5v8.5H3V2.5z"/><path d="M10.5 2.5V5H13"/><path d="M5.5 8h5M5.5 10.5h3.5"/></svg>
+                <span>参考判例（PageIndex）</span>
+              </span>
+              <select id="precedent-select" class="precedent-select" onchange="handlePrecedentBindingChange(this.value)" aria-label="选择参考判例">
+                <option value="auto">自动匹配（按行业与模式）</option>
+              </select>
+              <span class="pill neutral" id="precedent-status-pill">待检测</span>
+            </div>
+            <div class="precedent-bar-right">
+              <input type="file" id="precedent-docx-input" accept=".docx" style="display:none;" onchange="handlePrecedentDocxSelected(this)" />
+              <button type="button" class="btn btn-sm" id="btn-import-precedent" onclick="triggerPrecedentDocxUpload()" title="上传已过会终稿 .docx 自动解析并建库，供写作阶段结构与深度参考">导入过会终稿 (.docx)</button>
             </div>
           </div>
 

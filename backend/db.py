@@ -2437,7 +2437,7 @@ class WorkbenchDB:
     # ==================== EXPORT COVER & TYPOGRAPHY SETTINGS ====================
 
     @staticmethod
-    def _normalize_export_settings(raw: Optional[Dict[str, Any]]) -> Dict[str, str]:
+    def _normalize_export_settings(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         src = raw if isinstance(raw, dict) else {}
         preset = str(src.get("typography_preset") or "gov_fangsong").strip()
         if preset not in {"gov_fangsong", "modern_yahei"}:
@@ -2445,6 +2445,18 @@ class WorkbenchDB:
         exp_mode = str(src.get("default_export_mode") or "clean").strip().lower()
         if exp_mode not in {"clean", "review"}:
             exp_mode = "clean"
+        raw_roster = src.get("staff_roster")
+        staff_roster: List[Dict[str, str]] = []
+        if isinstance(raw_roster, list):
+            for item in raw_roster[:30]:
+                if not isinstance(item, dict):
+                    continue
+                role = str(item.get("role") or "").strip()
+                name = str(item.get("name") or "").strip()
+                title = str(item.get("title") or "").strip()
+                cert_no = str(item.get("cert_no") or "").strip()
+                if any((role, name, title, cert_no)):
+                    staff_roster.append({"role": role, "name": name, "title": title, "cert_no": cert_no})
         return {
             "author_org": str(src.get("author_org") or "").strip(),
             "client_org": str(src.get("client_org") or "").strip(),
@@ -2453,6 +2465,7 @@ class WorkbenchDB:
             "qualification_grade": str(src.get("qualification_grade") or "").strip(),
             "typography_preset": preset,
             "default_export_mode": exp_mode,
+            "staff_roster": staff_roster,
         }
 
     def get_export_settings(self, project_id: str) -> Dict[str, str]:
@@ -2477,6 +2490,8 @@ class WorkbenchDB:
         ):
             if k in settings and settings[k] is not None:
                 merged[k] = str(settings[k]).strip()
+        if "staff_roster" in settings and isinstance(settings["staff_roster"], list):
+            merged["staff_roster"] = settings["staff_roster"]
         normalized = self._normalize_export_settings(merged)
         now = utc_now()
         with self._connect(self.config.meta_db_path) as conn:

@@ -13,6 +13,7 @@ files:
   standards_kb: standards_kb.json
   standard_precedence: standard_precedence.yaml
   jsonl_standards: jsonl_standards
+  norm_tables: norm_tables.json
   demo_seed: liangma_demo.json
 
 default_folder_categories:
@@ -1060,3 +1061,186 @@ assertions:
     severity: error
     std_ref: "发改投资规〔2023〕304号"
     message: "估算总投资必须大于 0"
+
+# v1.1.0 决定过会 8 个核心节配置（供 80/20 双轨写稿与红蓝微循环使用）
+core_decision_sections:
+  - section_id: ch02.2
+    chapter_id: ch02
+    title: 规划政策符合性与区域学位缺口必要性
+    priority: P0
+    review_focus: 核验上位控规/教育布局规划文号、服务半径（小学≤500m/中学≤1000m）、千人学位配置指标与学龄人口缺口定量闭环
+    required_slots: [class_count, total_students]
+  - section_id: ch03.2
+    chapter_id: ch03
+    title: 办学规模与建设标准红线博弈
+    priority: P0
+    review_focus: 核验班额上限（GB 50099-2011）、京教建〔2018〕11号教学及辅助用房面积定额、京教建〔2022〕2号勤俭节约与设备用房≤7%红线
+    required_slots: [class_count, students_per_class, total_students, staff_count, above_ground_area, underground_area, total_area]
+  - section_id: ch04.1.4
+    chapter_id: ch04
+    title: 紧凑用地规模合理性与集约补偿论证
+    priority: P0
+    review_focus: 核验生均用地面积偏差（本项目-标准）、容积率≤1.20、建筑控高≤24m、地下复合利用与日照/疏散补偿方案
+    required_slots: [site_area, land_per_student, area_per_student, far, building_height]
+  - section_id: ch05.2.5
+    chapter_id: ch05
+    title: 给排水、海绵城市调蓄与消防配置
+    priority: P0
+    review_focus: 核验GB 55020-2021一级节水、DB11/685-2021年径流总量控制率≥85%调蓄容积、GB 55036/55037消防水池与高位水箱配置
+    required_slots: [site_area, total_area]
+  - section_id: ch05.2.7
+    chapter_id: ch05
+    title: 初步能源系统方案与地源热泵冷热平衡比选
+    priority: P0
+    review_focus: 核验京发改〔2023〕1309号可再生能源供热占比≥60%、地源热泵+空气源热泵复合调峰冷热平衡及岩土热响应测试前置条件
+    required_slots: [hvac_load_kw, renewable_energy_cost, geotech_bearing]
+  - section_id: ch07.1
+    chapter_id: ch07
+    title: 投资估算合理性与二类费取费依据
+    priority: P0
+    review_focus: 核验CECA/GC 1-2015估算结构、单方造价水平、绿建三星/减隔震/装配式专项增量及二类费现行政策依据（禁用废止取费文号）
+    required_slots: [eng_cost, other_cost, contingency_cost, total_investment, total_area]
+  - section_id: ch07.2
+    chapter_id: ch07
+    title: 资金筹措拼盘与新能源补助测算
+    priority: P0
+    review_focus: 核验市区财政出资比例、京发改〔2023〕1309号30%市级新能源补助测算口径、分年资金平衡（0缺口）及非营利公益财务口径
+    required_slots: [total_investment, renewable_energy_cost, renewable_subsidy, duration_months]
+  - section_id: ch08.3
+    chapter_id: ch08
+    title: 资源能源利用与碳排放分析
+    priority: P0
+    review_focus: 核验GB 55015-2021能耗指标、北京市建筑绿色发展条例绿建三星路径、屋顶光伏发电量与运行阶段碳排放强度核算
+    required_slots: [total_area, hvac_load_kw, renewable_energy_cost]
+
+# v1.1.0 10章推荐字数区间契约（供多轨写稿权重校准）
+chapter_length_contracts:
+  ch01: [3200, 4500]
+  ch02: [5000, 8500]
+  ch03: [5000, 7500]
+  ch04: [3200, 5000]
+  ch05: [18000, 26000]
+  ch06: [4500, 6800]
+  ch07_gov_direct: [1600, 2600]
+  ch07_special_bond: [3500, 5500]
+  ch08: [4800, 6800]
+  ch09: [2800, 4200]
+  ch10: [750, 1200]
+
+# v1.1.0 第5章 4 批专业子任务划分配置
+ch05_sub_passes:
+  - pass_id: A
+    id: ch05_pass_a
+    name: 总图建筑设计方案
+    disciplines: [总图, 建筑, 无障碍, 人防建筑]
+    subsections:
+      - 5.1 建设标准与技术路线
+      - 5.2.1 总平面布局与交通组织
+      - 5.2.2 建筑平面、立面与教学用房合规性
+      - 5.2.3 绿色建筑三星、防水与无障碍设计
+    target_chars: 5500
+    required_slots: [class_count, total_students, site_area, above_ground_area, underground_area, total_area, building_height, civil_defense_area]
+    required_clauses:
+      - GB 50099-2011#4.3.2
+      - GB 50099-2011#5.1.16
+      - GB 55019-2021#2.1.1
+      - GB 55030-2022#2.0.1
+      - 京人防发〔2020〕106号#2.1
+    norm_table_ids: [room_area_norms, land_building_benchmark]
+    guidance: 围绕高密度立体校园总平面分区、教学用房层数与日照采光、地下人防9%平战结合、无障碍通行及一级防水展开。
+  - pass_id: B
+    id: ch05_pass_b
+    name: 结构抗震、给排水海绵与消防方案
+    disciplines: [结构, 装配式, 给排水, 海绵城市, 消防]
+    subsections:
+      - 5.2.4 结构体系、8度区减隔震与装配式建筑方案
+      - 5.2.5 给排水、海绵城市调蓄与消防配置
+    target_chars: 5500
+    required_slots: [site_area, above_ground_area, underground_area, total_area, building_height, geotech_bearing]
+    required_clauses:
+      - GB 55001-2021#2.1.1
+      - GB 55002-2021#2.1.1
+      - GB 55003-2021#2.1.1
+      - 国务院令第744号#16
+      - 京政办发〔2022〕16号#1
+      - GB 55020-2021#3.1.1
+      - GB 55036-2022#3.0.1
+      - GB 55037-2022#2.1.1
+      - DB11/685-2021#4.2.3
+    norm_table_ids: [prefab_scoring]
+    guidance: 详述重点设防类（乙类）减隔震措施、北京市装配式建筑21项评分达标路径、一级节水、85%年径流调蓄容积与消防水池配置。
+  - pass_id: C
+    id: ch05_pass_c
+    name: 暖通空调与地源热泵能源系统方案
+    disciplines: [暖通空调, 可再生能源, 节能降碳]
+    subsections:
+      - 5.2.6 暖通空调与通风防排烟方案
+      - 5.2.7 初步能源系统方案与地源热泵冷热平衡比选
+    target_chars: 5000
+    required_slots: [total_area, hvac_load_kw, renewable_energy_cost, renewable_subsidy, geotech_bearing]
+    required_clauses:
+      - 京发改〔2023〕1309号#1
+      - GB 55015-2021#2.0.1
+      - 北京市建筑绿色发展条例#1
+    norm_table_ids: []
+    guidance: 详述地源热泵+空气源热泵复合能源系统比选、全年冷热负荷平衡、可再生能源供热占比≥60%论证及岩土热响应测试留白条件。
+  - pass_id: D
+    id: ch05_pass_d
+    name: 电气智能化、室外工程、BIM与招标实施
+    disciplines: [电气, 智能化, 室外工程, BIM, 招标与工期]
+    subsections:
+      - 5.2.8 强电照明LPD、弱电智能化与变配电接口
+      - 5.3 室外工程与市政管网综合
+      - 5.4 BIM全过程应用与绿色施工
+      - 5.5 项目实施进度与招标方案
+    target_chars: 5000
+    required_slots: [total_area, hvac_load_kw, duration_months, air_defense_parking, eng_cost, other_cost]
+    required_clauses:
+      - GB 55024-2022#3.1.1
+      - GB 55015-2021#2.0.1
+      - 国家发展改革委令第16号#5
+    norm_table_ids: [lighting_lpd, bidding_approval]
+    guidance: 详述供配电负荷等级与暖通配电接口、照度与LPD达标表、室外运动场及管网综合、BIM技术路径，以及按发改委16号令核定的招标方案与工期计划。
+
+# v1.1.0 发改委/财政局高频退审红线模板（供蓝军拷问核心节）
+rejection_challenges:
+  ch02.2:
+    - 学位缺口测算是否仅停留在定性描述，缺少服务半径内适龄人口、现有学校满载率与新增学位的定量差额闭环？
+    - 是否明确衔接所在区国土空间规划、控规街区引导及教育设施专项规划批复状态，是否存在把“拟上报”误写为“已批复”？
+    - 改扩建或新建选址是否排除了“重复建设”与“周边学位空置”质疑？
+    - 政策依据是否全部为现行有效文件，无失效“十三五”规划或非教育类行业政策套用？
+  ch03.2:
+    - 办学规模与班额是否严守 GB 50099-2011 与京教建〔2018〕11号上限（小学≤40人/班、中学≤45人/班），教职工定编是否与班数一致？
+    - 各类教学及辅助用房使用面积系数（k=0.55/0.70/0.75）是否混用，分项面积之和与地上/地下总建面是否存在尾差？
+    - 是否逐项响应京教建〔2022〕2号勤俭节约要求，杜绝超标准豪华装修、大面积挑空及超比例设备用房（≤7%）？
+    - 地下室人防面积是否刚性满足京人防发〔2020〕106号地上建面≥9%（r≤1.5）配建底线？
+  ch04.1.4:
+    - 生均用地面积低于标准值时，是否定量给出“本项目−标准=偏差”，并论证地下风雨操场、屋顶活动场地及立体交通等集约补偿措施？
+    - 容积率与建筑控制高度是否满足规划条件与 GB 50099-2011 教学楼层数/控高（中学≤5层且≤24m）强条？
+    - 在尚未取得正式《工程地质勘察报告》时，是否违规编造地基承载力特征值或下结论“地质条件完全满足要求”？
+    - 是否遗漏古树名木、文物勘探、周边高压线/铁路噪声防护距离及市政水电气热接驳点核查？
+  ch05.2.5:
+    - 给排水设计是否误引已废止的 GB 50015-2003 / GB 50016-2014 强制条文，而非现行 GB 55020-2021 / GB 55036-2022 / GB 55037-2022？
+    - 海绵城市年径流总量控制率是否满足 DB11/685-2021 ≥85% 要求，雨水调蓄池容积与下凹绿地/透水铺装面积是否定量校核？
+    - 消防水池有效容积、高位消防水箱及室外消火栓供水保障是否与学校建筑高度和体积匹配？
+    - 给水定额、中水回用率及一级节水器具选型是否与第8章水资源利用口径一致？
+  ch05.2.7:
+    - 可再生能源供热装机占比是否满足京发改〔2023〕1309号 ≥60% 门槛，是否违规选用独立燃气锅炉？
+    - 地源热泵全年冬夏吸排热不平衡率是否定量测算，是否配置空气源热泵或冷却塔调峰补热措施防止土壤冷热堆积？
+    - 缺乏岩土热响应测试数据时，是否如实列为前置留白条件而非编造地下换热孔延米换热量？
+    - 暖通冷热源装机功率与电气专业变压器容量、配电负荷等级之间是否完成跨专业接口闭合？
+  ch07.1:
+    - 投资估算表算术逻辑是否严密（工程费+二类费+5%基本预备费=总投资，误差 0.00），单方造价是否与北京同类学校评审基准区间吻合？
+    - 工程建设其他费是否误引已废止的计价格〔1999〕1283号、计价格〔2002〕10号/1980号、发改价格〔2007〕670号作为现行计费依据？
+    - 绿色建筑三星、8度区减隔震、装配式建筑及一级防水等北京市强制性政策增量造价是否单列说明，避免评审砍项？
+    - 招标方案核准表是否严格按国家发改委令第16号（施工400万/货物200万/服务100万）判定依法必招？
+  ch07.2:
+    - 资金筹措是否明确市区两级财政出资口径与依据，是否存在无依据编造社会资本或商业收益？
+    - 京发改〔2023〕1309号 30% 市级新能源固定资产投资补助基数是否严格限定为新能源供热系统专项投资，且未重复计取？
+    - 分年资金使用计划与筹措计划是否逐年平衡（年度缺口 0.00），工期划分是否与第5章实施进度一致？
+    - 纯公益性公办学校是否错误套用商业盈利性 FIRR/投资回收期指标，或专项债模式下 DSCR 是否满足≥1.20倍？
+  ch08.3:
+    - 建筑全年单位面积能耗与碳排放强度测算是否对齐 GB 55015-2021 与第5章暖通、照明 LPD、光伏装机参数？
+    - 绿色建筑三星级技术措施是否覆盖北京市建筑绿色发展条例强制要求（装配率、绿色建材应用比例≥70%、可再生能源利用）？
+    - 节水量与非传统水源利用率是否与第5章海绵城市雨水回用和中水系统设计数据一致？
+    - 碳排放核算边界（建材生产/施工/运行阶段）及电网排放因子口径是否交代清楚？

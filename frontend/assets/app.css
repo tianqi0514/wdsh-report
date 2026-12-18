@@ -3,6 +3,7 @@
   --tone-obsidian: #141515;
   --tone-obsidian-soft: #252728;
   --tone-slate: #648695;
+  --tone-slate-mid: #7DA2B3;
   --tone-slate-deep: #294654;
   --tone-slate-bg: rgba(100, 134, 149, 0.14);
   --tone-slate-bd: rgba(100, 134, 149, 0.34);
@@ -35,6 +36,7 @@
   --err-bg: rgba(216, 104, 67, 0.18);
   --err-bd: rgba(216, 104, 67, 0.50);
   --err-ink: #8C2B10;
+  --danger: #C63B2F;
   --green-bg: rgba(46, 139, 87, 0.12);
   --green-bd: rgba(46, 139, 87, 0.34);
   --green-ink: #1E6B42;
@@ -4823,4 +4825,207 @@ body.in-iframe .toast { bottom: 56px; }
   display: inline-flex;
   align-items: center;
   gap: 4px;
+}
+
+/* ==================== v1.1.0 LIGHTWEIGHT UI INCREMENTS ==================== */
+
+/* 1. New Project Modal Dual-Mode Radio Pills & Params Mode Tags */
+.new-proj-modes-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 4px;
+}
+.mode-pill-group {
+  display: inline-flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.mode-pill-btn {
+  appearance: none;
+  border: 1px solid var(--glass-border-strong);
+  background: var(--glass-surface);
+  color: var(--ink-2);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 5px 12px;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+}
+.mode-pill-btn:hover {
+  border-color: var(--tone-slate-bd);
+  color: var(--ink);
+}
+.mode-pill-btn.active {
+  background: var(--tone-obsidian);
+  color: #FFFFFF;
+  border-color: var(--tone-obsidian);
+  font-weight: 600;
+}
+.params-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.proj-mode-tags {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* 2. Export Settings Staff Roster Table Editor */
+.staff-roster-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.staff-roster-table-wrap {
+  border: 1px solid var(--glass-border-strong);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.84);
+}
+.staff-roster-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.staff-roster-table th {
+  background: var(--tone-slate-bg);
+  color: var(--tone-slate-deep);
+  font-weight: 600;
+  text-align: left;
+  padding: 6px 8px;
+  font-size: 11.5px;
+  border-bottom: 1px solid var(--glass-border);
+}
+.staff-roster-table td {
+  padding: 5px 6px;
+  border-bottom: 1px solid var(--glass-border);
+  vertical-align: middle;
+}
+.staff-roster-table tr:last-child td {
+  border-bottom: none;
+}
+.staff-roster-table input,
+.staff-roster-table select {
+  width: 100%;
+  font-size: 12px;
+  padding: 4px 7px;
+  border: 1px solid var(--glass-border-strong);
+  border-radius: 6px;
+  background: #FFFFFF;
+  color: var(--ink);
+}
+.staff-roster-empty-row td {
+  text-align: center;
+  color: var(--ink-3);
+  font-size: 12px;
+  padding: 10px 8px;
+}
+
+/* 3. Progress View Precedent Vault (PageIndex) Control Bar */
+.precedent-control-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  border-radius: var(--radius-md);
+  background: var(--glass-surface);
+  border: 1px solid var(--glass-border-strong);
+}
+.precedent-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1;
+}
+.precedent-bar-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.precedent-select {
+  min-width: 220px;
+  max-width: 380px;
+  font-size: 12px;
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--glass-border-strong);
+  background: #FFFFFF;
+  color: var(--ink);
+}
+.precedent-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 4. Block Header Defended Challenges Soft Pill & Modal List */
+.defended-pill {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--green-bd);
+  background: var(--green-bg);
+  color: var(--green-ink);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.defended-pill:hover {
+  background: rgba(46, 139, 87, 0.20);
+  border-color: var(--green-ink);
+}
+.defended-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.defended-item {
+  border: 1px solid var(--glass-border-strong);
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.88);
+  padding: 10px 12px;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.defended-item-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.defended-item-no {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--tone-slate-deep);
+}
+.defended-item-q {
+  color: var(--ink);
+  margin-bottom: 4px;
+}
+.defended-item-a {
+  color: var(--ink-2);
 }

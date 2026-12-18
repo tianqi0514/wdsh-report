@@ -14,11 +14,13 @@ import os
 import re
 import signal
 import sys
+import tempfile
 import threading
 import time
 import traceback
 import urllib.parse
 import uuid
+import zipfile
 from html.parser import HTMLParser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -57,6 +59,7 @@ from .db import (
     sanitize_block_html,
     utc_now,
 )
+from .precedent_vault import PrecedentVault
 from .standards_graph import StandardsGraphEngine
 
 try:
@@ -523,6 +526,10 @@ class WorkbenchApp:
         self.config = config
         self.db = WorkbenchDB(config)
         self.standards_graph = StandardsGraphEngine(config.packs_dir)
+        self.precedent_vault = PrecedentVault(
+            cases_dir=self.config.data_dir / "precedent_vault" / "cases",
+            packs_dir=self.config.packs_dir,
+        )
         self._read_cache_lock = threading.Lock()
         self._read_cache: Dict[Tuple[str, str], Tuple[Tuple[int, int, str], bytes]] = {}
         self._read_cache_max = 256
@@ -534,6 +541,10 @@ class WorkbenchApp:
             self.ai = AIEngine(self.db, config)
         else:
             self.ai = _FallbackAIEngine(self.db, config)
+        try:
+            setattr(self.ai, "precedent_vault", self.precedent_vault)
+        except Exception:
+            pass
 
         if auto_seed_demo:
             self.db.ensure_demo_seeded()
@@ -551,6 +562,74 @@ class WorkbenchApp:
                 lk = threading.Lock()
                 self._wave_project_locks[pid] = lk
             return lk
+
+    def _get_project_v110_meta(self, project_id: str) -> Dict[str, Any]:
+        default_meta: Dict[str, Any] = {
+            "construction_mode": "new",
+            "funding_mode": "gov_direct",
+            "precedent_case_ids": [],
+            "precedent_auto_pair": True,
+        }
+        try:
+            with self.db._connect(self.db.config.meta_db_path, readonly=True) as conn:
+                row = conn.execute(
+                    "SELECT value FROM system_settings WHERE key = ?",
+                    (f"v110_project_meta:{project_id}",),
+                ).fetchone()
+            if row and row["value"]:
+                raw = json.loads(row["value"])
+                if isinstance(raw, dict):
+                    cm = str(raw.get("construction_mode") or "new").strip().lower()
+                    fm = str(raw.get("funding_mode") or "gov_direct").strip().lower()
+                    default_meta["construction_mode"] = cm if cm in {"new", "expansion"} else "new"
+                    default_meta["funding_mode"] = fm if fm in {"gov_direct", "special_bond"} else "gov_direct"
+                    cids = raw.get("precedent_case_ids")
+                    default_meta["precedent_case_ids"] = [str(c).strip() for c in cids if str(c).strip()] if isinstance(cids, list) else []
+                    default_meta["precedent_auto_pair"] = bool(raw.get("precedent_auto_pair", True))
+        except Exception:
+            pass
+        return default_meta
+
+    def _set_project_v110_meta(self, project_id: str, patch: Dict[str, Any]) -> Dict[str, Any]:
+        cur = self._get_project_v110_meta(project_id)
+        if "construction_mode" in patch and patch["construction_mode"] is not None:
+            cm = str(patch["construction_mode"]).strip().lower()
+            if cm not in {"new", "expansion"}:
+                raise APIError("construction_mode 仅支持 new 或 expansion", status=400, code="INVALID_CONSTRUCTION_MODE")
+            cur["construction_mode"] = cm
+        if "funding_mode" in patch and patch["funding_mode"] is not None:
+            fm = str(patch["funding_mode"]).strip().lower()
+            if fm not in {"gov_direct", "special_bond"}:
+                raise APIError("funding_mode 仅支持 gov_direct 或 special_bond", status=400, code="INVALID_FUNDING_MODE")
+            cur["funding_mode"] = fm
+        if "precedent_case_ids" in patch and patch["precedent_case_ids"] is not None:
+            raw_ids = patch["precedent_case_ids"]
+            if not isinstance(raw_ids, list):
+                raise APIError("precedent_case_ids 必须为数组", status=400, code="INVALID_PRECEDENT_IDS")
+            cur["precedent_case_ids"] = [str(c).strip() for c in raw_ids if str(c).strip()]
+        if "precedent_auto_pair" in patch and patch["precedent_auto_pair"] is not None:
+            cur["precedent_auto_pair"] = bool(patch["precedent_auto_pair"])
+        now = utc_now()
+        with self.db._connect(self.db.config.meta_db_path) as conn:
+            conn.execute(
+                """
+                INSERT INTO system_settings (key, value, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at
+                """,
+                (f"v110_project_meta:{project_id}", json.dumps(cur, ensure_ascii=False), now),
+            )
+        self.invalidate_project_cache(project_id)
+        return cur
+
+    def _enrich_project(self, proj: Dict[str, Any]) -> Dict[str, Any]:
+        out = dict(proj)
+        meta = self._get_project_v110_meta(str(out.get("id") or ""))
+        out["construction_mode"] = meta["construction_mode"]
+        out["funding_mode"] = meta["funding_mode"]
+        out["precedent_case_ids"] = meta["precedent_case_ids"]
+        out["precedent_auto_pair"] = meta["precedent_auto_pair"]
+        return out
 
     def invalidate_project_cache(self, project_id: str) -> None:
         pid = str(project_id)
@@ -1399,8 +1478,104 @@ class WorkbenchApp:
                 )
             )
 
+        # ---- PRECEDENT VAULT ROUTES (v1.1.0 PageIndex) ----
+        if path == "/api/precedents" and method == "GET":
+            bn_q = (query.get("build_nature", [""])[0] or "").strip() or None
+            en_q = (query.get("enabled_only", [""])[0] or "").strip().lower() in {"1", "true", "yes"}
+            cases = self.precedent_vault.list_cases(build_nature=bn_q, enabled_only=en_q)
+            return _ok({"cases": cases, "total": len(cases)})
+
+        if path == "/api/precedents/import-docx" and method == "POST":
+            ctype = headers.get("Content-Type", headers.get("content-type", ""))
+            filename = ""
+            fbytes = b""
+            meta_fields: Dict[str, Any] = {}
+            if "multipart/form-data" in ctype.lower():
+                fields, files_dict = _parse_multipart(ctype, body)
+                meta_fields = dict(fields)
+                if "file" in files_dict:
+                    filename, fbytes = files_dict["file"]
+                elif files_dict:
+                    filename, fbytes = next(iter(files_dict.values()))
+                else:
+                    raise APIError("未检测到上传的 .docx 文件（multipart file）", status=400, code="NO_FILE")
+            else:
+                data = _json_body()
+                meta_fields = dict(data)
+                filename = str(data.get("filename") or "precedent.docx").strip()
+                b64 = data.get("content_base64")
+                if not b64:
+                    raise APIError("缺少 multipart file 或 content_base64", status=400, code="MISSING_CONTENT")
+                try:
+                    fbytes = base64.b64decode(b64)
+                except Exception:
+                    raise APIError("content_base64 解码失败", status=400, code="INVALID_BASE64")
+            if not fbytes:
+                raise APIError("上传文件内容为空", status=400, code="EMPTY_FILE")
+            if len(fbytes) > 50 * 1024 * 1024:
+                raise APIError("判例 .docx 文件大小超出 50MB 限制", status=413, code="FILE_TOO_LARGE")
+            if not filename.lower().endswith(".docx"):
+                raise APIError("仅支持 .docx 格式的历史过会终稿", status=400, code="INVALID_FILE_TYPE")
+            try:
+                doc_parser._validate_office_zip_safe(fbytes, label="判例 DOCX")
+            except Exception as exc:
+                raise APIError(f"非法的 .docx 文件：{exc}", status=400, code="INVALID_DOCX")
+            try:
+                with tempfile.NamedTemporaryFile(suffix=".docx", delete=False) as tf:
+                    tf.write(fbytes)
+                    tmp_docx = Path(tf.name)
+                try:
+                    with zipfile.ZipFile(tmp_docx, "r") as zf:
+                        if "word/document.xml" not in zf.namelist():
+                            raise APIError("上传文件缺少 word/document.xml，非标准 .docx", status=400, code="INVALID_DOCX")
+                    raw_case_id = str(meta_fields.get("case_id") or "").strip()
+                    safe_case_id = re.sub(r"[^A-Za-z0-9_\-]", "", raw_case_id)
+                    if not safe_case_id:
+                        slug = hashlib.md5(f"{filename}:{len(fbytes)}:{time.time()}".encode("utf-8")).hexdigest()[:8]
+                        safe_case_id = f"case-{time.strftime('%Y%m')}-{slug}"
+                    title = str(meta_fields.get("title") or Path(filename).stem).strip()
+                    report_date = str(meta_fields.get("report_date") or "").strip()
+                    build_nature = str(meta_fields.get("build_nature") or "新建").strip() or "新建"
+                    sector_path = str(meta_fields.get("sector_path") or "").strip()
+                    region_scope = str(meta_fields.get("region_scope") or "").strip()
+                    manifest = self.precedent_vault.build_case_from_docx(
+                        docx_path=tmp_docx,
+                        case_id=safe_case_id,
+                        title=title,
+                        report_date=report_date,
+                        build_nature=build_nature,
+                        sector_path=sector_path,
+                        region_scope=region_scope,
+                    )
+                finally:
+                    try:
+                        tmp_docx.unlink()
+                    except OSError:
+                        pass
+            except APIError:
+                raise
+            except Exception as exc:
+                raise APIError(f"判例建库失败：{exc}", status=400, code="PRECEDENT_BUILD_ERROR")
+            return _ok({"case": manifest}, status=201)
+
+        m_prec = re.match(r"^/api/precedents/([^/]+)$", path)
+        if m_prec and method == "PATCH":
+            case_id = urllib.parse.unquote(m_prec.group(1))
+            data = _json_body()
+            if "enabled_for_agent" in data:
+                enabled_val = bool(data["enabled_for_agent"])
+            elif "enabled" in data:
+                enabled_val = bool(data["enabled"])
+            else:
+                raise APIError("缺少 enabled_for_agent 参数", status=400, code="MISSING_ENABLED")
+            updated = self.precedent_vault.set_case_enabled(case_id, enabled_val)
+            if updated is None:
+                raise APIError(f"判例不存在: {case_id}", status=404, code="PRECEDENT_NOT_FOUND")
+            return _ok({"case": updated})
+
         if path == "/api/projects" and method == "GET":
-            return _ok({"projects": self.db.list_projects()})
+            projects = [self._enrich_project(p) for p in self.db.list_projects()]
+            return _ok({"projects": projects})
 
         if path == "/api/projects" and method == "POST":
             data = _json_body()
@@ -1413,7 +1588,18 @@ class WorkbenchApp:
                 proj = self.db.seed_demo_project(project_id=make_id("proj"), name=name, is_demo=False)
             else:
                 proj = self.db.create_project(name=name, pack_id=pack_id, location=location)
-            return _ok({"project": proj}, status=201)
+            mode_patch: Dict[str, Any] = {}
+            if data.get("construction_mode") is not None:
+                mode_patch["construction_mode"] = data.get("construction_mode")
+            if data.get("funding_mode") is not None:
+                mode_patch["funding_mode"] = data.get("funding_mode")
+            if data.get("precedent_case_ids") is not None:
+                mode_patch["precedent_case_ids"] = data.get("precedent_case_ids")
+            if data.get("precedent_auto_pair") is not None:
+                mode_patch["precedent_auto_pair"] = data.get("precedent_auto_pair")
+            if mode_patch:
+                self._set_project_v110_meta(proj["id"], mode_patch)
+            return _ok({"project": self._enrich_project(proj)}, status=201)
 
         # ---- PROJECT-SCOPED ROUTES: /api/projects/:pid/... ----
         m_proj = re.match(r"^/api/projects/([^/]+)(/.*)?$", path)
@@ -1425,7 +1611,88 @@ class WorkbenchApp:
 
         if sub == "" and method == "GET":
             proj = self._require_project(pid)
-            return _ok({"project": proj, "vitals": calc_mod.compute_vitals(self.db, pid)})
+            return _ok({"project": self._enrich_project(proj), "vitals": calc_mod.compute_vitals(self.db, pid)})
+
+        if sub == "" and method in {"PATCH", "PUT"}:
+            proj = self._require_project(pid)
+            data = _json_body()
+            patch: Dict[str, Any] = {}
+            for k in ("construction_mode", "funding_mode", "precedent_case_ids", "precedent_auto_pair"):
+                if k in data and data[k] is not None:
+                    patch[k] = data[k]
+            if patch:
+                self._set_project_v110_meta(pid, patch)
+            if "name" in data or "location" in data:
+                new_name = str(data.get("name") or proj.get("name") or "").strip()
+                new_loc = str(data.get("location") if data.get("location") is not None else proj.get("location") or "").strip()
+                with self.db._connect(self.db.config.meta_db_path) as conn:
+                    conn.execute(
+                        "UPDATE projects SET name = ?, location = ?, updated_at = ? WHERE id = ?",
+                        (new_name, new_loc, utc_now(), pid),
+                    )
+                proj = self._require_project(pid)
+            return _ok({"project": self._enrich_project(proj)})
+
+        if sub == "/precedent-binding" and method == "GET":
+            proj = self._require_project(pid)
+            meta = self._get_project_v110_meta(pid)
+            bn = "改扩建" if meta["construction_mode"] == "expansion" else "新建"
+            auto_ids = self.precedent_vault.auto_select_case_ids(
+                str(proj.get("pack_id") or "edu-school"), build_nature=bn
+            )
+            return _ok(
+                {
+                    "project_id": pid,
+                    "precedent_case_ids": meta["precedent_case_ids"],
+                    "precedent_auto_pair": meta["precedent_auto_pair"],
+                    "auto_selected_case_ids": auto_ids,
+                    "effective_case_ids": auto_ids if meta["precedent_auto_pair"] and not meta["precedent_case_ids"] else meta["precedent_case_ids"],
+                }
+            )
+
+        if sub == "/precedent-binding" and method in {"PUT", "PATCH"}:
+            proj = self._require_project(pid)
+            data = _json_body()
+            patch = {}
+            if "precedent_case_ids" in data:
+                patch["precedent_case_ids"] = data.get("precedent_case_ids") or []
+            if "precedent_auto_pair" in data:
+                patch["precedent_auto_pair"] = bool(data.get("precedent_auto_pair"))
+            meta = self._set_project_v110_meta(pid, patch)
+            bn = "改扩建" if meta["construction_mode"] == "expansion" else "新建"
+            auto_ids = self.precedent_vault.auto_select_case_ids(
+                str(proj.get("pack_id") or "edu-school"), build_nature=bn
+            )
+            return _ok(
+                {
+                    "project_id": pid,
+                    "precedent_case_ids": meta["precedent_case_ids"],
+                    "precedent_auto_pair": meta["precedent_auto_pair"],
+                    "auto_selected_case_ids": auto_ids,
+                    "effective_case_ids": auto_ids if meta["precedent_auto_pair"] and not meta["precedent_case_ids"] else meta["precedent_case_ids"],
+                }
+            )
+
+        if sub == "/norm-tables" and method == "GET":
+            self._require_project(pid)
+            meta = self._get_project_v110_meta(pid)
+            cm = (query.get("construction_mode", [""])[0] or meta["construction_mode"]).strip().lower()
+            fm = (query.get("funding_mode", [""])[0] or meta["funding_mode"]).strip().lower()
+            slots_list = self.db.list_slots(pid)
+            slots_map = {s["slot_key"]: s for s in slots_list if s.get("slot_key")}
+            tables = calc_mod.build_school_norm_tables(
+                slots_map,
+                construction_mode=cm,
+                funding_mode=fm,
+            )
+            return _ok(
+                {
+                    "project_id": pid,
+                    "construction_mode": cm,
+                    "funding_mode": fm,
+                    "tables": tables,
+                }
+            )
 
         if sub == "" and method == "DELETE":
             deleted = self.db.delete_project(pid)
