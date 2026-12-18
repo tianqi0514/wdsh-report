@@ -112,6 +112,8 @@ _SANITIZE_ALLOWED_TAGS = {
     "font",
     "a",
     "img",
+    "figure",
+    "figcaption",
     "input",
 }
 
@@ -1068,7 +1070,7 @@ def _default_liangma_demo() -> Dict[str, Any]:
 
 
 SCHEMA_VERSION_META = 2
-SCHEMA_VERSION_PROJECT = 2
+SCHEMA_VERSION_PROJECT = 3
 
 SECURITY_MODES: Tuple[str, ...] = ("cloud_sanitized", "private_vpc", "air_gapped")
 SECURITY_MODE_LEVEL: Dict[str, int] = {
@@ -1275,6 +1277,8 @@ _PROJECT_TABLES_DDL: Tuple[str, ...] = (
         suggestion_json TEXT,
         version INTEGER NOT NULL DEFAULT 1,
         claim_status TEXT NOT NULL DEFAULT 'clean',
+        source_kind TEXT NOT NULL DEFAULT 'ai_reasoned',
+        source_file_id TEXT DEFAULT '',
         updated_at TEXT NOT NULL
     )
     """,
@@ -1581,6 +1585,23 @@ _PROJECT_TABLES_DDL: Tuple[str, ...] = (
         updated_at TEXT NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS media_assets (
+        id TEXT PRIMARY KEY,
+        source_file_id TEXT DEFAULT '',
+        asset_kind TEXT NOT NULL DEFAULT 'drawing',
+        fig_no TEXT DEFAULT '',
+        caption TEXT DEFAULT '',
+        target_chapter TEXT DEFAULT 'ch05',
+        mime_type TEXT NOT NULL DEFAULT 'image/png',
+        rel_path TEXT NOT NULL,
+        width INTEGER NOT NULL DEFAULT 0,
+        height INTEGER NOT NULL DEFAULT 0,
+        size_bytes INTEGER NOT NULL DEFAULT 0,
+        sha256 TEXT DEFAULT '',
+        created_at TEXT NOT NULL
+    )
+    """,
 )
 
 _PROJECT_ALTER_COLUMNS: Tuple[Tuple[str, str, str], ...] = (
@@ -1594,6 +1615,8 @@ _PROJECT_ALTER_COLUMNS: Tuple[Tuple[str, str, str], ...] = (
     ("document_blocks", "lock_reason", "TEXT DEFAULT ''"),
     ("document_blocks", "version", "INTEGER NOT NULL DEFAULT 1"),
     ("document_blocks", "claim_status", "TEXT NOT NULL DEFAULT 'clean'"),
+    ("document_blocks", "source_kind", "TEXT NOT NULL DEFAULT 'ai_reasoned'"),
+    ("document_blocks", "source_file_id", "TEXT DEFAULT ''"),
 )
 
 _PROJECT_INDEXES_DDL: Tuple[str, ...] = (
@@ -1605,6 +1628,8 @@ _PROJECT_INDEXES_DDL: Tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_req_ch_status ON requirements(chapter_id, status)",
     "CREATE INDEX IF NOT EXISTS idx_unmapped_ch ON unmapped_notes(chapter_id, status)",
     "CREATE INDEX IF NOT EXISTS idx_softlocks_exp ON soft_locks(expires_at)",
+    "CREATE INDEX IF NOT EXISTS idx_media_ch ON media_assets(target_chapter, created_at)",
+    "CREATE INDEX IF NOT EXISTS idx_media_sha ON media_assets(sha256)",
 )
 
 
@@ -1828,8 +1853,8 @@ class WorkbenchDB:
             blk_cols = {r[1] for r in conn.execute("PRAGMA table_info(document_blocks)").fetchall()}
             file_cols = {r[1] for r in conn.execute("PRAGMA table_info(project_files)").fetchall()}
             if (
-                {"block_lock_logs", "soft_locks", "claim_bindings", "project_schemes"}.issubset(tables)
-                and {"locked_at", "lock_reason", "version", "claim_status"}.issubset(blk_cols)
+                {"block_lock_logs", "soft_locks", "claim_bindings", "project_schemes", "media_assets"}.issubset(tables)
+                and {"locked_at", "lock_reason", "version", "claim_status", "source_kind", "source_file_id"}.issubset(blk_cols)
                 and "target_scope_json" in file_cols
             ):
                 _BLOCK_SCHEMA_MIGRATED.add(db_key)
@@ -1929,6 +1954,119 @@ class WorkbenchDB:
         if create:
             p.mkdir(parents=True, exist_ok=True)
         return p
+
+    def project_media_dir(self, project_id: str, create: bool = False) -> Path:
+        p = self.project_dir(project_id) / "media"
+        if create:
+            p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    def upsert_media_asset(self, project_id: str, asset: Dict[str, Any]) -> Dict[str, Any]:
+        db_path = self.project_db_path(project_id)
+        sha = str(asset.get("sha256") or "").strip()
+        aid = str(asset.get("id") or (f"img_{sha[:10]}" if sha else make_id("img")))
+        now = utc_now()
+        with self._get_lock(db_path):
+            with self._connect(db_path) as conn:
+                if sha:
+                    existing = conn.execute("SELECT * FROM media_assets WHERE sha256 = ? LIMIT 1", (sha,)).fetchone()
+                    if existing:
+                        aid = str(existing["id"])
+                        cap = str(asset.get("caption") or existing["caption"] or "")
+                        fig_no = str(asset.get("fig_no") or existing["fig_no"] or "")
+                        tch = str(asset.get("target_chapter") or existing["target_chapter"] or "ch05")
+                        conn.execute(
+                            "UPDATE media_assets SET caption = ?, fig_no = ?, target_chapter = ? WHERE id = ?",
+                            (cap, fig_no, tch, aid),
+                        )
+                        row = conn.execute("SELECT * FROM media_assets WHERE id = ?", (aid,)).fetchone()
+                        return dict(row) if row else {"id": aid}
+                conn.execute(
+                    """
+                    INSERT INTO media_assets (
+                        id, source_file_id, asset_kind, fig_no, caption, target_chapter,
+                        mime_type, rel_path, width, height, size_bytes, sha256, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        caption=excluded.caption,
+                        fig_no=excluded.fig_no,
+                        target_chapter=excluded.target_chapter,
+                        asset_kind=excluded.asset_kind
+                    """,
+                    (
+                        aid,
+                        str(asset.get("source_file_id") or ""),
+                        str(asset.get("asset_kind") or "drawing"),
+                        str(asset.get("fig_no") or ""),
+                        str(asset.get("caption") or ""),
+                        str(asset.get("target_chapter") or "ch05"),
+                        str(asset.get("mime_type") or "image/png"),
+                        str(asset.get("rel_path") or ""),
+                        int(asset.get("width") or 0),
+                        int(asset.get("height") or 0),
+                        int(asset.get("size_bytes") or 0),
+                        sha,
+                        str(asset.get("created_at") or now),
+                    ),
+                )
+                row = conn.execute("SELECT * FROM media_assets WHERE id = ?", (aid,)).fetchone()
+                return dict(row) if row else {"id": aid}
+
+    def list_media_assets(self, project_id: str, chapter_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        db_path = self.project_db_path(project_id)
+        if not db_path.exists():
+            return []
+        with self._connect(db_path, readonly=True) as conn:
+            if chapter_id:
+                rows = conn.execute(
+                    "SELECT * FROM media_assets WHERE target_chapter = ? ORDER BY fig_no ASC, created_at ASC, id ASC",
+                    (chapter_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM media_assets ORDER BY target_chapter ASC, fig_no ASC, created_at ASC, id ASC"
+                ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_media_asset(self, project_id: str, asset_id: str) -> Optional[Dict[str, Any]]:
+        db_path = self.project_db_path(project_id)
+        if not db_path.exists():
+            return None
+        with self._connect(db_path, readonly=True) as conn:
+            row = conn.execute("SELECT * FROM media_assets WHERE id = ?", (asset_id,)).fetchone()
+            return dict(row) if row else None
+
+    def update_media_asset(self, project_id: str, asset_id: str, updates: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        existing = self.get_media_asset(project_id, asset_id)
+        if not existing:
+            return None
+        cap = str(updates.get("caption", existing.get("caption") or ""))
+        fig_no = str(updates.get("fig_no", existing.get("fig_no") or ""))
+        tch = str(updates.get("target_chapter", existing.get("target_chapter") or "ch05"))
+        kind = str(updates.get("asset_kind", existing.get("asset_kind") or "drawing"))
+        with self._connect(self.project_db_path(project_id)) as conn:
+            conn.execute(
+                "UPDATE media_assets SET caption = ?, fig_no = ?, target_chapter = ?, asset_kind = ? WHERE id = ?",
+                (cap, fig_no, tch, kind, asset_id),
+            )
+        return self.get_media_asset(project_id, asset_id)
+
+    def delete_media_asset(self, project_id: str, asset_id: str) -> Optional[Dict[str, Any]]:
+        existing = self.get_media_asset(project_id, asset_id)
+        if not existing:
+            return None
+        with self._connect(self.project_db_path(project_id)) as conn:
+            conn.execute("DELETE FROM media_assets WHERE id = ?", (asset_id,))
+        rel = str(existing.get("rel_path") or "")
+        if rel:
+            try:
+                mdir = self.project_media_dir(project_id, create=False).resolve()
+                fpath = (mdir / rel).resolve()
+                if str(fpath).startswith(str(mdir)) and fpath.is_file():
+                    fpath.unlink(missing_ok=True)
+            except Exception:
+                pass
+        return existing
 
     def get_project_scoped_jsonl_dirs(
         self,
@@ -2969,6 +3107,8 @@ class WorkbenchDB:
         d["is_collapsed"] = bool(d["is_collapsed"])
         d["version"] = int(d.get("version") or 1)
         d["claim_status"] = str(d.get("claim_status") or "clean")
+        d["source_kind"] = str(d.get("source_kind") or "ai_reasoned")
+        d["source_file_id"] = str(d.get("source_file_id") or "")
         d["slot_keys"] = _from_json(d.pop("slot_keys_json", "[]"), [])
         d["ref_ids"] = _from_json(d.pop("ref_ids_json", "[]"), [])
         d["blank_meta"] = _from_json(d.pop("blank_meta_json", None), None)
@@ -3182,6 +3322,10 @@ class WorkbenchDB:
                 block["suggestion"] if "suggestion" in block else (existing["suggestion"] if existing else None)
             )
             claim_status = str(block.get("claim_status", (existing or {}).get("claim_status") or "clean"))
+            source_kind = str(block.get("source_kind", (existing or {}).get("source_kind") or "ai_reasoned"))
+            if source_kind not in {"input", "standard", "reusable", "ai_reasoned"}:
+                source_kind = "ai_reasoned"
+            source_file_id = str(block.get("source_file_id", (existing or {}).get("source_file_id") or ""))
 
             with self._connect(db_path) as conn:
                 conn.execute(
@@ -3191,8 +3335,8 @@ class WorkbenchDB:
                         html_content, ai_baseline_html,
                         raw_summary_html, is_collapsed, slot_keys_json, ref_ids_json,
                         blank_meta_json, verdict_json, suggestion_json,
-                        version, claim_status, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                        version, claim_status, source_kind, source_file_id, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
                     ON CONFLICT(id) DO UPDATE SET
                         chapter_id=excluded.chapter_id,
                         seq=excluded.seq,
@@ -3214,6 +3358,8 @@ class WorkbenchDB:
                         suggestion_json=excluded.suggestion_json,
                         version=COALESCE(document_blocks.version, 1) + 1,
                         claim_status=excluded.claim_status,
+                        source_kind=excluded.source_kind,
+                        source_file_id=excluded.source_file_id,
                         updated_at=excluded.updated_at
                     """,
                     (
@@ -3224,6 +3370,8 @@ class WorkbenchDB:
                         _to_json(verdict) if verdict is not None else None,
                         _to_json(suggestion) if suggestion is not None else None,
                         claim_status,
+                        source_kind,
+                        source_file_id,
                         now,
                     ),
                 )

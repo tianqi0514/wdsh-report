@@ -1868,6 +1868,7 @@
     STATE.stdLensBlocks = null;
     STATE.scopeOptions = null;
     STATE.uploadDraft = null;
+    STATE.mediaAssets = [];
     STATE.importedComments = loadCachedComments(projectId);
 
     const pname = STATE.project ? STATE.project.name : projectId;
@@ -1879,6 +1880,7 @@
     $('editor-root').innerHTML = `<div class="loading-card"><span class="spinner"></span> 正在加载「${escHtml(pname)}」...</div>`;
 
     await loadProjectWorkspace();
+    fetchMediaAssets().catch(() => {});
     if (!opts.silent) toast(`已切换项目：${pname}`);
   }
 
@@ -4237,6 +4239,7 @@
       files: projectFiles,
       detectedStandardZips: standardZips,
       folderCat: 'auto',
+      importMode: 'extract', // 'extract' | 'verbatim'
       mode: 'all', // 'all' | 'scoped'
       chapters: new Set(),
       subsections: new Set(),
@@ -4313,12 +4316,15 @@
         </div>`;
     }).join('');
 
-    const isScopedEmpty = draft.mode === 'scoped' && stats.chCount === 0;
-    const summaryBanner = draft.mode === 'all'
-      ? `✓ 全文通用输入：将扫描项目全部 ${stats.totalSlots} 项参数（适合立项批复、总方案与投资估算）`
-      : (stats.chCount > 0
-        ? `已选 ${stats.chCount} 章${stats.subCount ? `（${stats.subCount} 处子章节）` : ''} · 定向抽取 ${stats.slotCount} 个相关参数（杜绝跨章串数）`
-        : '请至少勾选 1 个章节或子章节，或切换为「全文（ALL）」');
+    const isVerbatim = draft.importMode === 'verbatim';
+    const isScopedEmpty = !isVerbatim && draft.mode === 'scoped' && stats.chCount === 0;
+    const summaryBanner = isVerbatim
+      ? '设计院方案直嵌：完整保留七大专业原文、合并单元格详表与内嵌工程图至对应章节；同名数值冲突表同时保留不选边，缺试验处诚实标记待补'
+      : (draft.mode === 'all'
+        ? `✓ 全文通用输入：将扫描项目全部 ${stats.totalSlots} 项参数（适合立项批复、总方案与投资估算）`
+        : (stats.chCount > 0
+          ? `已选 ${stats.chCount} 章${stats.subCount ? `（${stats.subCount} 处子章节）` : ''} · 定向抽取 ${stats.slotCount} 个相关参数（杜绝跨章串数）`
+          : '请至少勾选 1 个章节或子章节，或切换为「全文（ALL）」'));
 
     const sniffedZips = Array.isArray(draft.detectedStandardZips) ? draft.detectedStandardZips : [];
     const zipCalloutHtml = sniffedZips.length ? `
@@ -4355,7 +4361,20 @@
         </div>
       </div>
 
-      <div class="prov-label" style="margin-bottom:6px;">2. 输入作用域（按章节限定抽取范围，防止跨章串数）</div>
+      <div class="prov-label" style="margin-bottom:6px;">2. 导入方式</div>
+      <div class="scope-mode-bar" style="margin-bottom:10px;">
+        <button type="button" class="scope-mode-btn ${!isVerbatim ? 'active' : ''}" id="import-mode-extract" onclick="setUploadImportMode('extract')">
+          <div style="font-size:12.5px;font-weight:700;">参数抽取（默认）</div>
+          <div class="sm-sub">抽取数值、文号与指标进差异裁决台（适合立项/估算/纪要）</div>
+        </button>
+        <button type="button" class="scope-mode-btn ${isVerbatim ? 'active' : ''}" id="import-mode-verbatim" onclick="setUploadImportMode('verbatim')">
+          <div style="font-size:12.5px;font-weight:700;">设计院方案直嵌 (.docx)</div>
+          <div class="sm-sub">无损保留专业原文、复杂表格与内嵌图纸，不覆写细节</div>
+        </button>
+      </div>
+
+      ${!isVerbatim ? `
+      <div class="prov-label" style="margin-bottom:6px;">3. 输入作用域（按章节限定抽取范围，防止跨章串数）</div>
       <div class="scope-mode-bar">
         <button type="button" class="scope-mode-btn ${draft.mode === 'all' ? 'active' : ''}" id="scope-mode-all" onclick="setUploadScopeMode('all')">
           <div style="font-size:12.5px;font-weight:700;">全文（ALL · 默认）</div>
@@ -4367,7 +4386,7 @@
         </button>
       </div>
 
-      ${draft.mode === 'scoped' ? `<div class="scope-tree" id="upload-scope-tree">${treeHtml}</div>` : ''}
+      ${draft.mode === 'scoped' ? `<div class="scope-tree" id="upload-scope-tree">${treeHtml}</div>` : ''}` : ''}
 
       <div class="prov-check ${isScopedEmpty ? 'warn' : 'ok'}" id="upload-scope-summary" style="margin-top:10px;margin-bottom:0;">
         ${escHtml(summaryBanner)}
@@ -4376,7 +4395,7 @@
     $('modal-foot').innerHTML = `
       <button class="btn" onclick="closeModal()">取消</button>
       <button class="btn btn-terra" id="btn-confirm-scoped-upload" onclick="confirmUploadWithScope()" ${isScopedEmpty ? 'disabled' : ''}>
-        ✓ 上传并按作用域解析抽取${draft.files.length > 1 ? ` (${draft.files.length} 份)` : ''}
+        ${isVerbatim ? '开始直嵌设计方案' : `✓ 上传并按作用域解析抽取${draft.files.length > 1 ? ` (${draft.files.length} 份)` : ''}`}
       </button>`;
 
     // Bind drag-drop inside modal dropbox
@@ -4474,12 +4493,30 @@
     renderUploadScopeModal();
   }
 
+  function setUploadImportMode(mode) {
+    if (!STATE.uploadDraft) return;
+    STATE.uploadDraft.importMode = mode === 'verbatim' ? 'verbatim' : 'extract';
+    renderUploadScopeModal();
+  }
+
   async function confirmUploadWithScope() {
     const draft = STATE.uploadDraft;
     if (!draft) return;
     if (!draft.files.length) {
       toast('请先选择至少 1 份提资文件');
       $('upload-scope-file-input')?.click();
+      return;
+    }
+    const filesToUpload = [...draft.files];
+    const folderCat = draft.folderCat || 'auto';
+    if (draft.importMode === 'verbatim') {
+      const docxFiles = filesToUpload.filter((f) => /\.docx$/i.test(f.name));
+      if (!docxFiles.length) {
+        toast('设计院方案直嵌当前仅支持 .docx 文件');
+        return;
+      }
+      closeModal();
+      await uploadVerbatimDesignFiles(docxFiles, { folderCat });
       return;
     }
     if (draft.mode === 'scoped' && draft.chapters.size === 0) {
@@ -4490,10 +4527,180 @@
       ? { mode: 'scoped', chapters: Array.from(draft.chapters), subsections: Array.from(draft.subsections) }
       : { mode: 'all', chapters: [], subsections: [] };
 
-    const filesToUpload = [...draft.files];
-    const folderCat = draft.folderCat || 'auto';
     closeModal();
     await uploadProjectFiles(filesToUpload, { targetScope, folderCat });
+  }
+
+  async function uploadVerbatimDesignFiles(fileList, opts = {}) {
+    if (!STATE.projectId || !fileList.length) return;
+    const results = [];
+    const errs = [];
+    openUploadProgressModal({
+      title: '正在直嵌设计院方案原文与附图',
+      files: fileList,
+      steps: ['校验文档结构', '拆分专业与保留详表', '抽取图件入库', '冲突与缺口核查'],
+      hint: '正在无损保留专业原文、合并单元格详表与内嵌图纸...',
+    });
+    updateUploadProgress({ pct: 22, step: 2, stageDesc: '解析专业章节树与原始表格...' });
+    for (let i = 0; i < fileList.length; i++) {
+      const f = fileList[i];
+      setUploadFileStatus(i, 'parsing', `正在直嵌 ${f.name}...`);
+      try {
+        const fd = new FormData();
+        fd.append('file', f);
+        fd.append('folder_cat', opts.folderCat && opts.folderCat !== 'auto' ? opts.folderCat : '方案设计提资');
+        const res = await fetch(projApi('files/upload-verbatim'), { method: 'POST', body: fd });
+        const payload = await res.json();
+        if (!res.ok) throw new Error((payload && (payload.error || payload.message)) || `HTTP ${res.status}`);
+        results.push(payload);
+        setUploadFileStatus(i, 'done', `直嵌 ${payload.sections_assembled} 节 · ${payload.total_tables} 表 · ${payload.total_images} 图`);
+      } catch (err) {
+        errs.push({ filename: f.name, error: err.message });
+        setUploadFileStatus(i, 'error', err.message);
+      }
+    }
+    updateUploadProgress({ pct: 100, step: 4, stageDesc: errs.length ? `完成（${errs.length} 份失败）` : '直嵌完成' });
+    setTimeout(() => closeUploadProgressModal(), 450);
+
+    await Promise.all([refreshFilesAndDiffs(), fetchMediaAssets()]);
+    if (results.length) {
+      const firstCh = (results[0].chapters_touched && results[0].chapters_touched[0]) || 'ch05';
+      await loadChapter(firstCh);
+      renderVerbatimReceiptModal(results, errs);
+    } else if (errs.length) {
+      toast(`直嵌失败：${errs[0].error}`, 4000);
+    }
+  }
+
+  function renderVerbatimReceiptModal(results, errs) {
+    const sumSec = results.reduce((a, r) => a + (r.sections_assembled || 0), 0);
+    const sumChars = results.reduce((a, r) => a + (r.total_chars || 0), 0);
+    const sumTbl = results.reduce((a, r) => a + (r.total_tables || 0), 0);
+    const sumImg = results.reduce((a, r) => a + (r.total_images || 0), 0);
+    const conflicts = results.flatMap((r) => r.table_conflicts || []);
+    const gaps = results.flatMap((r) => r.missing_gaps || []);
+    const sup = results.flatMap((r) => r.superseded_standards || []);
+    $('modal-title').textContent = '设计院方案直嵌完成';
+    $('modal-body').innerHTML = `
+      <div class="prov-check ok" style="margin-bottom:10px;">
+        已无损直嵌 <strong>${sumSec}</strong> 个专业小节（约 <strong>${sumChars.toLocaleString()}</strong> 字）、保留 <strong>${sumTbl}</strong> 张原始详表、入库 <strong>${sumImg}</strong> 张工程图件。
+      </div>
+      ${conflicts.length ? `<div class="prov-check warn" style="margin-bottom:10px;"><strong>检出 ${conflicts.length} 处同名原表数值冲突（已同时保留双表，未自动选边）</strong><ul style="margin:6px 0 0 18px;">${conflicts.map((c) => `<li>${escHtml(c.caption)}：${escHtml((c.differences || []).slice(0, 2).join('；') || c.resolution_rule)}</li>`).join('')}</ul></div>` : ''}
+      ${gaps.length ? `<div class="prov-check warn" style="margin-bottom:10px;"><strong>检出 ${gaps.length} 处原件未决/待补试验项（严禁编造）</strong><ul style="margin:6px 0 0 18px;">${gaps.slice(0, 6).map((g) => `<li>${escHtml(g.gap_type)}：${escHtml(g.excerpt)}</li>`).join('')}</ul></div>` : ''}
+      ${sup.length ? `<div class="prov-check warn" style="margin-bottom:10px;"><strong>检出 ${sup.length} 处废止旧标准引用提醒</strong><ul style="margin:6px 0 0 18px;">${sup.slice(0, 6).map((s) => `<li>${escHtml(s.old_std)} → 建议升级为现行 ${escHtml(s.new_std)}</li>`).join('')}</ul></div>` : ''}
+      ${errs.length ? `<div class="prov-check err">失败文件：${errs.map((e) => `${escHtml(e.filename)}（${escHtml(e.error)}）`).join('；')}</div>` : ''}
+    `;
+    $('modal-foot').innerHTML = `<button class="btn btn-dark" onclick="closeModal()">查看正文</button>`;
+    openModal();
+  }
+
+  /* ==================== PROJECT MEDIA ASSET LIBRARY (v1.2.0) ==================== */
+
+  async function fetchMediaAssets() {
+    if (!STATE.projectId) return [];
+    try {
+      const res = await apiFetch(projApi('media'));
+      STATE.mediaAssets = (res && Array.isArray(res.assets)) ? res.assets : [];
+      renderMediaAssetsPanel();
+      return STATE.mediaAssets;
+    } catch (_) {
+      STATE.mediaAssets = [];
+      renderMediaAssetsPanel();
+      return [];
+    }
+  }
+
+  function renderMediaAssetsPanel() {
+    const cntEl = $('media-assets-count');
+    const root = $('media-assets-root');
+    const assets = Array.isArray(STATE.mediaAssets) ? STATE.mediaAssets : [];
+    if (cntEl) cntEl.textContent = String(assets.length);
+    if (!root) return;
+    if (!assets.length) {
+      root.innerHTML = `<div class="media-empty">暂无图件。上传设计院方案 (.docx) 可自动抽取附图，或点右上角手动上传图纸。</div>`;
+      return;
+    }
+    root.innerHTML = assets.map((a) => {
+      const label = a.fig_no ? `${a.fig_no} ${a.caption || ''}` : (a.caption || '工程附图');
+      return `
+        <div class="media-card" title="${escAttr(label)}">
+          <img class="media-thumb" src="${escAttr(a.url || '')}" alt="${escAttr(label)}" loading="lazy" onclick="previewMediaAsset('${escAttr(a.id)}')" />
+          <div class="media-card-meta">
+            <div class="media-card-name">${escHtml(a.fig_no || '附图')}</div>
+            <div class="media-card-cap">${escHtml(a.caption || '未命名图件')}</div>
+          </div>
+          <div class="media-card-actions">
+            <button type="button" class="btn btn-xs" onclick="insertMediaAssetToChapter('${escAttr(a.id)}')">插图</button>
+            <button type="button" class="btn btn-xs" onclick="deleteMediaAssetItem('${escAttr(a.id)}','${escJsArg(label)}',event)" title="删除图件">${uiIco('trash', 'ui-ico-xs')}</button>
+          </div>
+        </div>`;
+    }).join('');
+  }
+
+  function triggerMediaUpload() {
+    const inp = $('media-file-input');
+    if (inp) { inp.value = ''; inp.click(); }
+  }
+
+  async function handleMediaFileSelected(input) {
+    const file = input && input.files && input.files[0];
+    if (!file || !STATE.projectId) return;
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      fd.append('target_chapter', STATE.activeChapterId || 'ch05');
+      fd.append('caption', file.name.replace(/\.[^.]+$/, ''));
+      const res = await fetch(projApi('media/upload'), { method: 'POST', body: fd });
+      const payload = await res.json();
+      if (!res.ok) throw new Error((payload && (payload.error || payload.message)) || `HTTP ${res.status}`);
+      await fetchMediaAssets();
+      toast('已上传图件至项目图件资产库');
+    } catch (err) {
+      toast(`上传图件失败：${err.message}`, 3500);
+    }
+  }
+
+  function previewMediaAsset(assetId) {
+    const a = (STATE.mediaAssets || []).find((x) => x.id === assetId);
+    if (!a) return;
+    const label = a.fig_no ? `${a.fig_no} ${a.caption || ''}` : (a.caption || '工程附图');
+    $('modal-title').textContent = label;
+    $('modal-body').innerHTML = `
+      <div style="text-align:center;">
+        <img src="${escAttr(a.url || '')}" alt="${escAttr(label)}" style="max-width:100%;max-height:62vh;border-radius:8px;border:1px solid var(--glass-border-strong);" />
+        <div style="margin-top:8px;font-size:12px;color:var(--ink-3);">归属章节：${escHtml(a.target_chapter || 'ch05')} · 尺寸：${a.width || '-'} × ${a.height || '-'} px</div>
+      </div>`;
+    $('modal-foot').innerHTML = `
+      <button class="btn" onclick="closeModal()">关闭</button>
+      <button class="btn btn-dark" onclick="closeModal();insertMediaAssetToChapter('${escAttr(a.id)}')">插入当前章节</button>`;
+    openModal();
+  }
+
+  async function insertMediaAssetToChapter(assetId) {
+    if (!STATE.projectId) return;
+    try {
+      const res = await apiFetch(projApi(`media/${encodeURIComponent(assetId)}/insert`), {
+        method: 'POST',
+        body: { chapter_id: STATE.activeChapterId || 'ch05', block_id: STATE.activeBlockId || '' },
+      });
+      await loadChapter(res.chapter_id || STATE.activeChapterId || 'ch05');
+      toast(res.locked_protected ? '目标段已锁定，已生成插图修订建议卡' : '已将工程附图插入当前章节');
+    } catch (err) {
+      toast(`插图失败：${err.message}`, 3500);
+    }
+  }
+
+  async function deleteMediaAssetItem(assetId, label, ev) {
+    if (ev && ev.stopPropagation) ev.stopPropagation();
+    armOrExecuteDelete(`media:${assetId}`, label || assetId, async () => {
+      try {
+        await apiFetch(projApi(`media/${encodeURIComponent(assetId)}`), { method: 'DELETE' });
+        await fetchMediaAssets();
+        toast('已删除图件');
+      } catch (err) {
+        toast(`删除图件失败：${err.message}`, 3500);
+      }
+    }, renderMediaAssetsPanel);
   }
 
   /* ==================== APPLE GLASS UPLOAD & PARSE PROGRESS MODAL ==================== */
@@ -15576,6 +15783,13 @@
     handlePrecedentBindingChange,
     triggerPrecedentDocxUpload,
     handlePrecedentDocxSelected,
+    setUploadImportMode,
+    fetchMediaAssets,
+    triggerMediaUpload,
+    handleMediaFileSelected,
+    previewMediaAsset,
+    insertMediaAssetToChapter,
+    deleteMediaAssetItem,
   });
 
   document.addEventListener('DOMContentLoaded', initApp);

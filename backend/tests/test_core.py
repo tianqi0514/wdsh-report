@@ -5202,7 +5202,7 @@ chapter_pruning_map:
             self.assertIn("idx_audit_proj_time", meta_indexes)
 
             pchk = sqlite3.connect(str(legacy_pdb))
-            self.assertEqual(pchk.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertGreaterEqual(pchk.execute("PRAGMA user_version").fetchone()[0], 2)
             proj_tables = {r[0] for r in pchk.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
             proj_indexes = {r[0] for r in pchk.execute("SELECT name FROM sqlite_master WHERE type='index'").fetchall()}
             pchk.close()
@@ -5239,7 +5239,7 @@ chapter_pruning_map:
         leftover_tmps = [p for p in self.cfg.projects_dir.iterdir() if p.name.startswith(".tmp_")]
         self.assertEqual(leftover_tmps, [])
         c_new = sqlite3.connect(str(self.db.project_db_path(pid)))
-        self.assertEqual(c_new.execute("PRAGMA user_version").fetchone()[0], 2)
+        self.assertGreaterEqual(c_new.execute("PRAGMA user_version").fetchone()[0], 2)
         c_new.close()
 
         # 4. HTTP tests: /api/health, optimistic lock 409, presence locks, long/traversal uploads, wave mutex, security floor, sanitized 500

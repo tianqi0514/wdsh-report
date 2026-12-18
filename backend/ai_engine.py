@@ -9170,8 +9170,14 @@ class AIEngine:
             + "；".join(f"{k}→{v[0]}" for k, v in list(superseded_map.items())[:8])
         )
 
-        locked_blocks = [b for b in existing_blocks if b.get("locked")]
-        unlocked_blocks = [b for b in existing_blocks if not b.get("locked")]
+        locked_blocks = [
+            b for b in existing_blocks
+            if b.get("locked") or str(b.get("source_kind") or "") == "input"
+        ]
+        unlocked_blocks = [
+            b for b in existing_blocks
+            if not b.get("locked") and str(b.get("source_kind") or "") != "input"
+        ]
 
         if locked_blocks:
             locked_lines = []

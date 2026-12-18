@@ -48,6 +48,8 @@ from . import pack_registry
 from . import provenance as provenance_mod
 from . import ref_engine
 from . import schemes as schemes_mod
+from . import standard_extractor
+from . import verbatim_ingest
 from . import verify as verify_mod
 from .config import WorkbenchConfig, load_config
 from .db import (
@@ -686,6 +688,221 @@ class WorkbenchApp:
         if not proj:
             raise APIError(f"项目不存在: {project_id}", status=404, code="PROJECT_NOT_FOUND")
         return proj
+
+    def _intake_verbatim_docx(
+        self,
+        project_id: str,
+        filename: str,
+        file_bytes: bytes,
+        folder_cat: str = "方案设计提资",
+        default_chapter: str = "ch05",
+    ) -> Dict[str, Any]:
+        """Losslessly assemble a design-institute .docx (prose + complex tables + drawings) into project blocks."""
+        self._require_project(project_id)
+        clean_filename, safe_name = _sanitize_upload_filename(filename)
+        if Path(clean_filename).suffix.lower() != ".docx":
+            raise APIError("设计院方案原文直嵌当前仅支持 .docx 文件", status=400, code="INVALID_FILE_TYPE")
+        try:
+            doc_parser.validate_uploaded_file(clean_filename, file_bytes)
+            bundle = verbatim_ingest.extract_docx_verbatim_bundle(
+                file_bytes,
+                filename=clean_filename,
+                default_chapter=default_chapter or "ch05",
+            )
+        except ValueError as exc:
+            raise APIError(str(exc), status=400, code="INVALID_DOCUMENT")
+
+        # 1. Persist original file & project_files row
+        uploads_dir = self.db.project_uploads_dir(project_id)
+        fid = make_id("file")
+        stored_path = uploads_dir / f"{fid}_{safe_name}"
+        stored_path.write_bytes(file_bytes)
+        sha = doc_parser.compute_sha256(file_bytes)
+        file_rec = self.db.insert_file(
+            project_id,
+            {
+                "id": fid,
+                "folder_cat": folder_cat or "方案设计提资",
+                "filename": clean_filename,
+                "stored_path": str(stored_path),
+                "ext": ".docx",
+                "size_bytes": len(file_bytes),
+                "page_count": max(1, len(bundle["sections"])),
+                "sha256": sha,
+                "status": "parsed",
+                "target_scope": {"mode": "scoped", "chapters": list(dict.fromkeys(s["chapter_id"] for s in bundle["sections"])), "subsections": []},
+            },
+        )
+
+        # 2. Persist extracted embedded drawings/images into media_assets
+        media_dir = self.db.project_media_dir(project_id, create=True)
+        temp_to_asset: Dict[str, Dict[str, Any]] = {}
+        saved_assets: List[Dict[str, Any]] = []
+        existing_media_count = len(self.db.list_media_assets(project_id))
+        for i_idx, im in enumerate(bundle["images"], start=1):
+            rel_name = f"{im['temp_key']}{im['ext']}"
+            fpath = media_dir / rel_name
+            if not fpath.exists():
+                fpath.write_bytes(im["bytes"])
+            fig_no = str(im.get("fig_no") or f"附图-{existing_media_count + i_idx:02d}")
+            saved = self.db.upsert_media_asset(
+                project_id,
+                {
+                    "id": im["temp_key"],
+                    "source_file_id": fid,
+                    "asset_kind": im.get("asset_kind") or "drawing",
+                    "fig_no": fig_no,
+                    "caption": im.get("caption") or Path(im["orig_name"]).stem,
+                    "target_chapter": im.get("target_chapter") or default_chapter,
+                    "mime_type": im["mime_type"],
+                    "rel_path": rel_name,
+                    "width": im["width"],
+                    "height": im["height"],
+                    "size_bytes": im["size_bytes"],
+                    "sha256": im["sha256"],
+                },
+            )
+            temp_to_asset[im["temp_key"]] = saved
+            saved_assets.append(saved)
+
+        # 3. Light-touch slot-chip binding & atomic upsert of verbatim blocks (strictly honoring locked=1!)
+        slots_map = {s["slot_key"]: s for s in self.db.list_slots(project_id)}
+        api_prefix = f"/apps/1212zz-writing/api/projects/{project_id}"
+        assembled_blocks: List[Dict[str, Any]] = []
+        locked_suggestions: List[Dict[str, Any]] = []
+
+        # Group sections by target chapter and replace any lone default skeleton block safely
+        chapter_cache: Dict[str, List[Dict[str, Any]]] = {}
+        for sec in bundle["sections"]:
+            cid = str(sec["chapter_id"] or default_chapter)
+            if cid not in chapter_cache:
+                chapter_cache[cid] = self.db.get_chapter_blocks(project_id, cid)
+            ch_blocks = chapter_cache[cid]
+
+            raw_html = sec.get("html_content") or ""
+            calibrated_html, matched_slots = verbatim_ingest.calibrate_verbatim_html_with_slots(
+                raw_html,
+                slots_map,
+                api_base_prefix=api_prefix,
+                temp_to_asset=temp_to_asset,
+            )
+            has_conflict = bool(sec.get("table_conflicts"))
+            has_gap = bool(sec.get("missing_gaps"))
+            stage_val = "pending" if (has_conflict or has_gap) else "ready"
+            blank_meta: Optional[Dict[str, Any]] = None
+            if has_conflict:
+                c0 = sec["table_conflicts"][0]
+                blank_meta = {
+                    "kind": "table_conflict",
+                    "prompt": f"原件存在 {c0['occurrence_count']} 版同名冲突表《{c0['caption']}》，请专业人员核实裁决后再定稿。",
+                    "conflicts": sec["table_conflicts"],
+                }
+            elif has_gap:
+                g0 = sec["missing_gaps"][0]
+                blank_meta = {
+                    "kind": "design_gap",
+                    "prompt": g0["action_hint"],
+                    "gaps": sec["missing_gaps"],
+                }
+
+            sec_title = str(sec["title"] or "设计专业说明")
+            norm_title = re.sub(r"[\s·:：]+", "", sec_title).lower()
+            existing_match = next(
+                (b for b in ch_blocks if re.sub(r"[\s·:：]+", "", str(b.get("title") or "")).lower() == norm_title),
+                None,
+            )
+            if existing_match and existing_match.get("locked"):
+                sug_obj = {
+                    "id": make_id("sug_verb"),
+                    "source": "verbatim_ingest",
+                    "reason": f"设计院原件《{clean_filename}》包含同名修订内容（保留锁段原文未自动覆写）",
+                    "old_excerpt": re.sub(r"<[^>]+>", " ", existing_match.get("html_content") or "")[:200],
+                    "new_excerpt": sec.get("plain_text", "")[:220],
+                    "proposed_html": calibrated_html,
+                    "changed_slots": matched_slots,
+                    "verdict": "verbatim_patch",
+                    "created_at": utc_now(),
+                }
+                self.db.set_block_suggestion(project_id, existing_match["id"], sug_obj)
+                locked_suggestions.append({"block_id": existing_match["id"], "chapter_id": cid, "title": sec_title})
+                continue
+
+            # Deterministic id keyed by file + chapter + seq so re-uploading stays neat
+            if existing_match:
+                bid = str(existing_match["id"])
+                seq_val = int(existing_match["seq"])
+            else:
+                bid = f"verb_{cid}_{fid[-6:]}_{int(sec['seq_hint']):02d}"
+                seq_val = max((int(b.get("seq") or 0) for b in ch_blocks), default=0) + 1
+
+            saved_blk = self.db.upsert_block(
+                project_id,
+                {
+                    "id": bid,
+                    "chapter_id": cid,
+                    "seq": seq_val,
+                    "title": sec_title,
+                    "stage": stage_val,
+                    "owner": "human",
+                    "locked": False,
+                    "html_content": calibrated_html,
+                    "slot_keys": matched_slots,
+                    "blank_meta": blank_meta,
+                    "source_kind": "input",
+                    "source_file_id": fid,
+                },
+            )
+            if not existing_match:
+                ch_blocks.append(saved_blk)
+            else:
+                chapter_cache[cid] = [saved_blk if b["id"] == bid else b for b in ch_blocks]
+            assembled_blocks.append(
+                {
+                    "id": saved_blk["id"],
+                    "chapter_id": cid,
+                    "title": sec_title,
+                    "stage": stage_val,
+                    "chars": sec["char_count"],
+                    "tables_count": sec["tables_count"],
+                    "images_count": sec["images_count"],
+                    "has_conflict": has_conflict,
+                    "has_gap": has_gap,
+                }
+            )
+
+        self.db.log_decision(
+            project_id,
+            "verbatim_ingest",
+            "file",
+            fid,
+            {
+                "filename": clean_filename,
+                "sections_count": len(assembled_blocks),
+                "total_chars": bundle["total_chars"],
+                "total_tables": bundle["total_tables"],
+                "total_images": len(saved_assets),
+                "table_conflicts_count": len(bundle["table_conflicts"]),
+                "missing_gaps_count": len(bundle["missing_gaps"]),
+                "superseded_standards_count": len(bundle["superseded_standards"]),
+            },
+            actor="human",
+        )
+        return {
+            "ok": True,
+            "import_mode": "verbatim",
+            "file": file_rec,
+            "sections_assembled": len(assembled_blocks),
+            "locked_suggestions": locked_suggestions,
+            "blocks": assembled_blocks,
+            "media_assets": saved_assets,
+            "total_chars": bundle["total_chars"],
+            "total_tables": bundle["total_tables"],
+            "total_images": len(saved_assets),
+            "table_conflicts": bundle["table_conflicts"],
+            "missing_gaps": bundle["missing_gaps"],
+            "superseded_standards": bundle["superseded_standards"],
+            "chapters_touched": list(dict.fromkeys(b["chapter_id"] for b in assembled_blocks)),
+        }
 
     def _intake_single_file(
         self,
@@ -2043,6 +2260,34 @@ class WorkbenchApp:
                 status=201,
             )
 
+        if sub == "/files/upload-verbatim" and method == "POST":
+            self._require_project(pid)
+            ctype = headers.get("content-type", "")
+            folder_cat = "方案设计提资"
+            default_ch = "ch05"
+            fname = "design_spec.docx"
+            fbytes = b""
+            if "multipart/form-data" in ctype.lower():
+                fields, files_dict = _parse_multipart(ctype, body)
+                if not files_dict:
+                    raise APIError("未检测到上传的 .docx 设计方案文件", status=400, code="NO_FILE")
+                _fk, (fname, fbytes) = next(iter(files_dict.items()))
+                folder_cat = str(fields.get("folder_cat") or "方案设计提资").strip()
+                default_ch = str(fields.get("default_chapter") or "ch05").strip()
+            else:
+                data = _json_body()
+                fname = str(data.get("filename") or "design_spec.docx").strip()
+                folder_cat = str(data.get("folder_cat") or "方案设计提资").strip()
+                default_ch = str(data.get("default_chapter") or "ch05").strip()
+                if data.get("content_base64"):
+                    try:
+                        fbytes = base64.b64decode(data["content_base64"])
+                    except Exception as exc:
+                        raise APIError(f"无效的 base64 文件内容: {exc}", status=400, code="INVALID_BASE64")
+                else:
+                    raise APIError("请上传 multipart .docx 文件或提供 content_base64", status=400, code="MISSING_CONTENT")
+            return _ok(self._intake_verbatim_docx(pid, fname, fbytes, folder_cat=folder_cat, default_chapter=default_ch), status=201)
+
         if sub == "/files/upload" and method == "POST":
             self._require_project(pid)
             ctype = headers.get("content-type", "")
@@ -2051,6 +2296,10 @@ class WorkbenchApp:
                 if not files_dict:
                     raise APIError("未检测到上传文件字段", status=400, code="NO_FILE")
                 folder_cat = fields.get("folder_cat") or "方案设计提资"
+                import_mode = str(fields.get("import_mode") or "extract").strip().lower()
+                if import_mode == "verbatim":
+                    _fk, (fname, fbytes) = next(iter(files_dict.items()))
+                    return _ok(self._intake_verbatim_docx(pid, fname, fbytes, folder_cat=folder_cat), status=201)
                 scope = normalize_target_scope(fields.get("target_scope"))
                 results = []
                 for _field_name, (fname, fbytes) in files_dict.items():
@@ -2405,6 +2654,179 @@ class WorkbenchApp:
                     "Content-Disposition": _build_content_disposition(f"{meta['id']}_{meta['title']}.png", f"{meta['id']}.png").replace("attachment;", "inline;"),
                 },
             )
+
+        # ---- PROJECT MEDIA ASSET LIBRARY (v1.2.0 工程图件资产库) ----
+        if sub == "/media" and method == "GET":
+            self._require_project(pid)
+            ch_filter = (query.get("chapter_id", [""])[0] or "").strip() or None
+            assets = self.db.list_media_assets(pid, chapter_id=ch_filter)
+            for a in assets:
+                a["url"] = f"/apps/1212zz-writing/api/projects/{pid}/media/{a['id']}/raw"
+            return _ok({"assets": assets, "count": len(assets)})
+
+        if sub == "/media/upload" and method == "POST":
+            self._require_project(pid)
+            ctype = headers.get("content-type", "")
+            caption_in = ""
+            fig_no_in = ""
+            target_ch = "ch05"
+            asset_kind = "drawing"
+            fname = "drawing.png"
+            fbytes = b""
+            if "multipart/form-data" in ctype.lower():
+                fields, files_dict = _parse_multipart(ctype, body)
+                if not files_dict:
+                    raise APIError("未检测到上传图片文件", status=400, code="NO_FILE")
+                _fk, (fname, fbytes) = next(iter(files_dict.items()))
+                caption_in = str(fields.get("caption") or "").strip()
+                fig_no_in = str(fields.get("fig_no") or "").strip()
+                target_ch = str(fields.get("target_chapter") or "ch05").strip()
+                asset_kind = str(fields.get("asset_kind") or "drawing").strip()
+            else:
+                data = _json_body()
+                fname = str(data.get("filename") or "drawing.png").strip()
+                caption_in = str(data.get("caption") or "").strip()
+                fig_no_in = str(data.get("fig_no") or "").strip()
+                target_ch = str(data.get("target_chapter") or "ch05").strip()
+                asset_kind = str(data.get("asset_kind") or "drawing").strip()
+                if data.get("content_base64"):
+                    try:
+                        fbytes = base64.b64decode(data["content_base64"])
+                    except Exception as exc:
+                        raise APIError(f"无效的 base64 图片数据: {exc}", status=400, code="INVALID_BASE64")
+                else:
+                    raise APIError("缺少图片内容", status=400, code="MISSING_CONTENT")
+
+            ext = Path(fname).suffix.lower()
+            mime_map = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif"}
+            if ext not in mime_map:
+                raise APIError("仅支持 PNG / JPG / WEBP / GIF 图件文件", status=400, code="INVALID_IMAGE_TYPE")
+            if len(fbytes) > 15 * 1024 * 1024:
+                raise APIError("单张图件不能超过 15 MB", status=400, code="FILE_TOO_LARGE")
+            sha = doc_parser.compute_sha256(fbytes)
+            media_dir = self.db.project_media_dir(pid, create=True)
+            rel_name = f"img_{sha[:10]}{ext}"
+            fpath = media_dir / rel_name
+            if not fpath.exists():
+                fpath.write_bytes(fbytes)
+            w, h = verbatim_ingest._guess_image_size(fbytes)
+            existing_cnt = len(self.db.list_media_assets(pid))
+            saved = self.db.upsert_media_asset(
+                pid,
+                {
+                    "id": f"img_{sha[:10]}",
+                    "asset_kind": asset_kind if asset_kind in {"drawing", "diagram", "photo", "schematic"} else "drawing",
+                    "fig_no": fig_no_in or f"附图-{existing_cnt + 1:02d}",
+                    "caption": caption_in or Path(fname).stem,
+                    "target_chapter": target_ch or "ch05",
+                    "mime_type": mime_map[ext],
+                    "rel_path": rel_name,
+                    "width": w,
+                    "height": h,
+                    "size_bytes": len(fbytes),
+                    "sha256": sha,
+                },
+            )
+            saved["url"] = f"/apps/1212zz-writing/api/projects/{pid}/media/{saved['id']}/raw"
+            return _ok({"asset": saved}, status=201)
+
+        m_media_raw = re.match(r"^/media/([A-Za-z0-9_\-]+)/raw$", sub)
+        if m_media_raw and method == "GET":
+            self._require_project(pid)
+            aid = m_media_raw.group(1)
+            asset = self.db.get_media_asset(pid, aid)
+            if not asset:
+                raise APIError(f"图件不存在: {aid}", status=404, code="MEDIA_NOT_FOUND")
+            base_dir = self.db.project_media_dir(pid, create=False).resolve()
+            fpath = (base_dir / str(asset.get("rel_path") or "")).resolve()
+            if not str(fpath).startswith(str(base_dir)) or not fpath.is_file():
+                raise APIError("图件文件丢失", status=404, code="MEDIA_FILE_MISSING")
+            return (
+                200,
+                str(asset.get("mime_type") or "image/png"),
+                fpath.read_bytes(),
+                {"Cache-Control": "private, max-age=3600"},
+            )
+
+        m_media_ins = re.match(r"^/media/([A-Za-z0-9_\-]+)/insert$", sub)
+        if m_media_ins and method == "POST":
+            self._require_project(pid)
+            aid = m_media_ins.group(1)
+            asset = self.db.get_media_asset(pid, aid)
+            if not asset:
+                raise APIError(f"图件不存在: {aid}", status=404, code="MEDIA_NOT_FOUND")
+            data = _json_body()
+            cid = str(data.get("chapter_id") or asset.get("target_chapter") or "ch05")
+            bid = str(data.get("block_id") or "").strip()
+            cap = str(data.get("caption") or asset.get("caption") or "工程附图").strip()
+            fig_no = str(data.get("fig_no") or asset.get("fig_no") or "").strip()
+            label = f"{fig_no} {cap}".strip() if (fig_no and fig_no not in cap) else cap
+            fig_html = (
+                f'<figure class="report-figure" data-asset-id="{html_lib.escape(aid)}" data-fig-no="{html_lib.escape(fig_no)}">'
+                f'<img src="/apps/1212zz-writing/api/projects/{pid}/media/{aid}/raw" alt="{html_lib.escape(label)}" />'
+                f"<figcaption>{html_lib.escape(label)}</figcaption>"
+                f"</figure>"
+            )
+            ch_blocks = self.db.get_chapter_blocks(pid, cid)
+            target_blk = next((b for b in ch_blocks if b["id"] == bid), None) if bid else (ch_blocks[-1] if ch_blocks else None)
+            if not target_blk:
+                new_blk = self.db.upsert_block(
+                    pid,
+                    {
+                        "id": make_id(f"fig_{cid}"),
+                        "chapter_id": cid,
+                        "seq": 1,
+                        "title": label,
+                        "stage": "ready",
+                        "owner": "human",
+                        "html_content": fig_html,
+                        "source_kind": "input",
+                    },
+                )
+                return _ok({"ok": True, "locked_protected": False, "block": new_blk, "chapter_id": cid, "block_id": new_blk["id"]})
+            new_html = f"{target_blk.get('html_content') or ''}\n{fig_html}"
+            if target_blk.get("locked"):
+                sug_obj = {
+                    "id": make_id("sug_fig"),
+                    "source": "media_insert",
+                    "reason": f"插入工程附图「{label}」（目标段落已锁定，已生成建议卡）",
+                    "old_excerpt": re.sub(r"<[^>]+>", " ", target_blk.get("html_content") or "")[:160],
+                    "new_excerpt": f"拟插入附图：{label}",
+                    "proposed_html": new_html,
+                    "changed_slots": [],
+                    "verdict": "media_patch",
+                    "created_at": utc_now(),
+                }
+                self.db.set_block_suggestion(pid, target_blk["id"], sug_obj)
+                return _ok({"ok": True, "locked_protected": True, "suggestion": sug_obj, "chapter_id": cid, "block_id": target_blk["id"]})
+            updated = self.db.upsert_block(
+                pid,
+                {
+                    "id": target_blk["id"],
+                    "chapter_id": cid,
+                    "html_content": new_html,
+                    "owner": "human",
+                },
+            )
+            return _ok({"ok": True, "locked_protected": False, "block": updated, "chapter_id": cid, "block_id": updated["id"]})
+
+        m_media_item = re.match(r"^/media/([A-Za-z0-9_\-]+)$", sub)
+        if m_media_item and method == "PATCH":
+            self._require_project(pid)
+            aid = m_media_item.group(1)
+            updated = self.db.update_media_asset(pid, aid, _json_body())
+            if not updated:
+                raise APIError(f"图件不存在: {aid}", status=404, code="MEDIA_NOT_FOUND")
+            updated["url"] = f"/apps/1212zz-writing/api/projects/{pid}/media/{aid}/raw"
+            return _ok({"asset": updated})
+
+        if m_media_item and method == "DELETE":
+            self._require_project(pid)
+            aid = m_media_item.group(1)
+            removed = self.db.delete_media_asset(pid, aid)
+            if not removed:
+                raise APIError(f"图件不存在: {aid}", status=404, code="MEDIA_NOT_FOUND")
+            return _ok({"ok": True, "deleted": aid})
 
         # ---- VERSION SNAPSHOTS, DIFF & ONE-CLICK ROLLBACK ----
         if sub == "/snapshots" and method == "GET":

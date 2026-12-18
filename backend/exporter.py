@@ -200,6 +200,12 @@ class _RichHTMLDocParser(HTMLParser):
         self._current_row: List[Tuple[str, List[Tuple[str, Dict[str, Any]]], bool, int, int]] = []
         self._header_rows: List[List[Tuple[str, List[Tuple[str, Dict[str, Any]]], bool, int, int]]] = []
         self._body_rows: List[List[Tuple[str, List[Tuple[str, Dict[str, Any]]], bool, int, int]]] = []
+        # Figure / image parsing state (v1.2.0 media_assets)
+        self._in_figure: bool = False
+        self._in_figcaption: bool = False
+        self._fig_asset_id: str = ""
+        self._fig_src: str = ""
+        self._fig_caption_buf: List[str] = []
 
     def _current_style(self) -> Dict[str, Any]:
         is_chip = any(sp.get("kind") == "chip" for sp in self._span_stack)
@@ -246,6 +252,9 @@ class _RichHTMLDocParser(HTMLParser):
 
     def _append_run(self, text: str, style_override: Optional[Dict[str, Any]] = None) -> None:
         if not text:
+            return
+        if self._in_figcaption:
+            self._fig_caption_buf.append(text)
             return
         if self._in_caption:
             self._caption_buf.append(text)
@@ -485,6 +494,37 @@ class _RichHTMLDocParser(HTMLParser):
 
         attr_map = {k.lower(): (v or "") for k, v in attrs}
         cls = attr_map.get("class", "").lower()
+
+        if t == "figure":
+            self._flush_inline()
+            self._in_figure = True
+            self._in_figcaption = False
+            self._fig_asset_id = (attr_map.get("data-asset-id") or "").strip()
+            self._fig_src = ""
+            self._fig_caption_buf = []
+            return
+        if t == "figcaption" and self._in_figure:
+            self._in_figcaption = True
+            return
+        if t == "img":
+            src_u = (attr_map.get("src") or "").strip()
+            alt_u = (attr_map.get("alt") or "").strip()
+            aid_u = (attr_map.get("data-asset-id") or "").strip()
+            if not aid_u and src_u:
+                m_aid = re.search(r"/media/([A-Za-z0-9_\-]+)/raw", src_u)
+                if m_aid:
+                    aid_u = m_aid.group(1)
+            if self._in_figure:
+                if aid_u:
+                    self._fig_asset_id = aid_u
+                self._fig_src = src_u
+                if alt_u and not self._fig_caption_buf:
+                    self._fig_caption_buf.append(alt_u)
+            else:
+                self._flush_inline()
+                if aid_u or src_u:
+                    self.nodes.append({"type": "figure", "asset_id": aid_u, "src": src_u, "caption": alt_u})
+            return
 
         if t == "table":
             self._flush_inline()
@@ -727,6 +767,27 @@ class _RichHTMLDocParser(HTMLParser):
             self._skip_depth -= 1
             if self._skip_tag_stack:
                 self._skip_tag_stack.pop()
+            return
+
+        if t == "figcaption" and self._in_figure:
+            self._in_figcaption = False
+            return
+        if t == "figure" and self._in_figure:
+            cap_txt = "".join(self._fig_caption_buf).strip()
+            if self._fig_asset_id or self._fig_src:
+                self.nodes.append(
+                    {
+                        "type": "figure",
+                        "asset_id": self._fig_asset_id,
+                        "src": self._fig_src,
+                        "caption": _sanitize_export_text(cap_txt),
+                    }
+                )
+            self._in_figure = False
+            self._in_figcaption = False
+            self._fig_asset_id = ""
+            self._fig_src = ""
+            self._fig_caption_buf = []
             return
 
         if t == "table":
@@ -1020,6 +1081,53 @@ def _apply_styled_runs(
             r.font.size = Pt(default_size_pt)
 
 
+def _embed_media_asset_figure(
+    doc: Any,
+    asset: Dict[str, Any],
+    media_dir: Optional[Path],
+    caption_override: str = "",
+    head_font_ea: str = "黑体",
+    max_width_cm: float = 15.0,
+) -> bool:
+    """Embed a local project media_assets image cleanly into Word with centered caption."""
+    if not media_dir or not isinstance(asset, dict):
+        return False
+    rel = str(asset.get("rel_path") or "").strip()
+    if not rel:
+        return False
+    try:
+        base_dir = media_dir.resolve()
+        fpath = (base_dir / rel).resolve()
+        if not str(fpath).startswith(str(base_dir)) or not fpath.is_file():
+            return False
+        img_bytes = fpath.read_bytes()
+        if not img_bytes:
+            return False
+        p_img = doc.add_paragraph()
+        p_img.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        p_img.paragraph_format.first_line_indent = Cm(0)
+        p_img.paragraph_format.space_before = Pt(6)
+        p_img.paragraph_format.space_after = Pt(2)
+        run = p_img.add_run()
+        run.add_picture(io.BytesIO(img_bytes), width=Cm(max_width_cm))
+        fig_no = str(asset.get("fig_no") or "").strip()
+        cap_raw = str(caption_override or asset.get("caption") or "").strip()
+        label = f"{fig_no} {cap_raw}".strip() if (fig_no and fig_no not in cap_raw) else (cap_raw or fig_no or "工程附图")
+        p_cap = doc.add_paragraph()
+        p_cap.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        p_cap.paragraph_format.first_line_indent = Cm(0)
+        p_cap.paragraph_format.space_before = Pt(2)
+        p_cap.paragraph_format.space_after = Pt(8)
+        r_cap = p_cap.add_run(label)
+        r_cap.bold = True
+        r_cap.font.size = Pt(9.5)
+        r_cap.font.color.rgb = RGBColor(0x29, 0x46, 0x54)
+        _set_run_east_asia_font(r_cap, head_font_ea)
+        return True
+    except Exception:
+        return False
+
+
 def _render_html_block_to_docx(
     doc: Any,
     html_str: str,
@@ -1027,6 +1135,8 @@ def _render_html_block_to_docx(
     chapter_num: Optional[int] = None,
     table_counter: Optional[Dict[int, int]] = None,
     block_title: str = "",
+    media_map: Optional[Dict[str, Dict[str, Any]]] = None,
+    media_dir: Optional[Path] = None,
 ) -> None:
     """Render structured HTML (paragraphs, subheadings, lists, callouts, toggles, math, merged tables, SlotChips) into Word."""
     nodes = _parse_block_html_to_nodes(html_str, slots_map)
@@ -1073,6 +1183,17 @@ def _render_html_block_to_docx(
             bottom.set(qn("w:color"), "CBD5E1")
             pBdr.append(bottom)
             pPr.append(pBdr)
+            last_was_table_caption = False
+        elif ntype == "figure":
+            aid = str(node.get("asset_id") or "")
+            cap = str(node.get("caption") or "")
+            asset_obj = (media_map or {}).get(aid) if aid else None
+            if asset_obj and _embed_media_asset_figure(doc, asset_obj, media_dir, caption_override=cap):
+                pass
+            elif cap:
+                p_ph = doc.add_paragraph(f"【图件占位：{cap}】")
+                p_ph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                p_ph.paragraph_format.first_line_indent = Cm(0)
             last_was_table_caption = False
         elif ntype == "table":
             headers = node.get("headers") or []
@@ -2129,6 +2250,8 @@ def _add_approval_chapters_11_to_13(
     files: List[Dict[str, Any]],
     existing_body_html: str,
     head_font_ea: str = "黑体",
+    media_assets: Optional[List[Dict[str, Any]]] = None,
+    media_dir: Optional[Path] = None,
 ) -> None:
     """Append standard government-approval structural chapters 11 (附表), 12 (附图), 13 (附件)."""
     # ===== 第11章 附表 =====
@@ -2226,6 +2349,16 @@ def _add_approval_chapters_11_to_13(
         )
         seq += 1
 
+    assets_list = list(media_assets or [])
+    for ma in assets_list:
+        fig_no_a = str(ma.get("fig_no") or f"附图-{seq:02d}")
+        fig_cap_a = str(ma.get("caption") or "工程示意图")
+        kind_cn = {"drawing": "工程图纸", "diagram": "系统原理/流线图", "photo": "现状照片", "schematic": "分析示意图"}.get(
+            str(ma.get("asset_kind") or "drawing"), "工程附图"
+        )
+        fig_rows.append([str(seq), fig_no_a, fig_cap_a, kind_cn, "已入库并自动装订"])
+        seq += 1
+
     std_drawings = [
         ("附图-01", "项目区域位置图", ("区位", "位置图")),
         ("附图-02", "总平面布置图（含日照分析与消防车道）", ("总平面", "总图")),
@@ -2236,6 +2369,9 @@ def _add_approval_chapters_11_to_13(
         ("附图-07", "室外管线综合及竖向设计示意图", ("管线", "竖向")),
     ]
     for fig_no, fig_name, kw_tuple in std_drawings:
+        has_asset = any(any(kw in str(ma.get("caption") or "") for kw in kw_tuple) for ma in assets_list)
+        if has_asset:
+            continue
         matched_file = next(
             (
                 str(f.get("filename") or "")
@@ -2248,6 +2384,13 @@ def _add_approval_chapters_11_to_13(
         fig_rows.append([str(seq), fig_no, fig_name, "报批标准建筑/工程附图位", status_str])
         seq += 1
     _add_styled_table(doc, ["序号", "图号", "附图名称", "图纸类别", "编制 / 装订状态"], fig_rows)
+
+    if assets_list and media_dir:
+        for idx_a, ma in enumerate(assets_list, start=1):
+            fig_no_a = str(ma.get("fig_no") or f"附图-{idx_a:02d}")
+            cap_a = str(ma.get("caption") or "工程附图")
+            doc.add_heading(f"{fig_no_a} {cap_a}", level=2)
+            _embed_media_asset_figure(doc, ma, media_dir, caption_override=cap_a, head_font_ea=head_font_ea, max_width_cm=15.2)
 
     # ===== 第13章 附件 =====
     doc.add_page_break()
@@ -2347,6 +2490,14 @@ def build_report_docx(
     except Exception:
         charts_list = []
     charts_by_id = {c["id"]: c for c in charts_list}
+
+    try:
+        export_media_assets = db.list_media_assets(project_id) if hasattr(db, "list_media_assets") else []
+        export_media_dir = db.project_media_dir(project_id, create=False) if hasattr(db, "project_media_dir") else None
+    except Exception:
+        export_media_assets = []
+        export_media_dir = None
+    export_media_map = {str(ma.get("id")): ma for ma in export_media_assets if ma.get("id")}
 
     # ===== COVER PAGE =====
     if export_settings.get("project_code"):
@@ -2527,6 +2678,8 @@ def build_report_docx(
                     chapter_num=ch_num,
                     table_counter=table_counter,
                     block_title=title_clean,
+                    media_map=export_media_map,
+                    media_dir=export_media_dir,
                 )
 
                 # Capture zero-intrusion export snapshot entry for anti-WPS external Word roundtrip
@@ -2617,6 +2770,8 @@ def build_report_docx(
         files=files,
         existing_body_html=existing_body_html,
         head_font_ea=head_font_ea,
+        media_assets=export_media_assets,
+        media_dir=export_media_dir,
     )
 
     # ===== APPENDIX: FULL SLOT REGISTRY & SENSITIVITY =====

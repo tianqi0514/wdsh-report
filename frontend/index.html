@@ -220,6 +220,14 @@
         </div>
         <input type="file" id="project-file-input" multiple accept=".pdf,.docx,.xlsx,.md,.txt,.zip" style="display:none;" onchange="handleProjectFilesSelected(this)" />
         <div id="file-tree-root"></div>
+        <div class="media-panel" id="media-assets-panel">
+          <div class="media-panel-head">
+            <span class="media-panel-title">图件资产库 <span class="pill neutral" id="media-assets-count">0</span></span>
+            <button type="button" class="btn btn-xs" onclick="triggerMediaUpload()" title="上传区位图、总平面图、效果图或原理图">上传图纸</button>
+          </div>
+          <input type="file" id="media-file-input" accept=".png,.jpg,.jpeg,.webp,.gif" style="display:none;" onchange="handleMediaFileSelected(this)" />
+          <div id="media-assets-root" class="media-grid"></div>
+        </div>
       </div>
 
       <div class="rail-footer">
