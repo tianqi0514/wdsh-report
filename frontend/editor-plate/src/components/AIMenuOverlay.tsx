@@ -22,11 +22,11 @@ interface AIMenuOverlayProps {
 }
 
 const PRESETS: Array<{ label: string; tool: PlateAiTool; prompt: string }> = [
-  { label: '✨ 专业续写', tool: 'generate', prompt: '紧接当前段落继续专业续写一段政府投资可研论证，严格复用本项目真实参数，不编造任何数值。' },
-  { label: '📝 专业润色', tool: 'edit', prompt: '按政府投资可研报批公文风格专业润色本段表述，保留全部数值芯片与规范引用不变。' },
-  { label: '📐 按强条补强', tool: 'edit', prompt: '结合本项目已采纳的国家强制性规范与地方优先条款，补强本段的合规论证与定量对标结论。' },
-  { label: '✂️ 精炼压缩', tool: 'edit', prompt: '保留所有核心指标、数值与规范条款，将本段压缩精炼为紧凑的报批汇报口径。' },
-  { label: '💬 AI 审校批注', tool: 'comment', prompt: '以资深可研评审专家视角审校本段，指出合规风险、数据遗漏或可加强之处（输出简明评审意见）。' },
+  { label: '专业续写', tool: 'generate', prompt: '紧接当前段落继续专业续写一段政府投资可研论证，严格复用本项目真实参数，不编造任何数值。' },
+  { label: '专业润色', tool: 'edit', prompt: '按政府投资可研报批公文风格专业润色本段表述，保留全部数值芯片与规范引用不变。' },
+  { label: '按强条补强', tool: 'edit', prompt: '结合本项目已采纳的国家强制性规范与地方优先条款，补强本段的合规论证与定量对标结论。' },
+  { label: '精炼压缩', tool: 'edit', prompt: '保留所有核心指标、数值与规范条款，将本段压缩精炼为紧凑的报批汇报口径。' },
+  { label: 'AI 审校批注', tool: 'comment', prompt: '以资深可研评审专家视角审校本段，指出合规风险、数据遗漏或可加强之处（输出简明评审意见）。' },
 ];
 
 function extractTextFromMessage(msg: any): string {
@@ -322,7 +322,7 @@ export function AIMenuOverlay({
               },
             ],
           });
-          callbacks.onNotify?.('✓ AI 审校批注已写入本段行内讨论线程');
+          callbacks.onNotify?.('AI 审校批注已写入本段行内讨论线程');
         }
       } else if (part.type === 'data-table' && part.data) {
         setAiTableData((prev: any) => {
@@ -475,7 +475,7 @@ export function AIMenuOverlay({
   const handleAccept = () => {
     if (!effectiveOutput) return;
     if (locked) {
-      callbacks.onNotify?.('🔒 该段落处于人工锁定态，AI 修改已作为非破坏性修订建议卡挂载，请点击段顶建议卡确认。', 4200);
+      callbacks.onNotify?.('该段落处于人工锁定态，AI 修改已作为非破坏性修订建议卡挂载，请点击段顶建议卡确认。', 4200);
       handleReject();
       return;
     }
@@ -493,10 +493,10 @@ export function AIMenuOverlay({
     if (streamToolName === 'generate') {
       const merged = [...(editor?.children || []), ...parsedNodes];
       onCommitEdit(merged);
-      callbacks.onNotify?.('✓ 已将 DeepSeek 生成内容插入本段（支持 ⌘Z 撤销）');
+      callbacks.onNotify?.('已将 DeepSeek 生成内容插入本段（支持 ⌘Z 撤销）');
     } else {
       onCommitEdit(parsedNodes);
-      callbacks.onNotify?.('✓ 已接受 DeepSeek 修订并实时落库（支持 ⌘Z 撤销）');
+      callbacks.onNotify?.('已接受 DeepSeek 修订并实时落库（支持 ⌘Z 撤销）');
     }
     chat.setMessages([]);
     setNormalizedData(null);
@@ -510,7 +510,7 @@ export function AIMenuOverlay({
     if (!tableHtml && !cellContent) return;
 
     if (locked || lockedSugData) {
-      callbacks.onNotify?.('🔒 该段落处于人工锁定态，表格修订已作为修订建议卡挂载，请点击段顶建议卡确认。', 4200);
+      callbacks.onNotify?.('该段落处于人工锁定态，表格修订已作为修订建议卡挂载，请点击段顶建议卡确认。', 4200);
       onClose();
       return;
     }
@@ -529,7 +529,7 @@ export function AIMenuOverlay({
           ? [...clonedChildren.slice(0, tblIdx), ...parsed, ...clonedChildren.slice(tblIdx + 1)]
           : [...clonedChildren, ...parsed];
       onCommitEdit(nextNodes);
-      callbacks.onNotify?.('✓ 已将 DeepSeek 表格修订应用到正文表格（支持 ⌘Z 撤销）');
+      callbacks.onNotify?.('已将 DeepSeek 表格修订应用到正文表格（支持 ⌘Z 撤销）');
       chat.setMessages([]);
       setAiTableData(null);
       onClose();
@@ -591,7 +591,7 @@ export function AIMenuOverlay({
             children: cellBlocks.length ? cellBlocks : [{ type: NODE_TYPES.p, children: [{ text: cellContent }] }],
           };
           onCommitEdit(clonedChildren);
-          callbacks.onNotify?.(`✓ 已将 AI 建议写入第 ${targetRow + 1} 行第 ${targetCol + 1} 列单元格（支持 ⌘Z 撤销）`);
+          callbacks.onNotify?.(`已将 AI 建议写入第 ${targetRow + 1} 行第 ${targetCol + 1} 列单元格（支持 ⌘Z 撤销）`);
           chat.setMessages([]);
           setAiTableData(null);
           onClose();
@@ -603,7 +603,7 @@ export function AIMenuOverlay({
     // Fallback if block currently has no table node
     const parsedFallback = deserializeHtmlToPlate(`<p>${cellContent}</p>`);
     onCommitEdit([...clonedChildren, ...parsedFallback]);
-    callbacks.onNotify?.('✓ 当前段暂无表格，已将建议作为新段落插入（支持 ⌘Z 撤销）');
+    callbacks.onNotify?.('当前段暂无表格，已将建议作为新段落插入（支持 ⌘Z 撤销）');
     chat.setMessages([]);
     setAiTableData(null);
     onClose();
@@ -715,11 +715,11 @@ export function AIMenuOverlay({
         </div>
       )}
 
-      {errText && <div className="plate-ai-error">⚠ {errText}</div>}
+      {errText && <div className="plate-ai-error"><ShieldAlert size={13} style={{ flexShrink: 0 }} /> {errText}</div>}
 
       {aiCommentData && aiCommentData.comment && (
         <div className="plate-ai-comment-box">
-          <strong>💬 DeepSeek 专家审校意见：</strong>
+          <strong><MessageSquare size={12} style={{ verticalAlign: -2, marginRight: 4 }} />DeepSeek 专家审校意见：</strong>
           <div>{aiCommentData.comment.comment || aiCommentData.comment.text}</div>
         </div>
       )}
@@ -727,7 +727,7 @@ export function AIMenuOverlay({
       {aiTableData && (aiTableData.cellUpdate || aiTableData.tableHtml) && (
         <div className="plate-ai-comment-box plate-ai-table-box">
           <strong>
-            📊 表格更新建议
+            <TableIcon size={12} style={{ verticalAlign: -2, marginRight: 4 }} />表格更新建议
             {typeof aiTableData.cellUpdate?.row === 'number' && typeof aiTableData.cellUpdate?.col === 'number'
               ? `（第 ${aiTableData.cellUpdate.row + 1} 行 · 第 ${aiTableData.cellUpdate.col + 1} 列）`
               : ''}
@@ -743,7 +743,7 @@ export function AIMenuOverlay({
             <div className="plate-ai-actions" style={{ marginTop: 8 }}>
               {locked || lockedSugData ? (
                 <span className="plate-ai-lock-note">
-                  🔒 人工锁保护：已同步生成表格修订建议卡（原文未被自动覆写）
+                  人工锁保护：已同步生成表格修订建议卡（原文未被自动覆写）
                 </span>
               ) : (
                 <button type="button" className="plate-ai-accept" onClick={handleApplyTableUpdate}>
@@ -799,7 +799,7 @@ export function AIMenuOverlay({
             <div className="plate-ai-actions">
               {locked || lockedSugData ? (
                 <span className="plate-ai-lock-note">
-                  🔒 人工锁保护：已同步生成段顶修订建议卡（原文未被自动覆写）
+                  人工锁保护：已同步生成段顶修订建议卡（原文未被自动覆写）
                 </span>
               ) : (
                 <button type="button" className="plate-ai-accept" onClick={handleAccept}>

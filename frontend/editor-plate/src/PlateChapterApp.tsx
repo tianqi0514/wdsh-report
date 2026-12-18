@@ -152,7 +152,7 @@ export function PlateChapterApp({
       })
       .catch(() => {
         if (!cancelled) {
-          callbacksRef.current.onNotify?.('⚠ 加载行内批注失败，请检查网络连接', 3000);
+          callbacksRef.current.onNotify?.('加载行内批注失败，请检查网络连接', 3000);
         }
       });
     return () => {
@@ -193,7 +193,7 @@ export function PlateChapterApp({
         .catch((err) => {
           setDiscussions((prev) => prev.filter((x) => x.id !== d.id));
           if (err?.message !== 'AUTH_EXPIRED') {
-            callbacksRef.current.onNotify?.('⚠ 保存行内批注失败，已回滚，请重试', 3500);
+            callbacksRef.current.onNotify?.('保存行内批注失败，已回滚，请重试', 3500);
           }
         });
     },
@@ -240,7 +240,7 @@ export function PlateChapterApp({
             )
           );
           if (err?.message !== 'AUTH_EXPIRED') {
-            callbacksRef.current.onNotify?.('⚠ 发送批注回复失败，已回滚，请重试', 3500);
+            callbacksRef.current.onNotify?.('发送批注回复失败，已回滚，请重试', 3500);
           }
         });
     },
@@ -266,7 +266,7 @@ export function PlateChapterApp({
         .catch((err) => {
           setDiscussions((prev) => prev.map((d) => (d.id === discId ? { ...d, resolved: false } : d)));
           if (err?.message !== 'AUTH_EXPIRED') {
-            callbacksRef.current.onNotify?.('⚠ 标记批注解决失败，已回滚，请重试', 3500);
+            callbacksRef.current.onNotify?.('标记批注解决失败，已回滚，请重试', 3500);
           }
         });
     },
@@ -303,7 +303,7 @@ export function PlateChapterApp({
             setDiscussions((prev) => (prev.some((x) => x.id === restore.id) ? prev : [restore, ...prev]));
           }
           if (err?.message !== 'AUTH_EXPIRED') {
-            callbacksRef.current.onNotify?.('⚠ 删除行内批注失败，已回滚，请重试', 3500);
+            callbacksRef.current.onNotify?.('删除行内批注失败，已回滚，请重试', 3500);
           }
         });
     },

@@ -56,7 +56,7 @@
     provenance: null,
     provActiveCat: null,     // fact | formula | constraint | other
     provHistoryStack: [],
-    stdLensBlocks: null,     // Set<block_id> when highlighting affected_blocks from 📏 约束
+    stdLensBlocks: null,     // Set<block_id> when highlighting affected_blocks from 约束
     scopeOptions: null,
     uploadDraft: null,
     isBatchLocking: false,
@@ -177,6 +177,49 @@
 
   function escJsArg(str) {
     return escHtml(String(str ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r?\n/g, ' '));
+  }
+
+  const UI_ICO_PATHS = {
+    lock: '<rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5.2a2.5 2.5 0 015 0V7"/>',
+    unlock: '<rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5.2a2.5 2.5 0 014.6-1.3"/>',
+    shield: '<path d="M8 2.2l4.8 1.8v3.7c0 3-2 5.2-4.8 6.1-2.8-.9-4.8-3.1-4.8-6.1V4L8 2.2z"/>',
+    alert: '<path d="M8 2.4L14 13.2H2L8 2.4z"/><path d="M8 6.4v3.2M8 11.4h.01"/>',
+    sparkle: '<path d="M8 2l1.4 4.1L13.5 7.5 9.4 8.9 8 13l-1.4-4.1L2.5 7.5l4.1-1.4L8 2z"/>',
+    file: '<path d="M4 2h5l3 3v9H4V2z"/><path d="M9 2v3h3"/><path d="M6 8h4M6 10.5h4"/>',
+    formula: '<path d="M3.5 3.5h9l-4.5 4.5 4.5 4.5h-9"/>',
+    ruler: '<path d="M2.5 5.5h11v5h-11zM5.5 5.5v2M8 5.5v3M10.5 5.5v2"/>',
+    note: '<rect x="3" y="2.5" width="10" height="11" rx="1.5"/><path d="M5.5 6h5M5.5 8.5h5M5.5 11h3"/>',
+    chart: '<rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/><path d="M5.5 10.5V8M8 10.5V5.5M10.5 10.5V7"/>',
+    compass: '<circle cx="8" cy="8" r="5.5"/><path d="M10.2 5.8L7.2 7.2 5.8 10.2 8.8 8.8z"/>',
+    folder: '<path d="M2.5 4.5h4l1.5 1.5h5.5v6.5h-11V4.5z"/>',
+    'folder-open': '<path d="M2.5 4.5h4l1.5 1.5h5.5v2H3.8l-1.3 4.5V4.5z"/><path d="M3.8 8h9.7l-1.2 4.5H2.5L3.8 8z"/>',
+    trash: '<path d="M3.5 4.5h9M6 4.5V3h4v1.5M5 4.5l.6 8.5h4.8l.6-8.5"/>',
+    search: '<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/>',
+    box: '<path d="M3 4.5l5-2 5 2v7l-5 2-5-2v-7z"/><path d="M3 4.5l5 2 5-2M8 6.5v7"/>',
+    stop: '<rect x="4" y="4" width="8" height="8" rx="1.2" fill="currentColor"/>',
+    camera: '<rect x="2.5" y="4.5" width="11" height="8" rx="1.5"/><circle cx="8" cy="8.5" r="2"/><path d="M5.5 4.5l1-1.5h3l1 1.5"/>',
+    bolt: '<path d="M9 2L4 9h4l-1 5 5-7H8l1-5z"/>',
+    clock: '<circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.2l2.2 1.3"/>',
+    edit: '<path d="M11 2.8l2.2 2.2-7.2 7.2-2.8.6.6-2.8L11 2.8z"/>',
+    check: '<path d="M3.5 8.2l3 3 6-6.2"/>',
+    globe: '<circle cx="8" cy="8" r="5.5"/><path d="M2.8 8h10.4M8 2.5c1.6 1.5 1.6 9.5 0 11M8 2.5c-1.6 1.5-1.6 9.5 0 11"/>',
+    target: '<circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="2.2"/>',
+    scale: '<path d="M8 3v10M4 5.5h8M4 5.5l-1.5 3.5h3L4 5.5zM12 5.5l-1.5 3.5h3L12 5.5zM5.5 13h5"/>',
+    star: '<path d="M8 2.5l1.7 3.5 3.8.5-2.8 2.7.7 3.8L8 11.2 4.6 13l.7-3.8-2.8-2.7 3.8-.5L8 2.5z"/>',
+    'star-fill': '<path d="M8 2.5l1.7 3.5 3.8.5-2.8 2.7.7 3.8L8 11.2 4.6 13l.7-3.8-2.8-2.7 3.8-.5L8 2.5z" fill="currentColor"/>',
+    link: '<path d="M6.8 9.2l2.4-2.4M5.6 10.4a2.5 2.5 0 010-3.5l1.2-1.2a2.5 2.5 0 013.5 0M10.4 5.6a2.5 2.5 0 010 3.5l-1.2 1.2a2.5 2.5 0 01-3.5 0"/>',
+    book: '<path d="M3 3.2h4.2A1.8 1.8 0 019 5v8.2a1.4 1.4 0 00-1.4-1.2H3V3.2zM13 3.2H8.8A1.8 1.8 0 007 5v8.2a1.4 1.4 0 011.4-1.2H13V3.2z"/>',
+    download: '<path d="M8 2.5v7.5m0 0L5.2 7.2M8 10l2.8-2.8M3 12.5h10"/>',
+  };
+
+  function uiIco(name, cls = '') {
+    const body = UI_ICO_PATHS[name] || UI_ICO_PATHS.file;
+    const extra = cls ? ` ${cls}` : '';
+    return `<svg class="ui-ico${extra}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+  }
+
+  function statusDot(cls = 'ready') {
+    return `<span class="status-dot ${escAttr(cls)}" aria-hidden="true"></span>`;
   }
 
   function formatNum(val) {
@@ -313,7 +356,7 @@
   function handleAuthExpired() {
     if (STATE.authExpiredRedirecting) return;
     STATE.authExpiredRedirecting = true;
-    toast('🔒 登录会话已过期，正在跳转登录页…', 4000);
+    toast('登录会话已过期，正在跳转登录页…', 4000);
     let nextPath = '/';
     try {
       const topLoc = (window.top && window.top.location) ? window.top.location : window.location;
@@ -588,7 +631,7 @@
     const t = formatShortTime(draft.saved_at);
     return `
       <div class="local-draft-banner" id="draft-banner-${escAttr(block.id)}" contenteditable="false" onclick="event.stopPropagation()">
-        <span>💾 检测到上次未同步的本地草稿${t ? `（${escHtml(t)}）` : ''}，可一键恢复并保存</span>
+        <span>检测到上次未同步的本地草稿${t ? `（${escHtml(t)}）` : ''}，可一键恢复并保存</span>
         <span class="local-draft-banner-actions">
           <button type="button" class="btn btn-xs btn-slate" onclick="restoreLocalBlockDraft('${escJsArg(block.id)}')">恢复草稿</button>
           <button type="button" class="btn btn-xs" onclick="dismissLocalBlockDraft('${escJsArg(block.id)}')">丢弃</button>
@@ -618,7 +661,7 @@
       STATE.dirtySnapshots[blockId] = draft.html;
       renderSaveRetryBar();
       renderEditor();
-      toast('✓ 已恢复本地草稿并同步保存');
+      toast('已恢复本地草稿并同步保存');
     } catch (err) {
       if (isVersionConflictError(err)) {
         openConflictMergeModal({
@@ -656,7 +699,7 @@
     const names = entries.slice(0, 2).map(([, it]) => it.title || '正文段落').join('、');
     bar.style.display = 'flex';
     bar.innerHTML = `
-      <span>⚠ 有 <strong>${entries.length}</strong> 个段落尚未同步到服务器（${escHtml(names)}${entries.length > 2 ? ' 等' : ''}，已暂存本地防丢）</span>
+      <span>有 <strong>${entries.length}</strong> 个段落尚未同步到服务器（${escHtml(names)}${entries.length > 2 ? ' 等' : ''}，已暂存本地防丢）</span>
       <span class="save-retry-bar-actions">
         <button type="button" class="btn btn-xs btn-terra" id="btn-retry-failed-saves" onclick="retryFailedSaves()">↻ 立即重试保存</button>
       </span>`;
@@ -702,7 +745,7 @@
       }
     }
     renderSaveRetryBar();
-    if (okCnt > 0) toast(`✓ 已成功重试保存 ${okCnt} 个段落`);
+    if (okCnt > 0) toast(`已成功重试保存 ${okCnt} 个段落`);
     if (STATE.failedSaves.size > 0 && btn) {
       btn.disabled = false;
       btn.textContent = '↻ 立即重试保存';
@@ -833,7 +876,7 @@
       closeModal();
       renderSaveRetryBar();
       renderEditor();
-      toast('✓ 已按最新版本号覆盖保存您的修改');
+      toast('已按最新版本号覆盖保存您的修改');
     } catch (err) {
       if (isVersionConflictError(err)) {
         openConflictMergeModal({ ...st, payload: err.payload || {} });
@@ -866,7 +909,7 @@
     }
     STATE.conflictModalState = null;
     closeModal();
-    toast('✓ 已采纳服务器最新版本');
+    toast('已采纳服务器最新版本');
   }
 
   async function copyConflictToClipboard() {
@@ -1030,7 +1073,7 @@
     const morePill = $('more-sec-mode-pill');
     if (morePill) {
       morePill.className = `pill ${meta.pillCls}`;
-      morePill.textContent = `🛡 ${meta.label}`;
+      morePill.innerHTML = `${uiIco('shield', 'ui-ico-sm')}<span>${escHtml(meta.label)}</span>`;
     }
     const auditSub = $('more-sec-audit-sub');
     if (auditSub) {
@@ -1042,7 +1085,7 @@
     if (webBtn && !STATE.isWebSearching) {
       if (mode === 'air_gapped') {
         webBtn.disabled = true;
-        webBtn.textContent = '🛡 内网离线（禁外网）';
+        webBtn.textContent = '内网离线（禁外网）';
         webBtn.title = '当前为涉密纯内网模式，100% 物理禁用外网检索，仅使用本地三源标准包';
       } else {
         webBtn.disabled = false;
@@ -1092,7 +1135,7 @@
     $('modal-body').innerHTML = `
       <div class="exp-gate-banner" style="background:rgba(100,134,149,0.09);border-color:rgba(100,134,149,0.24);color:var(--ink);">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-          <strong>当前生效安全模式：🛡 ${escHtml(meta.label)}</strong>
+          <strong>当前生效安全模式：${escHtml(meta.label)}</strong>
           <span class="pill ${meta.pillCls}">系统安全地板：${escHtml(floorMeta.label)} · 累计审计 ${STATE.outboundAuditsCount} 条</span>
         </div>
         <div style="margin-top:4px;font-size:12px;color:var(--ink-2);">${escHtml(meta.desc)}。审计台账仅记录脱敏后的出网摘要，绝不留存未脱敏涉密明文。</div>
@@ -1241,7 +1284,7 @@
     const assertionsHtml = flipped.length ? `
       <div class="br-sec">
         <div class="br-sec-title">
-          <span>⚠ 规范强条与硬断言翻红（${flipped.length} 项）</span>
+          <span>规范强条与硬断言翻红（${flipped.length} 项）</span>
           <span class="pill err">将阻断送审清洁版导出</span>
         </div>
         <div class="br-assertions-box">
@@ -1311,7 +1354,7 @@
         </div>
         ${changedTables.length ? `
           <div class="br-chip-strip">
-            ${changedTables.map((tb) => `<span class="pill ok">📊 ${escHtml(resolveFriendlyTableLabel(tb))}</span>`).join('')}
+            ${changedTables.map((tb) => `<span class="pill ok">${escHtml(resolveFriendlyTableLabel(tb))}</span>`).join('')}
           </div>` : ''}
       </div>` : '';
 
@@ -1322,7 +1365,7 @@
           ${invClaims.map((ic) => `
             <div class="br-impact-row is-invalid">
               <div>
-                <strong>🟠 ${escHtml(resolveFriendlyBlockLabel(ic))}</strong>
+                <strong>${escHtml(resolveFriendlyBlockLabel(ic))}</strong>
                 <div style="color:var(--tone-terra-deep);margin-top:2px;">提交后将标记「论断已失效」并阻断送审导出，需按新口径重审定性结论。</div>
               </div>
               <span class="pill err">论断将失效</span>
@@ -1330,7 +1373,7 @@
           ${lockedSugs.map((ls) => `
             <div class="br-impact-row">
               <div>
-                <strong>🔒 ${escHtml(resolveFriendlyBlockLabel(ls))}</strong>
+                <strong>${escHtml(resolveFriendlyBlockLabel(ls))}</strong>
                 <div style="color:var(--ink-2);margin-top:2px;">${escHtml(ls.reason || '人工锁定段原文零覆盖，系统将自动挂载非破坏性红绿修订建议卡。')}</div>
               </div>
               <span class="pill ok">锁定保护</span>
@@ -1338,7 +1381,7 @@
           ${trigIfaces.map((ifc) => `
             <div class="br-impact-row">
               <div>
-                <strong>⚡ 跨专业接口条件单：${escHtml(ifc.title || ifc.summary || '上下游专业口径复核')}</strong>
+                <strong>跨专业接口条件单：${escHtml(ifc.title || ifc.summary || '上下游专业口径复核')}</strong>
                 <div style="color:var(--ink-2);margin-top:2px;">提交后将在统一审校台置顶提醒相关专业复核签认。</div>
               </div>
               <span class="pill warn">待专业签认</span>
@@ -1427,7 +1470,7 @@
       fetchSchemes();
       const invCnt = Array.isArray(res.invalidated_claims) ? res.invalidated_claims.length : 0;
       const sugCnt = Array.isArray(res.suggestions) ? res.suggestions.length : 0;
-      toast(`✓ 变更已原子落盘并重算全篇${invCnt ? `（${invCnt} 个论证段已标橙待重审）` : ''}${sugCnt ? `（锁定段生成 ${sugCnt} 条建议卡）` : ''}`, 4200);
+      toast(`变更已原子落盘并重算全篇${invCnt ? `（${invCnt} 个论证段已标橙待重审）` : ''}${sugCnt ? `（锁定段生成 ${sugCnt} 条建议卡）` : ''}`, 4200);
     } catch (err) {
       if (isVersionConflictError(err)) {
         STATE.pendingBlastRadius = null;
@@ -1505,9 +1548,9 @@
     return `
       <div class="claim-invalid-banner" id="claim-invalid-banner-${escAttr(block.id)}" contenteditable="false" onclick="event.stopPropagation()">
         <div class="claim-invalid-banner-text">
-          <strong>⚠ 论断已失效（阻断送审导出）：</strong>${escHtml(summaryText)}
+          <strong>论断已失效（阻断送审导出）：</strong>${escHtml(summaryText)}
         </div>
-        <button type="button" class="btn btn-xs btn-terra" id="btn-reverify-${escAttr(block.id)}" onclick="reverifyInvalidatedBlock('${escJsArg(block.id)}')">✨ AI 按新口径重审本段</button>
+        <button type="button" class="btn btn-xs btn-terra" id="btn-reverify-${escAttr(block.id)}" onclick="reverifyInvalidatedBlock('${escJsArg(block.id)}')">AI 按新口径重审本段</button>
       </div>`;
   }
 
@@ -1530,13 +1573,13 @@
       renderLeftRail();
       renderVitals();
       if (res && res.suggestion_created) {
-        toast('🔒 本段已锁定，已按新口径生成红绿修订建议卡，采纳后将自动解除失效告警', 4500);
+        toast('本段已锁定，已按新口径生成红绿修订建议卡，采纳后将自动解除失效告警', 4500);
       } else {
-        toast('✓ 已按新口径重审更新本段论证并解除失效告警', 3800);
+        toast('已按新口径重审更新本段论证并解除失效告警', 3800);
       }
     } catch (err) {
       toast(`按新口径重审失败：${err.message}`, 3800);
-      if (btn) { btn.disabled = false; btn.textContent = '✨ AI 按新口径重审本段'; }
+      if (btn) { btn.disabled = false; btn.textContent = 'AI 按新口径重审本段'; }
     }
   }
 
@@ -1572,7 +1615,7 @@
     const totalAlerts = Number(summary.stale || 0) + Number(summary.superseded || 0) + Number(summary.unverified || 0);
     if (totalAlerts > 0) {
       btn.style.display = 'inline-flex';
-      btn.textContent = `⚠ 待保鲜核查 (${totalAlerts})`;
+      btn.innerHTML = `${uiIco('alert', 'ui-ico-sm')}<span>待保鲜核查 (${totalAlerts})</span>`;
       btn.classList.toggle('active-toggle', Boolean(STATE.normWatchAlertOnly));
     } else {
       STATE.normWatchAlertOnly = false;
@@ -1615,7 +1658,7 @@
   async function triggerNormWatchRecheck(normId, code, ev) {
     if (ev && ev.stopPropagation) ev.stopPropagation();
     if (effectiveSecurityMode() === 'air_gapped') {
-      toast('🛡 当前为涉密内网离线模式，已禁用联网核验，请对照本地离线标准包人工核对', 3800);
+      toast('当前为涉密内网离线模式，已禁用联网核验，请对照本地离线标准包人工核对', 3800);
       return;
     }
     const packId = (STATE.project && STATE.project.pack_id) || undefined;
@@ -1638,7 +1681,7 @@
         syncNormWatchAlertChip();
         renderRefsList();
       }
-      toast(`✓ 已完成「${code || normId}」保鲜核查`);
+      toast(`已完成「${code || normId}」保鲜核查`);
     } catch (err) {
       toast(`核验现行失败：${err.message}`, 3600);
     }
@@ -1671,7 +1714,7 @@
         sel.innerHTML = buildNewProjectPackOptionsHtml(STATE.packs, cur);
         handleNewProjPackChange(sel.value);
       }
-      toast(`✓ 已刷新行业包（当前可用 ${STATE.packs.length} 个垂类）`, 3200);
+      toast(`已刷新行业包（当前可用 ${STATE.packs.length} 个垂类）`, 3200);
     } catch (err) {
       toast(`刷新行业包失败：${err.message}`, 3500);
     } finally {
@@ -2105,7 +2148,7 @@
               fetchQualityMetrics(false);
               fetchProvenance();
             }
-            toast('✓ 已实时保存正文编辑（点击 🔒 可锁定防 AI 覆盖）');
+            toast('已实时保存正文编辑（点击 可锁定防 AI 覆盖）');
             return true;
           } catch (err) {
             saveLocalBlockDraft(targetProjectId, bid, cleanHtml, blk ? blk.version : null, blk ? blk.title : '');
@@ -2375,7 +2418,7 @@
     const isHosp = pid.includes('hospital') || pid.includes('med');
     const isPark = pid.includes('industrial') || pid.includes('park');
     const isResearch = pid.includes('research') || pid.includes('lab');
-    const icon = isResearch ? '🔬' : (isPark ? '🏭' : (isHosp ? '🏥' : '🎓'));
+    const icon = '';
     const fallbackShort = isResearch ? '高校科研' : (isPark ? '产业园' : (isHosp ? '医院' : '学校'));
     return {
       packId: pid,
@@ -2428,15 +2471,15 @@
       return `
         <div class="proj-menu-row">
           <button class="proj-menu-item ${active ? 'active' : ''}" onclick="closeProjectMenu();selectProject('${escAttr(p.id)}')">
-            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;">
-              ${active ? '● ' : ''}${pm.icon} ${escHtml(p.name)}
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;display:inline-flex;align-items:center;gap:6px;">
+              ${active ? statusDot('ready') : ''}<span style="overflow:hidden;text-overflow:ellipsis;">${escHtml(p.name)}</span>
             </span>
             <span style="display:inline-flex;gap:4px;flex-shrink:0;">
               ${p.is_demo ? '<span class="pill ok">示范</span>' : `<span class="pill neutral">${escHtml(pm.shortLabel)}</span>`}
               ${pend > 0 ? `<span class="pill warn">${pend}待办</span>` : '<span class="pill green">就绪</span>'}
             </span>
           </button>
-          ${canDelete ? `<button class="proj-del-btn ${isArmed ? 'btn-del-confirm' : ''}" onclick="deleteProjectItem('${escAttr(p.id)}','${escJsArg(p.name)}',event)" title="删除此项目">${isArmed ? '确认删?' : '🗑'}</button>` : ''}
+          ${canDelete ? `<button class="proj-del-btn ${isArmed ? 'btn-del-confirm' : ''}" onclick="deleteProjectItem('${escAttr(p.id)}','${escJsArg(p.name)}',event)" title="删除此项目">${isArmed ? '确认删?' : uiIco('trash', 'ui-ico-xs')}</button>` : ''}
         </div>`;
     }).join('');
   }
@@ -2446,7 +2489,7 @@
     armOrExecuteDelete(`proj:${projId}`, projName || projId, async () => {
       try {
         await apiFetch(`api/projects/${encodeURIComponent(projId)}`, { method: 'DELETE' });
-        toast(`✓ 已删除项目「${projName || projId}」`);
+        toast(`已删除项目「${projName || projId}」`);
         await refreshProjectList();
         if (STATE.projectId === projId) {
           const next = STATE.projects[0];
@@ -2489,8 +2532,8 @@
     $('expmode-modal-clean')?.classList.toggle('active', STATE.exportMode === 'clean');
     $('expmode-modal-review')?.classList.toggle('active', STATE.exportMode === 'review');
     toast(STATE.exportMode === 'review'
-      ? '🔍 已切换为「内部校审版」（保留留白高亮 + 附《三级校审质量追溯表》）'
-      : '📄 已切换为「送审清洁版」（隐藏内部留白标记 + 含图表目录）', 2400);
+      ? '已切换为「内部校审版」（保留留白高亮 + 附《三级校审质量追溯表》）'
+      : '已切换为「送审清洁版」（隐藏内部留白标记 + 含图表目录）', 2400);
   }
 
   function syncExportModeUi() {
@@ -2620,7 +2663,7 @@
         const cid = String(ic.chapter_id || STATE.activeChapterId || '');
         const bid = String(ic.block_id || ic.id || '');
         const lbl = resolveFriendlyBlockLabel(ic);
-        return `<button type="button" class="exp-gate-ch-chip" onclick="closeModal();jumpToBlock('${escJsArg(cid)}','${escJsArg(bid)}')">⚠ ${escHtml(lbl)} →</button>`;
+        return `<button type="button" class="exp-gate-ch-chip" onclick="closeModal();jumpToBlock('${escJsArg(cid)}','${escJsArg(bid)}')">${escHtml(lbl)} →</button>`;
       }).join('');
       items.push(`
         <div class="exp-gate-item is-err" id="exp-gate-invalidated-claims">
@@ -2678,7 +2721,7 @@
         <div class="exp-gate-item is-err">
           <div class="exp-gate-item-head">
             <div class="exp-gate-item-title">
-              <strong>V1–V10 合规硬伤未清零</strong>
+              <strong>V1–V11 合规硬伤未清零</strong>
               <span class="pill err">${r.open_lint_errors} 处硬伤</span>
             </div>
             <button type="button" class="btn btn-xs btn-terra" id="btn-gate-fix-lint" onclick="goFixExportBlocker('lint')">去审校台修复 →</button>
@@ -2732,7 +2775,7 @@
     const okSummary = [
       invalidatedClaims.length === 0 ? '全部定性论断有效' : '',
       undrafted.length === 0 ? '全部章节已成稿' : '',
-      r.open_lint_errors === 0 ? 'V1–V10 硬伤清零' : '',
+      r.open_lint_errors === 0 ? 'V1–V11 硬伤清零' : '',
       r.pending_interfaces === 0 ? '接口已签认' : '',
       r.pending_diffs === 0 ? '差异已裁决' : '',
       r.missing_slots === 0 ? '核心参数齐备' : '',
@@ -2984,7 +3027,7 @@
       await refreshProjectList();
       if (res && res.project && res.project.id) {
         await selectProject(res.project.id, { silent: true });
-        toast(`✓ 已创建示范副本：${res.project.name}`);
+        toast(`已创建示范副本：${res.project.name}`);
       }
     } catch (err) {
       toast(`克隆示范项目失败：${err.message}`, 3500);
@@ -3007,7 +3050,7 @@
       renderVitals();
       const imported = (res && res.imported) || [];
       switchLeftTab('files');
-      toast(`✓ 已载入 ${res.count || imported.length} 份学校全真模拟提资文件`);
+      toast(`已载入 ${res.count || imported.length} 份学校全真模拟提资文件`);
       const withDiff = imported.find((x) => x.diffs && x.diffs.length);
       if (withDiff && withDiff.file && withDiff.file.id) {
         openFileDiffModal(withDiff.file.id);
@@ -3038,7 +3081,7 @@
   }
 
   function openNativeExpertsModal(inIframe = false) {
-    $('modal-title').textContent = '🤖 1212zz 原生专家协作入口（WorkDSH）';
+    $('modal-title').textContent = '1212zz 原生专家协作入口（WorkDSH）';
     $('modal-body').innerHTML = `
       <p style="font-size:12.5px;color:var(--ink-2);margin-bottom:10px;line-height:1.6;">
         ${inIframe
@@ -3047,28 +3090,28 @@
       </p>
       <div class="expert-guide-grid">
         <div class="expert-guide-card">
-          <strong>📥 1212zz-extract · 提资抽取专家</strong>
+          <strong>1212zz-extract · 提资抽取专家</strong>
           <span>解析 PDF/DOCX/XLSX 规划批复与方案说明，抽取项目统一基准参数参数并比对历史差异。</span>
         </div>
         <div class="expert-guide-card">
-          <strong>✍️ 1212zz-writing-team · 可研写作专家团</strong>
+          <strong>1212zz-writing-team · 可研写作专家团</strong>
           <span>按发改投资规〔2023〕304 号大纲与三波次协同，产出强条合规的报批正文。</span>
         </div>
         <div class="expert-guide-card">
-          <strong>🧠 1212zz-audit · 双核独立盲审专家</strong>
+          <strong>1212zz-audit · 双核独立盲审专家</strong>
           <span>脱离写作历史独立审计全文强条、数值闭合与逻辑缺口，输出 V7 安全红绿建议卡。</span>
         </div>
         <div class="expert-guide-card">
-          <strong>📊 1212zz-shape-maker · 图表与结构化建模</strong>
+          <strong>1212zz-shape-maker · 图表与结构化建模</strong>
           <span>生成 5 大工程/财务附表、3 幅高清统计图与 8-Sheet 真公式财务底稿。</span>
         </div>
       </div>
       <div class="prov-check ok" style="margin-bottom:0;">
-        💡 提示：工作台内置「AI 副驾 + 全链路溯源 + 统一审校台 + 双核复核」已直连同一底层模型、规范图谱与项目数据库，无需切换页面即可完成全流程编审。
+        提示：工作台内置「AI 副驾 + 全链路溯源 + 统一审校台 + 双核复核」已直连同一底层模型、规范图谱与项目数据库，无需切换页面即可完成全流程编审。
       </div>`;
     $('modal-foot').innerHTML = `
-      <button class="btn" onclick="closeModal();switchRightTab('blind')">🧠 打开工作台双核盲审</button>
-      <button class="btn btn-slate" onclick="closeModal();focusCopilotTab()">💬 打开工作台 AI 副驾</button>
+      <button class="btn" onclick="closeModal();switchRightTab('blind')">打开工作台双核盲审</button>
+      <button class="btn btn-slate" onclick="closeModal();focusCopilotTab()">打开工作台 AI 副驾</button>
       <button class="btn btn-dark" onclick="closeModal()">知道了</button>`;
     openModal();
   }
@@ -3172,7 +3215,7 @@
     if (isInitialSkeletonBlock(block) && counts.uploadedFilesCount > 0) {
       const cleanTitle = String(block.title || '本节正文').replace(/[（(](?:骨架留白|待提资与生成)[）)]/g, '').trim() || '本节正文';
       if (counts.preWriteBlockers === 0) {
-        return `<p><strong>${escHtml(cleanTitle)}：</strong>已导入 ${counts.uploadedFilesCount} 份核心提资文件且写前参数已全部核定齐备，可立即点击「✨ AI 写本章」或下方按钮生成符合 304 号文与强条规范的正文。</p>`;
+        return `<p><strong>${escHtml(cleanTitle)}：</strong>已导入 ${counts.uploadedFilesCount} 份核心提资文件且写前参数已全部核定齐备，可立即点击「AI 写本章」或下方按钮生成符合 304 号文与强条规范的正文。</p>`;
       }
       const summary = formatPreWriteBlockerSummary(counts);
       return `<p><strong>${escHtml(cleanTitle)}：</strong>已导入 ${counts.uploadedFilesCount} 份提资文件，尚有 ${counts.preWriteBlockers} 项写前待处理项（${escHtml(summary)}），请上传补充材料或补齐全部真实参数后再启动 AI 写稿。</p>`;
@@ -3182,8 +3225,8 @@
 
   function syncPreWriteGateButtons() {
     const { preWriteBlockers } = computePendingCounts();
-    const baseLabel = '✨ AI 写本章';
-    const lockedLabel = `🔒 待处理 (${preWriteBlockers}) 后开写`;
+    const baseLabel = 'AI 写本章';
+    const lockedLabel = `待处理 (${preWriteBlockers}) 后开写`;
     const lockedTitle = `尚有 ${preWriteBlockers} 项写前待处理项，点击打开清单处理完成后即可开写`;
 
     const writeBtn = $('btn-ai-write-ch');
@@ -3203,11 +3246,11 @@
     const startWavesBtn = $('btn-start-waves');
     if (startWavesBtn && !startWavesBtn.disabled) {
       startWavesBtn.textContent = preWriteBlockers > 0
-        ? `🔒 待处理 (${preWriteBlockers}) 后启动全篇生成`
-        : '▶ 启动三波次全篇生成';
+        ? `待处理 (${preWriteBlockers}) 后启动全篇生成`
+        : '启动三波次全篇生成';
       startWavesBtn.classList.toggle('btn-gate-locked', preWriteBlockers > 0);
       startWavesBtn.classList.toggle('btn-dark', preWriteBlockers === 0);
-      startWavesBtn.title = preWriteBlockers > 0 ? lockedTitle : '启动 Wave 1 → 2 → 3 三波次全篇生成';
+      startWavesBtn.title = preWriteBlockers > 0 ? lockedTitle : '启动第一→二→三波次全篇生成';
     }
   }
 
@@ -3219,7 +3262,7 @@
     }
     STATE.pendingWriteContinuation = {
       fn: typeof onReadyCallback === 'function' ? onReadyCallback : null,
-      label: opts.label || '✨ 立即开始写作',
+      label: opts.label || '立即开始写作',
     };
     openPreWriteChecklistModal();
     return false;
@@ -3582,9 +3625,22 @@
       auditBadge.textContent = String(auditTotal);
       auditBadge.style.display = auditTotal > 0 ? 'inline-block' : 'none';
     }
+    const railDiffBtn = $('btn-rail-diffs');
+    const railDiffCnt = $('btn-rail-diffs-cnt');
+    if (railDiffBtn) {
+      railDiffBtn.classList.toggle('has-diffs', pendingDiffs > 0);
+      railDiffBtn.classList.toggle('is-idle', pendingDiffs === 0);
+      railDiffBtn.title = pendingDiffs > 0
+        ? `尚有 ${pendingDiffs} 处提资差异待裁决`
+        : '当前 0 处待裁决差异，点击查看差异记录';
+    }
+    if (railDiffCnt) {
+      railDiffCnt.textContent = String(pendingDiffs);
+      railDiffCnt.style.display = pendingDiffs > 0 ? 'inline-block' : 'none';
+    }
     const diffBtn = $('btn-diff-entry');
     if (diffBtn) {
-      diffBtn.textContent = `审阅差异 (${pendingDiffs})`;
+      diffBtn.textContent = `裁决差异 (${pendingDiffs})`;
       diffBtn.className = 'btn btn-sm btn-terra';
       diffBtn.style.display = pendingDiffs > 0 ? 'inline-flex' : 'none';
     }
@@ -3651,7 +3707,7 @@
       const pillHtml = pend > 0
         ? (readyToWrite
           ? `<span class="ch-pending-pill ch-draft-pill" title="写前待办已清零，点击可 AI 写稿">待写</span>`
-          : `<span class="ch-pending-pill">🟠 ${pend}</span>`)
+          : `<span class="ch-pending-pill">${statusDot('pending')} ${pend}</span>`)
         : `<span class="dot ${dotCls}"></span>`;
       const sections = getChapterOutlineSections(c);
       const hasSections = sections.length > 0;
@@ -3873,6 +3929,11 @@
 
     // 2. Project files tree (grouped by 4 categories)
     const fileRoot = $('file-tree-root');
+    const totalUploadedFiles = STATE.fileGroups.reduce((acc, g) => acc + (Array.isArray(g.files) ? g.files.length : 0), 0);
+    const dzEl = $('file-dropzone');
+    if (dzEl) {
+      dzEl.classList.toggle('is-compact', totalUploadedFiles > 0);
+    }
     if (fileRoot) {
       if (!STATE.fileGroups.length) {
         fileRoot.innerHTML = `<div class="empty-hint">尚未上传提资文件，请点击上方上传按钮或直接拖拽文件至此处。</div>`;
@@ -3883,7 +3944,7 @@
           return `
             <div class="folder-block ${isOpen ? '' : 'collapsed'}">
               <div class="folder-head" onclick="toggleFolder('${escJsArg(grp.folder)}')">
-                <span>${isOpen ? '📂' : '📁'} ${escHtml(grp.folder)}</span>
+                <span class="inline-ico-wrap">${uiIco(isOpen ? 'folder-open' : 'folder', 'ui-ico-sm')}<span>${escHtml(grp.folder)}</span></span>
                 <span style="font-size:11.5px;color:var(--ink-3);">${files.length}</span>
               </div>
               <div class="folder-files">
@@ -3892,7 +3953,7 @@
                   const hasDiff = (fl.pending_diffs_count || 0) > 0;
                   const isSup = fl.status === 'superseded';
                   const statusLabel = hasDiff
-                    ? `🟠 ${fl.pending_diffs_count} 处待裁决`
+                    ? `<span class="inline-ico-wrap">${statusDot('pending')}<span>${fl.pending_diffs_count} 处待裁决</span></span>`
                     : (isSup ? '已替代' : (fl.status === 'missing' ? '缺失' : '最新'));
                   const statusColor = hasDiff ? 'var(--tone-terra-deep);font-weight:700;' : 'var(--ink-3);';
                   const scopeInfo = formatFileScopeBadge(fl);
@@ -3903,13 +3964,13 @@
                       <div class="file-node-top">
                         <span class="ext-tag ${escAttr(ext)}">${escHtml(ext)}</span>
                         <span class="file-node-name" title="${escAttr(fl.filename)}">${escHtml(fl.filename)}</span>
-                        ${fl.status !== 'missing' ? `<button class="proj-del-btn ${fArmed ? 'btn-del-confirm' : ''}" style="padding:1px 5px;font-size:11.5px;" onclick="deleteFileItem('${escAttr(fl.id)}','${escJsArg(fl.filename)}',event)" title="删除该提资文件及抽取差异">${fArmed ? '确认删?' : '🗑'}</button>` : ''}
+                        ${fl.status !== 'missing' ? `<button class="proj-del-btn ${fArmed ? 'btn-del-confirm' : ''}" style="padding:1px 5px;font-size:11.5px;" onclick="deleteFileItem('${escAttr(fl.id)}','${escJsArg(fl.filename)}',event)" title="删除该提资文件及抽取差异">${fArmed ? '确认删?' : uiIco('trash', 'ui-ico-xs')}</button>` : ''}
                       </div>
                       <div class="file-node-sub">
                         <span style="color:${statusColor}">${statusLabel}${fl.page_count ? ` · ${fl.page_count}页` : ''}</span>
-                        <span>${fl.diffs_count ? `核对(${fl.diffs_count}) →` : '查看 →'}</span>
+                        <span>${fl.diffs_count ? `裁决(${fl.diffs_count}) →` : '查看 →'}</span>
                       </div>
-                      ${scopeInfo ? `<div style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap;align-items:center;"><span class="scope-pill-tag ${scopeInfo.targeted ? 'targeted' : ''}" title="${escAttr(scopeInfo.title)}">${escHtml(scopeInfo.text)}</span>${fl.is_scanned_pdf ? '<span class="pill warn" style="font-size:11.5px;padding:1px 6px;">📷 扫描件</span>' : ''}</div>` : ''}
+                      ${scopeInfo ? `<div style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap;align-items:center;"><span class="scope-pill-tag ${scopeInfo.targeted ? 'targeted' : ''}" title="${escAttr(scopeInfo.title)}">${escHtml(scopeInfo.text)}</span>${fl.is_scanned_pdf ? '<span class="pill warn" style="font-size:11.5px;padding:1px 6px;">扫描件</span>' : ''}</div>` : ''}
                     </div>`;
                 }).join('') : `<div style="font-size:11.5px;color:var(--ink-3);padding:4px 8px;">暂无文件</div>`}
               </div>
@@ -3931,7 +3992,7 @@
         await apiFetch(projApi(`files/${encodeURIComponent(fileId)}`), { method: 'DELETE' });
         await Promise.all([refreshFilesAndDiffs(), fetchProvenance()]);
         renderVitals();
-        toast(`✓ 已删除提资文件「${filename || fileId}」`);
+        toast(`已删除提资文件「${filename || fileId}」`);
       } catch (err) {
         toast(`删除文件失败：${err.message}`, 3500);
       }
@@ -3952,16 +4013,16 @@
     if (!fileObj) return null;
     const sc = parseTargetScopeObj(fileObj.target_scope || fileObj.target_scope_json);
     if (!sc || sc.mode !== 'scoped') {
-      return { text: '🌐 全文', targeted: false, title: '全文通用输入（扫描项目全部参数）' };
+      return { text: '全文', targeted: false, title: '全文通用输入（扫描项目全部参数）' };
     }
     const chs = Array.isArray(sc.chapters) ? sc.chapters : [];
     const subs = Array.isArray(sc.subsections) ? sc.subsections : [];
     if (!chs.length && !subs.length) {
-      return { text: '🌐 全文', targeted: false, title: '全文通用输入' };
+      return { text: '全文', targeted: false, title: '全文通用输入' };
     }
     const label = chs.length
-      ? `🎯 ${chs.slice(0, 3).join(', ')}${chs.length > 3 ? ` 等${chs.length}章` : ''}`
-      : `🎯 ${subs.slice(0, 2).join(', ')}${subs.length > 2 ? ` 等${subs.length}处` : ''}`;
+      ? `${chs.slice(0, 3).join(', ')}${chs.length > 3 ? ` 等${chs.length}章` : ''}`
+      : `${subs.slice(0, 2).join(', ')}${subs.length > 2 ? ` 等${subs.length}处` : ''}`;
     const title = `定向作用域：${chs.join('、')}${subs.length ? `（子节：${subs.join('、')}）` : ''}`;
     return { text: label, targeted: true, title };
   }
@@ -4070,7 +4131,7 @@
     const first = Array.isArray(stdZips) && stdZips[0] ? stdZips[0] : null;
     if (!first || !first.file) return;
     STATE.pendingRefUpload = { kind: 'zip', file: first.file, matched: first.matched || [] };
-    $('modal-title').textContent = '📦 检测到标准知识图谱包 (.zip)';
+    $('modal-title').textContent = '检测到标准知识图谱包 (.zip)';
     $('modal-body').innerHTML = `
       <div class="sg-zip-callout" style="margin-bottom:12px;">
         <div class="sg-zip-callout-text">
@@ -4081,11 +4142,11 @@
       </div>
       <label class="sg-scope-check">
         <input type="checkbox" id="sg-zip-global-scope" />
-        <span><strong>🌐 设为同行业全局共享</strong>（勾选后同行业所有新建与既有项目自动继承该标准图谱）</span>
+        <span><strong>设为同行业全局共享</strong>（勾选后同行业所有新建与既有项目自动继承该标准图谱）</span>
       </label>`;
     $('modal-foot').innerHTML = `
       <button class="btn" onclick="closeModal()">取消</button>
-      <button class="btn btn-terra" id="btn-confirm-sniffed-zip" onclick="confirmJsonlImportWithScope()">✨ 一键热导入规范库 →</button>`;
+      <button class="btn btn-terra" id="btn-confirm-sniffed-zip" onclick="confirmJsonlImportWithScope()">一键热导入规范库 →</button>`;
     openModal();
   }
 
@@ -4151,7 +4212,7 @@
       chapters: new Set(),
       subsections: new Set(),
     };
-    $('modal-title').textContent = '📎 上传提资文件与输入作用域';
+    $('modal-title').textContent = '上传提资文件与输入作用域';
     $('modal-body').innerHTML = `<div class="loading-card"><span class="spinner"></span> 正在加载章节作用域与参数绑定...</div>`;
     $('modal-foot').innerHTML = `<button class="btn" onclick="closeModal()">取消</button>`;
     openModal();
@@ -4191,7 +4252,7 @@
       <div class="upload-file-list">
         ${draft.files.map((f, idx) => `
           <span class="upload-file-chip">
-            <span>📄 ${escHtml(f.name)}</span>
+            <span>${escHtml(f.name)}</span>
             <span style="font-size:11.5px;color:var(--ink-3);font-weight:500;">${f.size ? `${Math.max(1, Math.round(f.size / 1024))}KB` : ''}</span>
             <button type="button" title="移除" onclick="removeUploadDraftFile(${idx})">✕</button>
           </span>`).join('')}
@@ -4227,19 +4288,19 @@
     const summaryBanner = draft.mode === 'all'
       ? `✓ 全文通用输入：将扫描项目全部 ${stats.totalSlots} 项参数（适合立项批复、总方案与投资估算）`
       : (stats.chCount > 0
-        ? `🎯 已选 ${stats.chCount} 章${stats.subCount ? `（${stats.subCount} 处子章节）` : ''} · 定向抽取 ${stats.slotCount} 个相关参数（杜绝跨章串数）`
-        : '⚠ 请至少勾选 1 个章节或子章节，或切换为「🌐 全文（ALL）」');
+        ? `已选 ${stats.chCount} 章${stats.subCount ? `（${stats.subCount} 处子章节）` : ''} · 定向抽取 ${stats.slotCount} 个相关参数（杜绝跨章串数）`
+        : '请至少勾选 1 个章节或子章节，或切换为「全文（ALL）」');
 
     const sniffedZips = Array.isArray(draft.detectedStandardZips) ? draft.detectedStandardZips : [];
     const zipCalloutHtml = sniffedZips.length ? `
       <div class="sg-zip-callout">
         <div class="sg-zip-callout-text">
-          <strong>📦 检测到标准知识图谱包</strong>（${escHtml(sniffedZips.map((z) => z.file.name).join('、'))}），已自动分流避免误传提资库！
+          <strong>检测到标准知识图谱包</strong>（${escHtml(sniffedZips.map((z) => z.file.name).join('、'))}），已自动分流避免误传提资库！
         </div>
-        <button type="button" class="btn btn-xs btn-terra" onclick="redirectStagedStandardZipToRefs()">✨ 一键热导入规范库 →</button>
+        <button type="button" class="btn btn-xs btn-terra" onclick="redirectStagedStandardZipToRefs()">一键热导入规范库 →</button>
       </div>` : '';
 
-    $('modal-title').textContent = '📎 上传提资文件与输入作用域';
+    $('modal-title').textContent = '上传提资文件与输入作用域';
     $('modal-body').innerHTML = `
       ${zipCalloutHtml}
       <div class="prov-section" style="margin-bottom:11px;">
@@ -4248,7 +4309,7 @@
           <span class="pill neutral">已选 ${draft.files.length} 份</span>
         </div>
         <div class="upload-modal-drop" id="upload-modal-drop" onclick="triggerUploadModalFilePicker()">
-          <div><strong>📎 点击选择或拖拽提资文件至此</strong></div>
+          <div><strong>点击选择或拖拽提资文件至此</strong></div>
           <div style="font-size:11.5px;color:var(--ink-3);margin-top:2px;">支持 PDF / DOCX / XLSX / MD / TXT，拖入标准图谱包 (.zip) 将自动引导热导入规范库</div>
         </div>
         <input type="file" id="upload-scope-file-input" multiple accept=".pdf,.docx,.xlsx,.md,.txt,.zip" style="display:none;" onchange="handleUploadModalFilesAdded(this)" />
@@ -4256,7 +4317,7 @@
         <div style="display:flex;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap;">
           <label for="upload-scope-folder" style="font-size:11.5px;font-weight:600;color:var(--ink-2);">归档目录：</label>
           <select id="upload-scope-folder" class="wselect" style="flex:1;min-width:190px;" onchange="setUploadDraftFolder(this.value)">
-            <option value="auto" ${draft.folderCat === 'auto' ? 'selected' : ''}>✨ 智能自动归类（4 大目录）</option>
+            <option value="auto" ${draft.folderCat === 'auto' ? 'selected' : ''}>智能自动归类（4 大目录）</option>
             <option value="立项与规划批复" ${draft.folderCat === '立项与规划批复' ? 'selected' : ''}>立项与规划批复</option>
             <option value="方案设计提资" ${draft.folderCat === '方案设计提资' ? 'selected' : ''}>方案设计提资</option>
             <option value="地勘与专项评估" ${draft.folderCat === '地勘与专项评估' ? 'selected' : ''}>地勘与专项评估</option>
@@ -4268,11 +4329,11 @@
       <div class="prov-label" style="margin-bottom:6px;">2. 输入作用域（按章节限定抽取范围，防止跨章串数）</div>
       <div class="scope-mode-bar">
         <button type="button" class="scope-mode-btn ${draft.mode === 'all' ? 'active' : ''}" id="scope-mode-all" onclick="setUploadScopeMode('all')">
-          <div style="font-size:12.5px;font-weight:700;">🌐 全文（ALL · 默认）</div>
+          <div style="font-size:12.5px;font-weight:700;">全文（ALL · 默认）</div>
           <div class="sm-sub">扫描项目全部参数，适合立项批复、总方案与投资估算</div>
         </button>
         <button type="button" class="scope-mode-btn ${draft.mode === 'scoped' ? 'active' : ''}" id="scope-mode-scoped" onclick="setUploadScopeMode('scoped')">
-          <div style="font-size:12.5px;font-weight:700;">🎯 定向章节 / 子章节</div>
+          <div style="font-size:12.5px;font-weight:700;">定向章节 / 子章节</div>
           <div class="sm-sub">精准勾选目标章节与子节，仅抽取相关参数防误串</div>
         </button>
       </div>
@@ -4393,7 +4454,7 @@
       return;
     }
     if (draft.mode === 'scoped' && draft.chapters.size === 0) {
-      toast('请至少勾选 1 个章节或子章节，或切换为「🌐 全文」');
+      toast('请至少勾选 1 个章节或子章节，或切换为「全文」');
       return;
     }
     const targetScope = draft.mode === 'scoped'
@@ -4444,13 +4505,13 @@
       <div class="upload-progress-card" id="upload-progress-card">
         <div class="upm-head">
           <div class="upm-title-wrap">
-            <span class="upm-icon-badge" id="upm-icon-badge" aria-hidden="true">📄</span>
+            <span class="upm-icon-badge" id="upm-icon-badge" aria-hidden="true">${uiIco('file')}</span>
             <div>
               <div class="upm-title" id="upm-title">正在上传并解析提资文件</div>
               <div class="upm-stage-desc" id="upm-stage-desc">正在建立安全传输通道…</div>
             </div>
           </div>
-          <span class="upm-elapsed-pill" id="upm-elapsed">⏱ 已用时 0.0s</span>
+          <span class="upm-elapsed-pill" id="upm-elapsed">已用时 0.0s</span>
         </div>
 
         <div class="upm-meter-row">
@@ -4490,7 +4551,7 @@
     const descEl = $('upm-stage-desc');
     if (descEl) descEl.textContent = st.stageDesc || '';
     const elapsedEl = $('upm-elapsed');
-    if (elapsedEl) elapsedEl.textContent = `⏱ 已用时 ${elapsedSec}s`;
+    if (elapsedEl) elapsedEl.textContent = `已用时 ${elapsedSec}s`;
 
     const pctEl = $('upm-pct');
     if (pctEl) {
@@ -4553,7 +4614,7 @@
     if (errEl && footEl) {
       if (st.error) {
         errEl.style.display = 'block';
-        errEl.innerHTML = `<strong>⚠ 处理未完成：</strong><span>${escHtml(st.error)}</span>`;
+        errEl.innerHTML = `<strong>处理未完成：</strong><span>${escHtml(st.error)}</span>`;
         footEl.style.display = 'flex';
       } else {
         errEl.style.display = 'none';
@@ -4590,7 +4651,7 @@
     UPLOAD_PROGRESS_STATE.hint = opts.hint || '正在解析提资并比对项目指标，完成后将自动打开「差异裁决台」，请稍候勿切换页面…';
 
     const iconEl = $('upm-icon-badge') || ensureUploadProgressOverlay().querySelector('#upm-icon-badge');
-    if (iconEl) iconEl.textContent = opts.icon || '📎';
+    if (iconEl) iconEl.innerHTML = uiIco(opts.iconName || 'file');
 
     renderUploadProgressModal();
 
@@ -4808,7 +4869,7 @@
           url: projApi('files/upload-batch'),
           formData: fd,
           files,
-          icon: '📎',
+          iconName: 'file',
           title: `批量上传并解析提资文件（${files.length} 份）${scopeTag}`,
           steps: ['1. 上传传输', '2. 文档解析与扫描检测', '3. 抽取参数与冲突比对', '4. 同步进入差异裁决'],
           step1Desc: '正在上传提资文件包',
@@ -4837,7 +4898,7 @@
         if (scannedFiles.length) {
           notifyScannedPdfIfNeeded(scannedFiles[0]);
         } else {
-          toast(`✓ 批量解析完成：${upCnt} 份文件${scopeTag}，抽取 ${totDiffs} 项指标（冲突 ${confCnt} · 补白 ${fillCnt}）`, 4500);
+          toast(`批量解析完成：${upCnt} 份文件${scopeTag}，抽取 ${totDiffs} 项指标（冲突 ${confCnt} · 补白 ${fillCnt}）`, 4500);
         }
         openBatchFileDiffModal(res);
       } catch (err) {
@@ -4860,7 +4921,7 @@
         url: projApi('files/upload'),
         formData: fd,
         files: [file],
-        icon: '📄',
+        iconName: 'file',
         title: `上传并解析提资文件${scopeTag}`,
         steps: ['1. 上传传输', '2. 文档解析与扫描检测', '3. 抽取参数与冲突比对', '4. 同步进入差异裁决'],
         step1Desc: `正在上传《${file.name}》`,
@@ -4985,7 +5046,7 @@
         : '未检测到可提取文字层且当前容器未内置本地 OCR 引擎，请核对已抽结果、手工补录关键指标，或补传带文字层的电子版 PDF。');
     return `
       <div class="scanned-pdf-banner">
-        <span>📷</span>
+        <span>${uiIco('camera')}</span>
         <div>
           <strong>检测到扫描件 / 纯图片 PDF（${escHtml(pages)}无文字层）</strong>
           <div style="margin-top:2px;">${escHtml(ocrDetail)}</div>
@@ -5004,11 +5065,11 @@
       ? '已启用 OCR 解析'
       : '已启用扫描件解析提示（建议补传文字版或手动核对）';
     const fname = fallbackName || (meta.file && meta.file.filename) || meta.filename || '';
-    toast(`📷 检测到扫描件 PDF${fname ? `《${fname}》` : ''}（${pagesTxt}无文字层），${ocrHint}`, 6000);
+    toast(`检测到扫描件 PDF${fname ? `《${fname}》` : ''}（${pagesTxt}无文字层），${ocrHint}`, 6000);
   }
 
   async function openFileDiffModal(fileId, preloaded = null) {
-    $('modal-title').textContent = '📄 抽取清单与历史差异裁决台';
+    $('modal-title').textContent = '抽取清单与历史差异裁决台';
     $('modal-body').innerHTML = `<div class="loading-card"><span class="spinner"></span> 正在加载抽取差异...</div>`;
     $('modal-foot').innerHTML = `<button class="btn" onclick="closeModal()">关闭</button>`;
     openModal();
@@ -5075,7 +5136,7 @@
     const banner = `
       <div class="batch-summary-banner">
         <div>
-          <strong>📦 批量解析 ${escHtml(sum.uploadedCount ?? st.batchFiles.length)} 份提资文件</strong>
+          <strong>批量解析 ${escHtml(sum.uploadedCount ?? st.batchFiles.length)} 份提资文件</strong>
           <span style="color:var(--ink-2);margin-left:6px;">已自动归类至 4 大目录，点击下方文件标签逐份裁决差异：</span>
         </div>
         <div style="display:inline-flex;gap:5px;flex-wrap:wrap;">
@@ -5089,7 +5150,7 @@
         ${st.batchFiles.map((bf) => {
           const active = bf.fileId === st.fileId;
           const cnt = Array.isArray(bf.diffs) ? bf.diffs.length : 0;
-          const statusTag = bf.error ? '⚠ 失败' : (bf.resolved ? '✓ 已裁决' : `${cnt} 差异`);
+          const statusTag = bf.error ? '失败' : (bf.resolved ? '✓ 已裁决' : `${cnt} 差异`);
           return `
             <button class="batch-file-tab ${active ? 'active' : ''} ${bf.error ? 'has-error' : ''}" onclick="switchBatchDiffFile('${escAttr(bf.fileId)}')">
               <span>${escHtml(bf.file.filename || bf.fileId)}</span>
@@ -5105,7 +5166,7 @@
     if (!st) return;
     const { file, diffs, decisions } = st;
     const batchHeaderHtml = renderBatchModalHeader(st);
-    $('modal-title').textContent = `📄 抽取清单与历史差异裁决台 · ${file.filename || file.id}`;
+    $('modal-title').textContent = `抽取清单与历史差异裁决台 · ${file.filename || file.id}`;
 
     if (st.fileError) {
       $('modal-body').innerHTML = `
@@ -5126,7 +5187,7 @@
         </div>`;
       $('modal-foot').innerHTML = `
         <button class="btn" onclick="closeModal()">关闭</button>
-        <button class="btn btn-terra" onclick="closeModal();triggerProjectFileUpload()">📎 立即上传正式文件</button>`;
+        <button class="btn btn-terra" onclick="closeModal();triggerProjectFileUpload()">立即上传正式文件</button>`;
       return;
     }
 
@@ -5396,7 +5457,7 @@
       renderVitals();
       renderProgressView();
       syncPreWriteGateButtons();
-      toast(`✓ 已一键提交 ${committedFiles} 份文件（采纳 ${totalApplied} 项），全篇 0.1s 重算完成`, 3800);
+      toast(`已一键提交 ${committedFiles} 份文件（采纳 ${totalApplied} 项），全篇 0.1s 重算完成`, 3800);
     } catch (err) {
       toast(`批量提交裁决失败：${err.message}`, 3800);
       if (btn) { btn.disabled = false; btn.textContent = `一键提交全部文件 (${targets.length}份)`; }
@@ -5477,7 +5538,7 @@
 
       const invTxt = STATE.vitals.total_investment ? `（总投资 ${formatNum(STATE.vitals.total_investment)} 万元）` : '';
       if (nextPendingBatchFile) {
-        toast(`✓ 已裁决采纳 ${res.applied_count || 0} 项${invTxt}，切换至下一份文件：${nextPendingBatchFile.file.filename}`);
+        toast(`已裁决采纳 ${res.applied_count || 0} 项${invTxt}，切换至下一份文件：${nextPendingBatchFile.file.filename}`);
         await switchBatchDiffFile(nextPendingBatchFile.fileId);
       } else {
         toast(`已裁决采纳 ${res.applied_count || 0} 项${res.ask_client_count ? `、转甲方确认 ${res.ask_client_count} 项` : ''}，0.1s 重算完成${invTxt}`);
@@ -5546,7 +5607,7 @@
       return `
         <div class="nba-capsule">
           <div>
-            <span class="nba-step">⚠ 论断失效</span>
+            <span class="nba-step">${uiIco('alert', 'ui-ico-xs')} 论断失效</span>
             <strong style="margin-left:6px;">${invalidatedClaimsCount} 个定性论证段因上游指标翻红失效</strong>
             <span style="color:var(--ink-2);">（将阻断正式送审 Word 导出，请定位段落并由 AI 按新口径重审）</span>
           </div>
@@ -5554,37 +5615,20 @@
         </div>`;
     }
     if (preWriteBlockers === 0 && undraftedBlocks > 0) {
-      return `
-        <div class="nba-capsule ready-to-write">
-          <div>
-            <span class="nba-step">✓ 写前就绪</span>
-            <strong style="margin-left:6px;">✅ 写前待处理已全部清零 · ${undraftedBlocks} 章待 AI 写稿</strong>
-          </div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <button class="btn btn-sm btn-slate" onclick="triggerWriteCurrentChapter()">✨ 立即 AI 写本章</button>
-            <button class="btn btn-sm btn-dark" onclick="switchView('progress')">🚀 去批量生成全篇</button>
-          </div>
-        </div>`;
+      return '';
     }
     if (openLints > 0) {
       return `
         <div class="nba-capsule">
           <div>
             <span class="nba-step">审校门禁</span>
-            <strong style="margin-left:6px;">一键清零 ${openLints} 处 V1–V10 报批硬伤</strong>
+            <strong style="margin-left:6px;">一键清零 ${openLints} 处 V1–V11 报批硬伤</strong>
             <span style="color:var(--ink-2);">（串行业脏词 / XXXX 占位符 / 废止旧标准 / 口径冲突）</span>
           </div>
           <button class="btn btn-sm btn-terra" onclick="switchRightTab('audit');fixAllLintIssues()">一键清零 →</button>
         </div>`;
     }
-    return `
-      <div class="nba-capsule all-clear">
-        <div>
-          <span class="nba-step">✓ 全部就绪</span>
-          <strong style="margin-left:6px;">全篇 0 差异 · 0 硬伤 · 0 待处理，符合报批交付标准</strong>
-        </div>
-        <button class="btn btn-sm btn-dark" onclick="openExportModal()">导出报批 Word →</button>
-      </div>`;
+    return '';
   }
 
   function sanitizeUntrustedHtml(rawHtml) {
@@ -5673,11 +5717,11 @@
         toolbar.setAttribute('contenteditable', 'false');
         toolbar.setAttribute('data-editor-chrome', '1');
         toolbar.innerHTML = `
-          <span>📊 可点击单元格就地编辑（失焦自动保存并加 🔒 保护锁）</span>
+          <span>可点击单元格就地编辑（失焦自动保存并加保护锁）</span>
           <span style="display:inline-flex;gap:5px;align-items:center;">
             <button type="button" class="btn btn-xs" onmousedown="event.preventDefault()" onclick="event.stopPropagation();inlineTableAddRow('${escAttr(blockId)}', ${tIdx})">＋ 加一行</button>
             <button type="button" class="btn btn-xs" onmousedown="event.preventDefault()" onclick="event.stopPropagation();inlineTableDelRow('${escAttr(blockId)}', ${tIdx})">－ 删末行</button>
-            <button type="button" class="btn btn-xs btn-slate" onmousedown="event.preventDefault()" onclick="event.stopPropagation();saveInlineTableNow('${escAttr(blockId)}')">💾 保存</button>
+            <button type="button" class="btn btn-xs btn-slate" onmousedown="event.preventDefault()" onclick="event.stopPropagation();saveInlineTableNow('${escAttr(blockId)}')">保存</button>
           </span>`;
         tbl.parentNode.insertBefore(holder, tbl);
         holder.appendChild(toolbar);
@@ -5700,11 +5744,11 @@
             <div class="blank-title">
               ${signed
                 ? `✓ 跨专业接口已签认：${escHtml(ifc.from_discipline)}(${escHtml(ifc.from_chapter)}) → ${escHtml(ifc.to_discipline)}(${escHtml(ifc.to_chapter)})`
-                : `⚡ 跨专业接口条件单：${escHtml(ifc.from_discipline)}(${escHtml(ifc.from_chapter)}) → 待 ${escHtml(ifc.to_discipline)}(${escHtml(ifc.to_chapter)}) 复核`}
+                : `跨专业接口条件单：${escHtml(ifc.from_discipline)}(${escHtml(ifc.from_chapter)}) → 待 ${escHtml(ifc.to_discipline)}(${escHtml(ifc.to_chapter)}) 复核`}
             </div>
             ${signed
-              ? `<div style="display:flex;gap:6px;align-items:center;"><span class="pill ok">已签认${ifc.signed_by ? ` · ${escHtml(ifc.signed_by)}` : ''}</span><button class="btn btn-xs" onclick="switchProvenanceTab('other')">📝 溯源</button></div>`
-              : `<div style="display:flex;gap:6px;align-items:center;"><button class="btn btn-xs" onclick="switchProvenanceTab('other')">📝 溯源</button><button class="btn btn-sm btn-terra" onclick="signInterfaceContract('${escAttr(ifc.id)}')">✓ ${escHtml(ifc.to_discipline)}专业复核签认</button></div>`}
+              ? `<div style="display:flex;gap:6px;align-items:center;"><span class="pill ok">已签认${ifc.signed_by ? ` · ${escHtml(ifc.signed_by)}` : ''}</span><button class="btn btn-xs" onclick="switchProvenanceTab('other')">溯源</button></div>`
+              : `<div style="display:flex;gap:6px;align-items:center;"><button class="btn btn-xs" onclick="switchProvenanceTab('other')">溯源</button><button class="btn btn-sm btn-terra" onclick="signInterfaceContract('${escAttr(ifc.id)}')">✓ ${escHtml(ifc.to_discipline)}专业复核签认</button></div>`}
           </div>
           <div class="blank-desc">
             <strong title="${escAttr(ifc.param_key)}">${escHtml((STATE.slotMap[ifc.param_key] && STATE.slotMap[ifc.param_key].label) || ifc.param_key)}</strong>：${escHtml(ifc.old_val)} → <strong>${escHtml(ifc.new_val)}</strong> · ${escHtml(ifc.impact_note || '')}
@@ -5721,7 +5765,7 @@
     const newEx = /<[a-z][\s\S]*>/i.test(String(rawNewEx)) ? sanitizeUntrustedHtml(rawNewEx) : escHtml(rawNewEx);
     const headline = sug.title || sug.reason || 'AI 联动 / 审校修订建议';
     const subReason = (sug.diff_summary || (sug.title && sug.reason && sug.reason !== sug.title ? sug.reason : '')) || '';
-    const verdictTxt = sug.verdict || (sug.source === 'blind_review' ? '🧠 双核盲审补强' : '修订建议');
+    const verdictTxt = sug.verdict || (sug.source === 'blind_review' ? '双核盲审补强' : '修订建议');
     const stdRefHtml = sug.standard_ref
       ? `<span class="cite-pill" data-ref-code="${escAttr(sug.standard_ref)}" contenteditable="false" onclick="event.stopPropagation();inspectRef('${escJsArg(sug.standard_ref)}')">§ ${escHtml(sug.standard_ref)}</span>`
       : '';
@@ -5729,11 +5773,11 @@
       <div class="patch-card" id="patch-${escAttr(block.id)}" contenteditable="false">
         <div class="patch-head">
           <div style="display:flex;align-items:center;gap:7px;font-weight:700;font-size:12.5px;flex-wrap:wrap;">
-            <span>✎ ${escHtml(headline)}</span>
+            <span>${escHtml(headline)}</span>
             <span class="pill ${sug.source === 'blind_review' ? 'warn' : 'ok'}">${escHtml(verdictTxt)}</span>
             ${stdRefHtml}
           </div>
-          <span style="font-size:11.5px;color:var(--ink-3);">${block.locked ? '🔒 人工锁定段保护：不自动覆盖' : '待人工确认'}</span>
+          <span style="font-size:11.5px;color:var(--ink-3);">${block.locked ? '人工锁定段保护：不自动覆盖' : '待人工确认'}</span>
         </div>
         ${subReason ? `<div style="font-size:11.5px;color:var(--ink-2);margin-bottom:7px;line-height:1.5;">${escHtml(subReason)}</div>` : ''}
         <span class="diff-del">${escHtml(oldEx)}</span>
@@ -5759,13 +5803,13 @@
         return `
           <div class="blank-card ready-card" contenteditable="false">
             <div class="blank-head">
-              <div class="blank-title">✅ 核心提资与参数已齐备 · 待生成本节正文</div>
+              <div class="blank-title">核心提资与参数已齐备 · 待生成本节正文</div>
               <span class="pill green">写前 0 阻塞</span>
             </div>
             <div class="blank-desc">已载入 ${counts.uploadedFilesCount} 份提资文件且关键指标与接口已全部核定，点击下方按钮立即生成符合 304 号文与强条规范的正式内容。</div>
             <div class="blank-fill-row">
-              <button class="btn btn-sm btn-slate" onclick="triggerWriteCurrentChapter()">✨ 立即 AI 写本章</button>
-              <button class="btn btn-sm" onclick="switchView('progress')">🚀 去批量生成全篇</button>
+              <button class="btn btn-sm btn-slate" onclick="triggerWriteCurrentChapter()">立即 AI 写本章</button>
+              <button class="btn btn-sm" onclick="switchView('progress')">去批量生成全篇</button>
             </div>
           </div>`;
       }
@@ -5773,8 +5817,8 @@
       return `
         <div class="blank-card" contenteditable="false">
           <div class="blank-head">
-            <div class="blank-title">📋 已导入 ${counts.uploadedFilesCount} 份提资 · 尚有 ${counts.preWriteBlockers} 项写前待处理</div>
-            <button class="btn btn-sm btn-terra" onclick="openPreWriteChecklistModal({ clearContinuation: true })">📋 处理写前待办（${counts.preWriteBlockers} 项）</button>
+            <div class="blank-title">已导入 ${counts.uploadedFilesCount} 份提资 · 尚有 ${counts.preWriteBlockers} 项写前待处理</div>
+            <button class="btn btn-sm btn-terra" onclick="openPreWriteChecklistModal({ clearContinuation: true })">处理写前待办（${counts.preWriteBlockers} 项）</button>
           </div>
           <div class="blank-desc">尚需处理：${escHtml(summary)}。处理完成后即可立即解锁 AI 写稿（绝不基于残缺口径编造数据）。</div>
         </div>`;
@@ -5808,14 +5852,14 @@
       return `
         <div class="blank-card stop-loss-card" id="stop-loss-card-${escAttr(block.id)}" contenteditable="false">
           <div class="blank-head">
-            <div class="blank-title">🧭 诚实留白 · 待人工补充依据（已自动止损防编造）</div>
+            <div class="blank-title">诚实留白 · 待人工补充依据（已自动止损防编造）</div>
             <span class="pill warn">人工复核</span>
           </div>
           <div class="blank-desc">${escHtml(friendlyReason)}</div>
           ${pointsHtml}
           <div class="blank-fill-row">
-            <button class="btn btn-sm btn-terra" onclick="triggerProjectFileUpload()">📎 上传补充资料</button>
-            <button class="btn btn-sm btn-slate" id="btn-blank-ai-${escAttr(block.id)}" onclick="aiRewriteBlankBlock('${escAttr(block.id)}')">✨ 补充依据后 AI 重写本段</button>
+            <button class="btn btn-sm btn-terra" onclick="triggerProjectFileUpload()">上传补充资料</button>
+            <button class="btn btn-sm btn-slate" id="btn-blank-ai-${escAttr(block.id)}" onclick="aiRewriteBlankBlock('${escAttr(block.id)}')">补充依据后 AI 重写本段</button>
           </div>
         </div>`;
     }
@@ -5833,8 +5877,8 @@
     return `
       <div class="blank-card" contenteditable="false">
         <div class="blank-head">
-          <div class="blank-title">🟠 缺料留白卡 · ${escHtml((slot && slot.label) || meta.label || block.title)}</div>
-          <button class="btn btn-sm btn-terra" onclick="triggerProjectFileUpload()">📎 上传补充资料</button>
+          <div class="blank-title">缺料留白卡 · ${escHtml((slot && slot.label) || meta.label || block.title)}</div>
+          <button class="btn btn-sm btn-terra" onclick="triggerProjectFileUpload()">上传补充资料</button>
         </div>
         <div class="blank-desc">${escHtml(reason)}</div>
         ${slotKey && slotStillMissing ? `
@@ -5843,7 +5887,7 @@
             <button class="btn btn-sm btn-dark" onclick="fillBlankSlot('${escAttr(block.id)}','${escAttr(slotKey)}')">${isTxt ? '填入保存' : '填入并 0.1s 重算'}</button>
           </div>` : `
           <div class="blank-fill-row">
-            <button class="btn btn-sm btn-slate" id="btn-blank-ai-${escAttr(block.id)}" onclick="aiRewriteBlankBlock('${escAttr(block.id)}')">✨ 尝试 AI 补全本段</button>
+            <button class="btn btn-sm btn-slate" id="btn-blank-ai-${escAttr(block.id)}" onclick="aiRewriteBlankBlock('${escAttr(block.id)}')">尝试 AI 补全本段</button>
           </div>`}
       </div>`;
   }
@@ -5889,9 +5933,13 @@
       const countsForBlk = computePendingCounts();
       const isReadySkeleton = isInitialSkeletonBlock(b) && countsForBlk.uploadedFilesCount > 0 && countsForBlk.preWriteBlockers === 0;
       const stageTagCls = isInvalidated ? 'invalidated' : (isReadySkeleton ? 'ready' : stage);
-      const stageTagLabel = isInvalidated
-        ? '⚠ 论断已失效'
-        : (stage === 'pending' ? (isReadySkeleton ? '✍️ 待 AI 写稿' : '🟠 待处理') : '🔵 已成稿');
+      const stageTagHtml = isInvalidated
+        ? `${statusDot('invalid')}<span>论断已失效</span>`
+        : (stage === 'pending'
+          ? (isReadySkeleton ? `${statusDot('draft')}<span>待 AI 写稿</span>` : `${statusDot('pending')}<span>待处理</span>`)
+          : `${statusDot('ready')}<span>已成稿</span>`);
+      const verdictText = b.verdict ? String(typeof b.verdict === 'string' ? b.verdict : (b.verdict.label || '')) : '';
+      const isAbnormalVerdict = Boolean(verdictText && !['已核验', '通过', '合规', '已成稿'].includes(verdictText));
       const blkDisplayTitle = isReadySkeleton
         ? String(b.title || '').replace(/[（(](?:骨架留白|待提资与生成)[）)]/g, '（待 AI 写稿）')
         : (b.title || '');
@@ -5901,26 +5949,26 @@
         b.lock_reason ? `原因：${b.lock_reason}` : '',
       ].filter(Boolean);
       const lockTooltip = b.locked
-        ? `🔒 人工已锁定${lockMetaParts.length ? '（' + lockMetaParts.join(' · ') + '）' : ''} — AI 重写本章将严格跳过此段，联动变更仅生成红绿建议卡`
+        ? `人工已锁定${lockMetaParts.length ? '（' + lockMetaParts.join(' · ') + '）' : ''} — AI 重写本章将严格跳过此段，联动变更仅生成红绿建议卡`
         : '点击锁定此段内容（防 AI 覆盖，联动变更仅出红绿建议卡）';
 
       return `
         <div class="${cls}" id="block-${escAttr(b.id)}" data-block-id="${escAttr(b.id)}" onclick="setActiveBlock('${escAttr(b.id)}')">
           <div class="blk-head" contenteditable="false">
             <div class="blk-head-left">
-              <span class="stage-tag ${stageTagCls}">${stageTagLabel}</span>
+              <span class="stage-tag ${stageTagCls}">${stageTagHtml}</span>
               <span class="blk-title">${escHtml(blkDisplayTitle)}</span>
               <span class="presence-pill-slot" id="presence-slot-${escAttr(b.id)}"></span>
-              ${b.verdict ? `<span class="pill ok">${escHtml(typeof b.verdict === 'string' ? b.verdict : (b.verdict.label || '已核验'))}</span>` : ''}
+              ${isAbnormalVerdict ? `<span class="pill warn">${escHtml(verdictText)}</span>` : ''}
             </div>
             <div class="blk-head-right">
-              <button class="lock-badge ${b.locked ? 'locked is-locked' : ''}" onclick="event.stopPropagation();toggleBlockLock('${escAttr(b.id)}')" title="${escAttr(lockTooltip)}">
-                ${b.locked ? '🔒 人工已锁定' : '🔓 可自动更新'}
+              <button class="lock-badge ${b.locked ? 'locked is-locked' : 'is-unlocked'}" onclick="event.stopPropagation();toggleBlockLock('${escAttr(b.id)}')" title="${escAttr(lockTooltip)}">
+                ${b.locked ? `${uiIco('lock', 'ui-ico-xs')}<span>已锁定</span>` : uiIco('unlock', 'ui-ico-xs')}
               </button>
-              <button class="btn btn-xs" id="btn-collapse-${escAttr(b.id)}" onclick="event.stopPropagation();toggleBlockCollapse('${escAttr(b.id)}')" title="无损切换领导摘要视图 / 完整详表（保留原稿与表格）">
+              <button class="btn btn-xs blk-action-ghost" id="btn-collapse-${escAttr(b.id)}" onclick="event.stopPropagation();toggleBlockCollapse('${escAttr(b.id)}')" title="无损切换领导摘要视图 / 完整详表（保留原稿与表格）">
                 ${b.is_collapsed ? '/展开' : '/精简'}
               </button>
-              ${!b.locked ? `<button class="btn btn-xs ${STATE.confirmDeleteKey === 'blk:' + b.id ? 'btn-del-confirm' : ''}" onclick="event.stopPropagation();deleteBlockItem('${escAttr(b.id)}','${escJsArg(b.title || b.id)}')" title="删除此未锁定段落">${STATE.confirmDeleteKey === 'blk:' + b.id ? '确认删?' : '🗑'}</button>` : ''}
+              ${!b.locked ? `<button class="btn btn-xs blk-action-ghost ${STATE.confirmDeleteKey === 'blk:' + b.id ? 'btn-del-confirm' : ''}" onclick="event.stopPropagation();deleteBlockItem('${escAttr(b.id)}','${escJsArg(b.title || b.id)}')" title="删除此未锁定段落">${STATE.confirmDeleteKey === 'blk:' + b.id ? '确认删?' : uiIco('trash', 'ui-ico-xs')}</button>` : ''}
             </div>
           </div>
 
@@ -5929,7 +5977,7 @@
           ${renderSuggestionCard(b)}
           ${isCollapsed ? `
             <div class="collapsed-preview-banner" contenteditable="false">
-              <span>📑 精简预览态（只读保护，防误改覆盖原文）· 点击「/展开」后可编辑与排版</span>
+              <span>精简预览态（只读保护，防误改覆盖原文）· 点击「/展开」后可编辑与排版</span>
               <button class="btn btn-xs btn-slate" onclick="event.stopPropagation();toggleBlockCollapse('${escAttr(b.id)}', false)">/展开编辑</button>
             </div>
             <div class="block-body is-collapsed-preview"
@@ -5954,13 +6002,7 @@
 
     root.innerHTML = `
       ${renderNbaCapsule()}
-      <div class="doc-meta">
-        <span>第${escHtml(ch.num)}章 ${escHtml(ch.title)}</span>
-        <span>·</span>
-        <span>${escHtml(ch.stage_label || `波次 ${ch.wave || 1}`)}</span>
-        <span>·</span>
-        <span>极简二态：🟠待处理 / 🔵已成稿${lockedCount ? ` · 🔒 本章已锁定 ${lockedCount}/${STATE.blocks.length} 段` : '（每段可独立 🔒 锁定防 AI 覆盖）'}</span>
-      </div>
+      ${lockedCount > 0 ? `<div class="doc-meta-slim">${uiIco('lock', 'ui-ico-xs')}<span>已锁定 ${lockedCount}/${STATE.blocks.length} 段</span></div>` : ''}
       <div class="doc-title-row">
         <h1 class="doc-h1">第${escHtml(ch.num)}章 ${escHtml(ch.title)}</h1>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -5970,7 +6012,7 @@
         </div>
       </div>
       ${renderChapterInterfacesBanner()}
-      ${blocksHtml || `<div class="info-card empty-hint">本章暂无正文段落。点击右上角「✨ AI 写本章」生成符合 304 号文与强条规范的初稿，或点击「＋ 新增段落」手动编写。</div>`}
+      ${blocksHtml || `<div class="info-card empty-hint">本章暂无正文段落。点击右上角「AI 写本章」生成符合 304 号文与强条规范的初稿，或点击「＋ 新增段落」手动编写。</div>`}
       <div id="ch-charts-strip-host">${renderChapterInlineChartsStrip(ch.id)}</div>
     `;
 
@@ -6034,7 +6076,7 @@
       renderEditor();
       fetchQualityMetrics(false);
       fetchProvenance();
-      toast(successMsg || '✓ 已保存表格修改并自动加 🔒 保护锁');
+      toast(successMsg || '✓ 已保存表格修改并自动加保护锁');
     } catch (err) {
       toast(`保存表格失败：${err.message}`, 3500);
     }
@@ -6059,7 +6101,7 @@
       tr.appendChild(td);
     }
     tbody.appendChild(tr);
-    await persistInlineTableEdit(blockId, '✓ 已新增表格行并自动加 🔒 保护锁');
+    await persistInlineTableEdit(blockId, '✓ 已新增表格行并自动加保护锁');
   }
 
   async function inlineTableDelRow(blockId, tableIdx) {
@@ -6074,11 +6116,11 @@
       return;
     }
     rows[rows.length - 1].remove();
-    await persistInlineTableEdit(blockId, '✓ 已删除表格末行并自动加 🔒 保护锁');
+    await persistInlineTableEdit(blockId, '✓ 已删除表格末行并自动加保护锁');
   }
 
   async function saveInlineTableNow(blockId) {
-    await persistInlineTableEdit(blockId, '✓ 已保存正文表格修改并自动加 🔒 保护锁');
+    await persistInlineTableEdit(blockId, '✓ 已保存正文表格修改并自动加保护锁');
   }
 
   function markBlockEdited(blockId) {
@@ -6108,7 +6150,7 @@
     const blk = bid ? STATE.blocks.find((b) => b.id === bid) : null;
     const isLocked = Boolean(blk && blk.locked);
     btn.classList.toggle('active', isLocked);
-    btn.textContent = isLocked ? '🔓 解锁当前段' : '🔒 锁当前段';
+    btn.textContent = isLocked ? '解锁当前段' : '锁当前段';
     btn.title = isLocked ? '点击解锁当前选中段落' : '点击锁定当前选中段落（防 AI 覆盖）';
   }
 
@@ -6142,13 +6184,17 @@
       if (blkEl && res && res.block && res.block.locked) {
         blkEl.classList.add('human-locked');
         const badge = blkEl.querySelector('.lock-badge');
-        if (badge) { badge.classList.add('locked', 'is-locked'); badge.textContent = '🔒 人工已锁定'; }
+        if (badge) {
+          badge.classList.remove('is-unlocked');
+          badge.classList.add('locked', 'is-locked');
+          badge.innerHTML = `${uiIco('lock', 'ui-ico-xs')}<span>已锁定</span>`;
+        }
       }
       renderChapterOutline();
       renderVitals();
       fetchQualityMetrics(false);
       fetchProvenance();
-      toast('已保存人工编辑并自动加 🔒 保护锁');
+      toast('已保存人工编辑并自动加保护锁');
     } catch (err) {
       saveLocalBlockDraft(STATE.projectId, blockId, cleanHtml, block.version, block.title);
       if (isVersionConflictError(err)) {
@@ -6207,8 +6253,8 @@
         }
       });
       toast(res && res.block && res.block.locked
-        ? '🔒 已锁定段落（AI 重写将跳过本段，联动仅生成红绿建议卡）'
-        : '🔓 已解锁段落，允许 AI 协同更新');
+        ? '已锁定段落（AI 重写将跳过本段，联动仅生成红绿建议卡）'
+        : '已解锁段落，允许 AI 协同更新');
     } catch (err) {
       toast(`切换锁状态失败：${err.message}`, 3500);
     }
@@ -6244,9 +6290,9 @@
       }
       const cnt = (res && res.updated_count !== undefined) ? res.updated_count : 0;
       if (action === 'unlock_all') {
-        toast(`🔓 已解锁本章 ${cnt} 个段落`);
+        toast(`已解锁本章 ${cnt} 个段落`);
       } else {
-        toast(`🔒 已锁定保护本章 ${cnt} 个已成稿段落（AI 重写将严格跳过）`);
+        toast(`已锁定保护本章 ${cnt} 个已成稿段落（AI 重写将严格跳过）`);
       }
     } catch (err) {
       toast(`批量锁定失败：${err.message}`, 3500);
@@ -6276,7 +6322,7 @@
           fetchProvenance(),
         ]);
         renderVitals();
-        toast(`✓ 已删除段落「${blockTitle || blockId}」`);
+        toast(`已删除段落「${blockTitle || blockId}」`);
       } catch (err) {
         toast(`删除段落失败：${err.message}`, 3500);
       }
@@ -6304,7 +6350,7 @@
         if (rw && rw.block) replaceLocalBlock(rw.block);
         else await loadChapter(STATE.activeChapterId, { skipViewSwitch: true });
         renderEditor();
-        toast('✓ 已通过 AI 生成本段精炼摘要');
+        toast('已通过 AI 生成本段精炼摘要');
         return;
       }
 
@@ -6328,7 +6374,7 @@
   }
 
   async function aiRewriteBlankBlock(blockId) {
-    ensurePreWriteReady(() => _execAiRewriteBlankBlock(blockId), { label: '✨ 立即 AI 补全本段' });
+    ensurePreWriteReady(() => _execAiRewriteBlankBlock(blockId), { label: '立即 AI 补全本段' });
   }
 
   async function _execAiRewriteBlankBlock(blockId) {
@@ -6355,14 +6401,14 @@
         STATE.revisionMode = true;
         $('btn-rev-mode')?.classList.add('active');
         await jumpToPatchCard(STATE.activeChapterId, blockId);
-        toast('✓ 已为锁定段生成 AI 补全红绿建议卡');
+        toast('已为锁定段生成 AI 补全红绿建议卡');
       } else {
-        toast('✓ 已定向完成本段 AI 补全并同步更新状态');
+        toast('已定向完成本段 AI 补全并同步更新状态');
       }
     } catch (err) {
       toast(`AI 补全本段失败：${err.message}`, 4000);
     } finally {
-      if (btn) { btn.disabled = false; btn.textContent = '✨ 尝试 AI 补全本段'; }
+      if (btn) { btn.disabled = false; btn.textContent = '尝试 AI 补全本段'; }
     }
   }
 
@@ -6398,7 +6444,7 @@
       renderEditor();
       renderVitals();
       fetchQualityMetrics(false);
-      toast('✓ 已接受红绿修订建议并同步刷新校验状态');
+      toast('已接受红绿修订建议并同步刷新校验状态');
     } catch (err) {
       toast(`接受修订失败：${err.message}`, 3500);
     }
@@ -6454,7 +6500,7 @@
       renderLeftRail();
       renderParamsTable();
       renderProgressView();
-      toast(`✓ 已补录 ${slotKey} = ${val} 并完成全篇 0.1s 重算与段落更新`);
+      toast(`已补录 ${slotKey} = ${val} 并完成全篇 0.1s 重算与段落更新`);
     } catch (err) {
       toast(`补录失败：${err.message}`, 3500);
     }
@@ -6516,7 +6562,7 @@
   async function triggerWriteCurrentChapter() {
     if (!STATE.activeChapterId || STATE.isWritingChapter) return;
     ensurePreWriteReady(() => _execWriteCurrentChapter(), {
-      label: '✨ 立即 AI 写本章',
+      label: '立即 AI 写本章',
     });
   }
 
@@ -6527,7 +6573,7 @@
     const mode = 'full';
     const btn = $('btn-ai-write-ch');
     if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> AI 写稿中...'; }
-    toast(`正在调用 ${getFastModelName()} 生成第 ${STATE.activeChapter?.num || ''} 章并进行 V1–V10 校验...`, 5000);
+    toast(`正在调用 ${getFastModelName()} 生成第 ${STATE.activeChapter?.num || ''} 章并进行 V1–V11 校验...`, 5000);
     try {
       const res = await apiFetch(projApi('ai/write-chapter'), {
         method: 'POST',
@@ -6544,7 +6590,7 @@
       const preservedCnt = res.locked_preserved_count
         ?? (Array.isArray(res.preserved_locked_blocks) ? res.preserved_locked_blocks.length : 0);
       if (res && (res.llm_error || res.model === 'deterministic')) {
-        toast(`⚠ AI 写章模型异常（${res.llm_error || '降级响应'}），已保护既有正文未强行覆盖`, 5000);
+        toast(`AI 写章模型异常（${res.llm_error || '降级响应'}），已保护既有正文未强行覆盖`, 5000);
       } else if (preservedCnt > 0) {
         toast(`AI 写作完成 · 已保护 ${preservedCnt} 个人工锁定段（仅重写未锁定段）${sugCnt ? `，生成 ${sugCnt} 条建议卡` : ''}`, 4600);
       } else {
@@ -6612,7 +6658,7 @@
           <span class="pill neutral">已冻结</span>
         </div>
         <div class="pop-footer-links">
-          <button class="btn btn-xs" onclick="closePopover();toggleSlotLock('${escAttr(slotKey)}')">🔓 解锁参数</button>
+          <button class="btn btn-xs" onclick="closePopover();toggleSlotLock('${escAttr(slotKey)}')">解锁参数</button>
           <button class="btn btn-xs btn-dark" onclick="closePopover();inspectFactProvenance('${escAttr(slotKey)}')">查看全链路溯源 →</button>
         </div>`;
     } else {
@@ -6623,7 +6669,7 @@
           <button class="btn btn-sm btn-dark" onclick="applyPopoverEdit('${escAttr(slotKey)}')">${isTxt ? '保存更新' : '更新联动'}</button>
         </div>
         <div class="pop-footer-links">
-          <button class="btn btn-xs" onclick="closePopover();toggleSlotLock('${escAttr(slotKey)}')">🔒 锁定参数</button>
+          <button class="btn btn-xs" onclick="closePopover();toggleSlotLock('${escAttr(slotKey)}')">锁定参数</button>
           <button class="btn btn-xs" onclick="closePopover();inspectFactProvenance('${escAttr(slotKey)}')">查看全链路溯源 →</button>
         </div>`;
     }
@@ -6760,7 +6806,7 @@
           payload: err.payload || {},
         });
       } else if (err && (err.status === 409 || String(err.message || '').includes('LOCKED') || String(err.message || '').includes('冻结'))) {
-        toast('🔒 该参数已冻结锁定，请先点击 🔒 解锁后再修改', 3800);
+        toast('该参数已冻结锁定，请先点击 解锁后再修改', 3800);
         renderParamsTable();
         renderFactStrip();
       } else {
@@ -6786,7 +6832,7 @@
       } else {
         fetchProvenance();
       }
-      toast(`参数「${slot.label || slotKey}」已${!slot.locked ? '上锁 🔒' : '解锁 🔓'}`);
+      toast(`参数「${slot.label || slotKey}」已${!slot.locked ? '上锁' : '解锁'}`);
     } catch (err) {
       toast(`锁定操作失败：${err.message}`, 3500);
     }
@@ -6819,13 +6865,13 @@
       return `
       <div class="fstrip-card">
         <label>${escHtml(item.label || item.slot_key)}</label>
-        <input type="text" value="${escAttr(item.value ?? '')}" ${item.locked ? 'disabled title="🔒 该参数已锁定，请先点击右侧 🔒 解锁"' : ''} onchange="updateSlotValue('${escAttr(item.slot_key)}', isNaN(Number(this.value)) ? this.value : Number(this.value))" />
+        <input type="text" value="${escAttr(item.value ?? '')}" ${item.locked ? 'disabled title="该参数已锁定，请先点击右侧 解锁"' : ''} onchange="updateSlotValue('${escAttr(item.slot_key)}', isNaN(Number(this.value)) ? this.value : Number(this.value))" />
         ${u ? `<span style="font-size:11.5px;color:var(--ink-3);">${escHtml(u)}</span>` : ''}
-        <span style="cursor:pointer;" onclick="toggleSlotLock('${escAttr(item.slot_key)}')" title="${item.locked ? '点击解锁参数' : '点击锁定参数'}">${item.locked ? '🔒' : '🔓'}</span>
+        <span style="cursor:pointer;display:inline-flex;align-items:center;color:var(--ink-2);" onclick="toggleSlotLock('${escAttr(item.slot_key)}')" title="${item.locked ? '点击解锁参数' : '点击锁定参数'}">${uiIco(item.locked ? 'lock' : 'unlock', 'ui-ico-xs')}</span>
         <button class="btn-chip-ins" onclick="insertSlotChipIntoActiveBlock('${escAttr(item.slot_key)}')" title="向当前正文段落插入该参数联动芯片">＋插芯片</button>
       </div>`;
     }).join('')
-      + `<button class="btn btn-sm btn-slate" onclick="triggerRecalc()">⚡ 重算</button>`
+      + `<button class="btn btn-sm btn-slate" onclick="triggerRecalc()">重算</button>`
       + `<button class="btn btn-sm" style="margin-left:auto;" onclick="switchView('params')">完整参数表 →</button>`;
   }
 
@@ -6880,7 +6926,7 @@
       return `
         <button type="button" class="slot-picker-item" onclick="insertSlotChipIntoActiveBlock('${escJsArg(s.slot_key)}')">
           <span class="slot-picker-item-left">
-            <span class="slot-picker-item-label">${escHtml(s.label || resolveFriendlySlotLabel(s.slot_key))}${s.locked ? ' 🔒' : ''}</span>
+            <span class="slot-picker-item-label">${escHtml(s.label || resolveFriendlySlotLabel(s.slot_key))}${s.locked ? '' : ''}</span>
             <span class="slot-picker-item-key">${escHtml(s.category || s.source_file || '项目基准参数')}</span>
           </span>
           <span class="slot-picker-item-val">${escHtml(valStr)} ＋</span>
@@ -6923,12 +6969,12 @@
             const destCh = (actObj && actObj.chapter_id) || STATE.activeChapterId;
             await loadChapter(destCh, { skipViewSwitch: true });
             await jumpToPatchCard(destCh, (actObj && actObj.block_id) || targetBlk.id);
-            toast(slashRes.message || '🔒 当前段落已人工锁定（V7 保护），已在段顶生成参数芯片修订建议卡', 4200);
+            toast(slashRes.message || '当前段落已人工锁定（V7 保护），已在段顶生成参数芯片修订建议卡', 4200);
             return true;
           }
         } catch (_) {}
       }
-      toast('🔒 当前段落已人工锁定（V7 保护），请先点击段头「🔒 人工已锁定」解锁后再插入参数芯片', 4200);
+      toast('当前段落已人工锁定（V7 保护），请先点击段头「人工已锁定」解锁后再插入参数芯片', 4200);
       return false;
     }
     const s = slotKey ? STATE.slotMap[slotKey] : null;
@@ -6944,7 +6990,7 @@
       });
       if (inserted) {
         if (STATE.view !== 'editor') switchView('editor', { skipReload: true });
-        toast(`✓ 已向「${targetBlk.title || targetBlk.id}」插入参数芯片「${(s && s.label) || slotKey}」（支持 ⌘Z 撤销）`);
+        toast(`已向「${targetBlk.title || targetBlk.id}」插入参数芯片「${(s && s.label) || slotKey}」（支持 ⌘Z 撤销）`);
         return true;
       }
     }
@@ -6967,7 +7013,7 @@
       renderEditor();
       fetchProvenance();
       fetchQualityMetrics(false);
-      toast(`✓ 已向「${targetBlk.title || targetBlk.id}」插入参数芯片「${(s && s.label) || slotKey}」`);
+      toast(`已向「${targetBlk.title || targetBlk.id}」插入参数芯片「${(s && s.label) || slotKey}」`);
       return true;
     } catch (err) {
       toast(`插入参数芯片失败：${err.message}`, 3500);
@@ -6987,8 +7033,10 @@
     const root = $('params-table-root');
     if (!root) return;
     if (STATE.project) {
-      $('params-view-title').textContent = `项目参数表（${STATE.project.name} · 项目统一基准参数）`;
+      const titleEl = $('params-view-title');
+      if (titleEl) titleEl.textContent = '项目参数表';
     }
+    syncFreezeAllButton();
 
     // Render sensitivity analysis card if present
     const sensEl = $('sensitivity-card');
@@ -7075,7 +7123,7 @@
                 : `<input type="text" class="param-inline-input ${isMissing ? 'missing' : ''} ${s.locked ? 'is-locked' : ''} ${isTxt ? 'is-text-param' : ''}"
                      value="${escAttr(s.value ?? '')}"
                      placeholder="${escAttr(isTxt ? getSlotInputPlaceholder(s) : '待补充')}"
-                     ${s.locked ? 'disabled title="🔒 该参数已冻结锁定，请先点击右侧 🔒 解锁后再修改"' : ''}
+                     ${s.locked ? 'disabled title="该参数已冻结锁定，请先点击右侧 解锁后再修改"' : ''}
                      onchange="updateSlotValue('${escAttr(s.slot_key)}', ${isTxt ? "this.value.trim()==='' ? null : this.value.trim()" : "this.value.trim()==='' ? null : (isNaN(Number(this.value)) ? this.value.trim() : Number(this.value))"}, { status: 'confirmed' })" />`;
               return `
                 <tr>
@@ -7093,7 +7141,7 @@
                   </td>
                   <td>
                     <button class="btn btn-xs ${s.locked ? 'btn-dark' : ''}" onclick="toggleSlotLock('${escAttr(s.slot_key)}')" title="切换参数锁">
-                      ${s.locked ? '🔒 锁' : '🔓 开'}
+                      ${uiIco(s.locked ? 'lock' : 'unlock', 'ui-ico-xs')}<span>${s.locked ? '已锁' : '解锁'}</span>
                     </button>
                   </td>
                 </tr>`;
@@ -7129,7 +7177,7 @@
     } catch (err) {
       toast(`重算失败：${err.message}`, 3500);
     } finally {
-      if (btn) { btn.disabled = false; btn.textContent = '⚡ 一键重算'; }
+      if (btn) { btn.disabled = false; btn.textContent = '一键重算'; }
     }
   }
 
@@ -7328,7 +7376,7 @@
 
     const ptab = $('ptab-schemes');
     if (ptab) {
-      ptab.textContent = schemes.length ? `⚖️ 方案比选沙盘 (${schemes.length})` : '⚖️ 方案比选沙盘';
+      ptab.textContent = schemes.length ? `方案比选沙盘 (${schemes.length})` : '方案比选沙盘';
     }
 
     const editingScheme = STATE.editingSchemeId ? schemes.find((s) => s.id === STATE.editingSchemeId) : null;
@@ -7338,7 +7386,7 @@
     const builderHtml = showBuilder ? `
       <div class="scheme-builder-card" id="scheme-builder-card">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
-          <strong style="font-size:13px;">${editingScheme ? `✎ 编辑比选方案 · ${escHtml(editingScheme.name)}` : '＋ 新建 What-If 比选方案（纯内存沙盘，绝不修改基准方案）'}</strong>
+          <strong style="font-size:13px;">${editingScheme ? `编辑比选方案 · ${escHtml(editingScheme.name)}` : '＋ 新建 What-If 比选方案（纯内存沙盘，绝不修改基准方案）'}</strong>
           ${schemes.length > 0 ? `<button class="btn btn-xs" onclick="cancelSchemeBuilder()">收起表单</button>` : ''}
         </div>
         <div class="scheme-builder-top">
@@ -7373,12 +7421,12 @@
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
           <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--ink-2);cursor:pointer;">
             <input type="checkbox" id="scheme-rec-checkbox" ${editingScheme && editingScheme.is_recommended ? 'checked' : ''} />
-            <span>设为 ★ 推荐方案</span>
+            <span>设为 推荐方案</span>
           </label>
           <div style="display:flex;gap:7px;">
             ${editingScheme ? `<button class="btn btn-sm" onclick="cancelSchemeBuilder()">取消编辑</button>` : ''}
             <button class="btn btn-sm btn-dark" id="btn-submit-scheme" onclick="submitSchemeForm()">
-              ${editingScheme ? '✓ 保存方案修改并重算' : '⚡ 计算并保存比选方案'}
+              ${editingScheme ? '✓ 保存方案修改并重算' : '计算并保存比选方案'}
             </button>
           </div>
         </div>
@@ -7389,14 +7437,14 @@
     const recText = (ct && ct.recommendation_text) || (data && data.recommendation_text) || '';
     const rawSummaryHtml = (ct && ct.summary_html) || (data && data.summary_html) || '';
     const summaryBoxContent = recText
-      ? `<strong>💡 比选结论与推荐意见：</strong>${escHtml(recText)}`
+      ? `<strong>比选结论与推荐意见：</strong>${escHtml(recText)}`
       : (rawSummaryHtml && !/<table[\s>]/i.test(rawSummaryHtml) ? rawSummaryHtml : '');
 
     const tableHtml = schemes.length ? `
       <div class="scheme-cmp-card">
         <div class="scheme-cmp-head">
           <div>
-            <strong style="font-size:13px;">📊 技术经济方案比选表（基准方案 A vs ${schemes.length} 个比选方案）</strong>
+            <strong style="font-size:13px;">技术经济方案比选表（基准方案 A vs ${schemes.length} 个比选方案）</strong>
             <span style="font-size:11.5px;color:var(--ink-3);margin-left:8px;">系统自动核算测算 · 绿色=指标更优 · 陶土橙=成本增高/需关注</span>
           </div>
           <span class="pill ok">0 误差沙盘</span>
@@ -7414,13 +7462,13 @@
                   <th class="${sc.is_recommended ? 'is-rec-col' : ''}" style="min-width:180px;">
                     <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
                       <span>${escHtml(sc.name)}</span>
-                      ${sc.is_recommended ? '<span class="pill green">★ 推荐方案</span>' : ''}
+                      ${sc.is_recommended ? `<span class="pill green">${uiIco('star-fill', 'ui-ico-xs')} 推荐方案</span>` : ''}
                     </div>
                     ${sc.description ? `<div style="font-size:11.5px;font-weight:500;color:var(--ink-2);margin-top:2px;">${escHtml(sc.description)}</div>` : ''}
                     <div class="scheme-col-actions">
-                      <button class="btn btn-xs ${sc.is_recommended ? 'active-toggle' : ''}" onclick="toggleRecommendScheme('${escAttr(sc.id)}')">${sc.is_recommended ? '★ 已推荐' : '☆ 设推荐'}</button>
-                      <button class="btn btn-xs" onclick="startEditScheme('${escAttr(sc.id)}')">✎ 编辑</button>
-                      <button class="btn btn-xs ${STATE.confirmDeleteKey === 'sch:' + sc.id ? 'btn-del-confirm' : ''}" onclick="deleteSchemeItem('${escAttr(sc.id)}','${escJsArg(sc.name || sc.id)}')">${STATE.confirmDeleteKey === 'sch:' + sc.id ? '确认删?' : '🗑 删除'}</button>
+                      <button class="btn btn-xs ${sc.is_recommended ? 'active-toggle' : ''}" onclick="toggleRecommendScheme('${escAttr(sc.id)}')">${uiIco(sc.is_recommended ? 'star-fill' : 'star', 'ui-ico-xs')} ${sc.is_recommended ? '已推荐' : '设推荐'}</button>
+                      <button class="btn btn-xs" onclick="startEditScheme('${escAttr(sc.id)}')">${uiIco('edit', 'ui-ico-xs')} 编辑</button>
+                      <button class="btn btn-xs ${STATE.confirmDeleteKey === 'sch:' + sc.id ? 'btn-del-confirm' : ''}" onclick="deleteSchemeItem('${escAttr(sc.id)}','${escJsArg(sc.name || sc.id)}')">${STATE.confirmDeleteKey === 'sch:' + sc.id ? '确认删?' : `${uiIco('trash', 'ui-ico-xs')} 删除`}</button>
                     </div>
                   </th>`).join('')}
               </tr>
@@ -7442,19 +7490,19 @@
         ${summaryBoxContent ? `<div class="scheme-summary-box">${summaryBoxContent}</div>` : ''}
       </div>` : `
       <div class="info-card empty-hint">
-        尚未创建比选方案。在上方输入调整参数（如减少班数、压缩地下建面或调整造价），点击「⚡ 计算并保存比选方案」即可 0.1s 生成并排技术经济比选表与 Excel Sheet 8！
+        尚未创建比选方案。在上方输入调整参数（如减少班数、压缩地下建面或调整造价），点击「计算并保存比选方案」即可 0.1s 生成并排技术经济比选表与 Excel Sheet 8！
       </div>`;
 
     root.innerHTML = `
       <div class="scheme-toolbar">
         <div>
-          <strong style="font-size:13px;">⚖️ 多方案 What-If 技术经济比选沙盘</strong>
+          <strong style="font-size:13px;">多方案 What-If 技术经济比选沙盘</strong>
           <div style="font-size:11.5px;color:var(--ink-2);margin-top:2px;">在不改动基准方案的前提下，实时测算不同建设规模/造价/节能方案的指标差异，一键写入第 5 章正文与导出 Excel 第 8 表。</div>
         </div>
         <div style="display:flex;gap:7px;flex-wrap:wrap;align-items:center;">
           ${schemes.length > 0 && !showBuilder ? `<button class="btn btn-sm" onclick="toggleSchemeBuilder(true)">＋ 新建比选方案</button>` : ''}
           <button class="btn btn-sm btn-terra" id="btn-insert-schemes-ch05" onclick="insertSchemesToChapter('ch05')" ${schemes.length === 0 ? 'disabled' : ''}>＋ 插入第5章比选正文</button>
-          <button class="btn btn-sm btn-slate" onclick="exportDeliverable('xlsx')">📊 导出含比选表 Excel</button>
+          <button class="btn btn-sm btn-slate" onclick="exportDeliverable('xlsx')">导出含比选表 Excel</button>
         </div>
       </div>
       ${builderHtml}
@@ -7520,13 +7568,13 @@
           method: 'PATCH',
           body: { name, description, overrides, is_recommended },
         });
-        toast(`✓ 已更新比选方案「${name}」并完成沙盘重算`);
+        toast(`已更新比选方案「${name}」并完成沙盘重算`);
       } else {
         await apiFetch(projApi('schemes'), {
           method: 'POST',
           body: { name, description, overrides, is_recommended },
         });
-        toast(`✓ 已新建比选方案「${name}」（0.1s 沙盘测算完成，基准方案未受影响）`);
+        toast(`已新建比选方案「${name}」（0.1s 沙盘测算完成，基准方案未受影响）`);
       }
       STATE.editingSchemeId = null;
       STATE.schemeBuilderOpen = false;
@@ -7535,7 +7583,7 @@
       toast(`保存比选方案失败：${err.message}`, 4000);
     } finally {
       STATE.isSavingScheme = false;
-      if (btn) { btn.disabled = false; btn.textContent = '⚡ 计算并保存比选方案'; }
+      if (btn) { btn.disabled = false; btn.textContent = '计算并保存比选方案'; }
     }
   }
 
@@ -7549,7 +7597,7 @@
         body: { is_recommended: !target.is_recommended },
       });
       await fetchSchemes();
-      toast(!target.is_recommended ? `★ 已将「${target.name}」设为推荐方案` : '已取消推荐标记');
+      toast(!target.is_recommended ? `已将「${target.name}」设为推荐方案` : '已取消推荐标记');
     } catch (err) {
       toast(`更新推荐状态失败：${err.message}`, 3500);
     }
@@ -7561,7 +7609,7 @@
         await apiFetch(projApi(`schemes/${encodeURIComponent(sid)}`), { method: 'DELETE' });
         if (STATE.editingSchemeId === sid) STATE.editingSchemeId = null;
         await fetchSchemes();
-        toast(`✓ 已删除比选方案「${schemeName || sid}」`);
+        toast(`已删除比选方案「${schemeName || sid}」`);
       } catch (err) {
         toast(`删除方案失败：${err.message}`, 3500);
       }
@@ -7582,7 +7630,7 @@
       const outBlkId = (res && res.block && res.block.id) || '';
       await refreshChaptersSummary();
       await jumpToBlock(outCh, outBlkId);
-      toast(`✓ 已将多方案技术经济比选表插入第 5 章正文（不触碰任何人工锁定段）`, 4200);
+      toast(`已将多方案技术经济比选表插入第 5 章正文（不触碰任何人工锁定段）`, 4200);
     } catch (err) {
       toast(`插入比选正文失败：${err.message}`, 4000);
     } finally {
@@ -7626,7 +7674,7 @@
     return `
       <details class="ch-charts-strip" id="ch-charts-strip-${escAttr(chId)}" open>
         <summary class="ch-charts-summary">
-          <span>📊 本章配套工程图表预览（${charts.length} 幅 · 同步嵌入导出 Word）</span>
+          <span>本章配套工程图表预览（${charts.length} 幅 · 同步嵌入导出 Word）</span>
           <span style="font-size:11.5px;color:var(--ink-3);font-weight:500;">点击缩略图放大查看</span>
         </summary>
         <div class="ch-charts-grid">
@@ -7661,13 +7709,13 @@
   }
 
   function openChartLightbox(pngPath, title) {
-    $('modal-title').textContent = `📊 ${title || '工程统计图预览'}`;
+    $('modal-title').textContent = `${title || '工程统计图预览'}`;
     $('modal-body').innerHTML = `
       <div style="text-align:center;padding:6px 0;">
         <img src="${escAttr(pngPath)}" alt="${escAttr(title || '')}" style="max-width:100%;max-height:70vh;border-radius:10px;border:1px solid rgba(20,21,21,0.1);background:#fff;" />
       </div>`;
     $('modal-foot').innerHTML = `
-      <button class="btn btn-slate" onclick="downloadBinary('${escJsArg(pngPath)}', '${escJsArg((title || 'chart') + '.png')}')">⬇ 下载高清 PNG</button>
+      <button class="btn btn-slate" onclick="downloadBinary('${escJsArg(pngPath)}', '${escJsArg((title || 'chart') + '.png')}')">下载高清 PNG</button>
       <button class="btn btn-dark" onclick="closeModal()">关闭</button>`;
     openModal();
   }
@@ -7684,7 +7732,7 @@
       <div class="charts-gallery-card" id="charts-gallery-card">
         <div class="schedule-card-head">
           <div class="schedule-title-wrap">
-            <span>📊 自动生成工程与财务统计图</span>
+            <span>自动生成工程与财务统计图</span>
             <span class="pill ok">同步嵌入报批 Word (.docx)</span>
           </div>
           <span class="pill neutral">${charts.length} 幅高清统计图</span>
@@ -7813,10 +7861,10 @@
     if (!root) return;
     const tables = STATE.standardTables || [];
     const tabBtn = $('ptab-tables');
-    if (tabBtn) tabBtn.textContent = `📊 专业附表预览 (${tables.length || 5}表)`;
+    if (tabBtn) tabBtn.textContent = `专业附表预览 (${tables.length || 5}表)`;
 
     if (!tables.length) {
-      root.innerHTML = `<div class="info-card empty-hint">暂无专业附表数据，点击右上角「⚡ 一键重算」刷新确定性附表。</div>`;
+      root.innerHTML = `<div class="info-card empty-hint">暂无专业附表数据，点击右上角「一键重算」刷新确定性附表。</div>`;
       return;
     }
 
@@ -7861,8 +7909,30 @@
     }).join('');
   }
 
+  function areAllEditableSlotsFrozen() {
+    const candidates = (STATE.slots || []).filter((s) => !s.is_derived && s.value !== null && s.value !== undefined && String(s.value).trim() !== '');
+    return candidates.length > 0 && candidates.every((s) => Boolean(s.locked || s.frozen));
+  }
+
+  function syncFreezeAllButton() {
+    const btn = $('btn-toggle-freeze-all');
+    if (!btn) return;
+    const allFrozen = areAllEditableSlotsFrozen();
+    btn.textContent = allFrozen ? '全部解锁' : '全部锁定';
+    btn.classList.toggle('btn-dark', !allFrozen);
+    btn.title = allFrozen ? '一键解锁全部已锁定参数以便修改' : '一键锁定全部已确认参数防误改';
+  }
+
+  async function toggleFreezeAllSlots() {
+    if (areAllEditableSlotsFrozen()) {
+      await unfreezeAllSlots();
+    } else {
+      await freezeAllSlots();
+    }
+  }
+
   async function freezeAllSlots() {
-    const btn = $('btn-freeze-all');
+    const btn = $('btn-toggle-freeze-all') || $('btn-freeze-all');
     if (btn) btn.disabled = true;
     try {
       const res = await apiFetch(projApi('slots/freeze-all'), { method: 'POST', body: {} });
@@ -7874,16 +7944,17 @@
       if (STATE.rightTab === 'inspector' && STATE.provActiveCat === 'fact' && STATE.inspectedItem && STATE.inspectedItem.key) {
         renderFactProvenance(STATE.inspectedItem.key);
       }
-      toast(`🔒 已锁定全部 ${res.frozen_count || 0} 项已确认参数`);
+      toast(`已锁定全部 ${res.frozen_count || 0} 项已确认参数`);
     } catch (err) {
       toast(`锁定失败：${err.message}`, 3500);
     } finally {
       if (btn) btn.disabled = false;
+      syncFreezeAllButton();
     }
   }
 
   async function unfreezeAllSlots() {
-    const btn = $('btn-unfreeze-all');
+    const btn = $('btn-toggle-freeze-all') || $('btn-unfreeze-all');
     if (btn) btn.disabled = true;
     try {
       const res = await apiFetch(projApi('slots/unfreeze-all'), { method: 'POST', body: {} });
@@ -7895,11 +7966,12 @@
       if (STATE.rightTab === 'inspector' && STATE.provActiveCat === 'fact' && STATE.inspectedItem && STATE.inspectedItem.key) {
         renderFactProvenance(STATE.inspectedItem.key);
       }
-      toast(`🔓 已解锁全部 ${res.unfrozen_count ?? res.unlocked_count ?? 0} 项参数`);
+      toast(`已解锁全部 ${res.unfrozen_count ?? res.unlocked_count ?? 0} 项参数`);
     } catch (err) {
       toast(`解锁失败：${err.message}`, 3500);
     } finally {
       if (btn) btn.disabled = false;
+      syncFreezeAllButton();
     }
   }
 
@@ -8105,18 +8177,18 @@
     const headTitle = [stdCode, displayNo, clauseTitle].filter(Boolean).join(' ');
 
     const crumbHtml = pathStr
-      ? `<div class="graph-breadcrumb">🧭 ${escHtml(String(pathStr).replace(/\s*(?:->|→)\s*/g, ' › '))}</div>`
+      ? `<div class="graph-breadcrumb">${escHtml(String(pathStr).replace(/\s*(?:->|→)\s*/g, ' › '))}</div>`
       : '';
 
     const localPrecNotes = (Array.isArray(cl.precedence_notes) ? cl.precedence_notes : [])
       .map(formatPrecedenceNote).filter(Boolean);
     const precHtml = (!opts.hideInlinePrecedence && localPrecNotes.length)
-      ? localPrecNotes.map((n) => `<div class="precedence-alert-pill"><span>⚡</span><span>优先适用：${escHtml(n)}</span></div>`).join('')
+      ? localPrecNotes.map((n) => `<div class="precedence-alert-pill"><span>${uiIco('bolt', 'ui-ico-xs')}</span><span>优先适用：${escHtml(n)}</span></div>`).join('')
       : '';
 
     const explainsHtml = explains.length ? `
       <details class="graph-section" ${defaultOpen ? 'open' : ''}>
-        <summary><span>📖 条文说明（EXPLAINS）</span><span class="pill neutral">${explains.length} 条</span></summary>
+        <summary><span>条文说明（EXPLAINS）</span><span class="pill neutral">${explains.length} 条</span></summary>
         <div class="graph-section-body">
           ${explains.map((ex) => {
             const txt = typeof ex === 'string' ? ex : (ex.text || ex.normalized_text_candidate || ex.content || ex.explanation || '');
@@ -8128,7 +8200,7 @@
 
     const tablesHtml = tables.length ? `
       <details class="graph-section" ${defaultOpen ? 'open' : ''}>
-        <summary><span>📊 关联附表（USES_TABLE）</span><span class="pill ok">${tables.length} 张</span></summary>
+        <summary><span>关联附表（USES_TABLE）</span><span class="pill ok">${tables.length} 张</span></summary>
         <div class="graph-section-body">
           ${tables.map((t) => renderGraphTableHtml(t)).join('')}
         </div>
@@ -8136,7 +8208,7 @@
 
     const formulasHtml = formulas.length ? `
       <details class="graph-section" ${defaultOpen ? 'open' : ''}>
-        <summary><span>🧮 计算公式（USES_FORMULA）</span><span class="pill ok">${formulas.length} 条</span></summary>
+        <summary><span>计算公式（USES_FORMULA）</span><span class="pill ok">${formulas.length} 条</span></summary>
         <div class="graph-section-body">
           ${formulas.map((fm) => {
             if (typeof fm === 'string') {
@@ -8157,7 +8229,7 @@
 
     const condExcHtml = condExcCount ? `
       <details class="graph-section" ${defaultOpen ? 'open' : ''}>
-        <summary><span>⚖️ 前提条件与例外情形（CONDITIONAL_ON / HAS_EXCEPTION）</span><span class="pill warn">${condExcCount} 项</span></summary>
+        <summary><span>前提条件与例外情形（CONDITIONAL_ON / HAS_EXCEPTION）</span><span class="pill warn">${condExcCount} 项</span></summary>
         <div class="graph-section-body">
           ${conditions.map((c) => {
             const txt = typeof c === 'string' ? c : (c.text || c.condition || c.description || c.normalized_text_candidate || c.label || '');
@@ -8280,7 +8352,7 @@
         : (st.title ? st.title.slice(0, 10) : '');
       return `
         <button class="pruned-std-chip ${active ? 'active' : ''}" title="${escAttr(st.reason || st.title || st.code)}" onclick="filterRefsByPrunedStandard('${escJsArg(st.code)}','${escJsArg(firstClause)}')">
-          <span>📘 ${escHtml(st.code)}</span>
+          <span>${escHtml(st.code)}</span>
           ${subText ? `<span class="chip-sub">${escHtml(subText)}</span>` : ''}
         </button>`;
     }).join('');
@@ -8289,13 +8361,13 @@
       ...localItems.map((it) => {
         const hi = it.local_code || it.local || it.code || '';
         const lo = it.national_code || it.national || it.overrides || '';
-        const txt = hi && lo ? `⚡ 地方优先：${hi} ＞ ${lo}` : `⚡ ${formatPrecedenceNote(it)}`;
+        const txt = hi && lo ? `地方优先：${hi} ＞ ${lo}` : `${formatPrecedenceNote(it)}`;
         return `<span class="prec-rule-pill local" title="${escAttr(it.reason || it.scope || txt)}" onclick="inspectClauseGraph('${escJsArg(hi || txt)}','')">${escHtml(txt)}</span>`;
       }),
       ...supItems.map((it) => {
         const hi = it.new_code || it.active || it.replacement || it.code || '';
         const lo = it.old_code || it.superseded || it.replaces || '';
-        const txt = hi && lo ? `⚠ 强规替代：${hi} 替代 ${lo}` : `⚠ ${formatPrecedenceNote(it)}`;
+        const txt = hi && lo ? `强规替代：${hi} 替代 ${lo}` : `${formatPrecedenceNote(it)}`;
         return `<span class="prec-rule-pill supersede" title="${escAttr(it.reason || txt)}" onclick="inspectClauseGraph('${escJsArg(hi || txt)}','')">${escHtml(txt)}</span>`;
       }),
     ].join('');
@@ -8388,9 +8460,9 @@
 
     const scopeMeta = (sc) => {
       const s = String(sc || 'builtin').toLowerCase();
-      if (s === 'global') return { cls: 'global', text: '🌐 全局' };
-      if (s === 'project') return { cls: 'project', text: '📁 项目' };
-      return { cls: 'builtin', text: '📦 内置' };
+      if (s === 'global') return { cls: 'global', text: '全局' };
+      if (s === 'project') return { cls: 'project', text: '项目' };
+      return { cls: 'builtin', text: '内置' };
     };
 
     const gCnt = packs.filter((p) => p.scope === 'global').length;
@@ -8468,7 +8540,7 @@
           fetchRefsGraphPreview(),
           fetchProvenance(),
         ]);
-        toast(`✓ 已删除标准图谱包「${stdCode || slug}」`);
+        toast(`已删除标准图谱包「${stdCode || slug}」`);
       } catch (err) {
         toast(`删除标准图谱包失败：${err.message}`, 4000);
       }
@@ -8490,8 +8562,8 @@
     }
 
     const headLabel = STATE.refGraphSelectedCode
-      ? `🧭 条款图谱聚焦 · ${STATE.refGraphSelectedCode}`
-      : (STATE.refQuery ? `🧭 条款图谱命中 · 「${STATE.refQuery}」` : `🧭 当前章节优先条款图谱（点击卡片展开说明 / 附表 / 公式）`);
+      ? `条款图谱聚焦 · ${STATE.refGraphSelectedCode}`
+      : (STATE.refQuery ? `条款图谱命中 · 「${STATE.refQuery}」` : `当前章节优先条款图谱（点击卡片展开说明 / 附表 / 公式）`);
 
     const firstCl = clauses[0] || {};
     const totalFormulas = clauses.reduce((s, c) => s + (Array.isArray(c.formulas) ? c.formulas.length : 0), 0);
@@ -8517,7 +8589,7 @@
         <div class="refs-graph-strip-head">
           <span>${escHtml(headLabel)}</span>
           <span style="display:inline-flex;gap:5px;align-items:center;">
-            ${gd.latency_ms !== undefined ? `<span class="pill green">⚡ ${escHtml(gd.latency_ms)}ms</span>` : ''}
+            ${gd.latency_ms !== undefined ? `<span class="pill green">${escHtml(gd.latency_ms)}ms</span>` : ''}
             <span class="pill ok">${clauses.length} 条图谱条款</span>
           </span>
         </div>
@@ -8579,7 +8651,7 @@
         const destCh = (sugRes && sugRes.chapter_id) || STATE.activeChapterId;
         await loadChapter(destCh, { skipViewSwitch: true });
         await jumpToPatchCard(destCh, (sugRes && sugRes.block_id) || targetBlock.id);
-        toast((sugRes && sugRes.message) || `🔒 当前段落已人工锁定，已为「${label}」生成段顶修订建议卡`, 4200);
+        toast((sugRes && sugRes.message) || `当前段落已人工锁定，已为「${label}」生成段顶修订建议卡`, 4200);
         return;
       }
       if (
@@ -8598,7 +8670,7 @@
         });
         if (ok) {
           switchView('editor', { skipReload: true });
-          toast(`✓ 已将「${label}」条款引用芯片插入当前段落（支持 ⌘Z 撤销）`);
+          toast(`已将「${label}」条款引用芯片插入当前段落（支持 ⌘Z 撤销）`);
           return;
         }
       }
@@ -8658,7 +8730,7 @@
               <span class="pill ok">命中 ${wb.count} 条外部政策</span>
             </div>
             <div style="font-size:12px;color:var(--ink-2);">已自动加入「Web 检索」分组，您可点击下方卡片「＋ 采纳进本项目」将其纳入写作与审校依据。</div>
-            <div style="font-size:11.5px;color:#1F5B42;margin-top:4px;font-weight:600;">🛡 已自动脱敏敏感实体（项目名/地块/投资额未出网${wb.strippedCount ? ` · 本次剥离 ${wb.strippedCount} 处` : ''}）</div>
+            <div style="font-size:11.5px;color:#1F5B42;margin-top:4px;font-weight:600;">已自动脱敏敏感实体（项目名/地块/投资额未出网${wb.strippedCount ? ` · 本次剥离 ${wb.strippedCount} 处` : ''}）</div>
           </div>`;
       } else {
         bannerEl.innerHTML = '';
@@ -8701,9 +8773,9 @@
 
       let freshnessBadgeHtml = '';
       if (isSup) {
-        freshnessBadgeHtml = `<span class="pill err">⚠ 已废止 → ${escHtml(supersededBy)}</span>`;
+        freshnessBadgeHtml = `<span class="pill err">已废止 → ${escHtml(supersededBy)}</span>`;
       } else if (isStale || isUnverified) {
-        const pillText = isUnverified ? '⏳ 待首次核验' : `⏳ 待复核 · 已超 ${daysOld} 天`;
+        const pillText = isUnverified ? '待首次核验' : `待复核 · 已超 ${daysOld} 天`;
         const staleTip = isUnverified
           ? '该规范尚无最近核验记录，建议点击核验现行状态'
           : (wItem && wItem.verified_at
@@ -8721,7 +8793,7 @@
 
       const replaceTraceHtml = isSup
         ? `<div class="norm-replace-trace" onclick="event.stopPropagation()">
-             📌 <strong>替代追溯（软约束提醒）：</strong>${escHtml(r.code || r.title || '该规范')} 已被 <strong>${escHtml(supersededBy)}</strong> 替代${(wItem && wItem.action) ? ` · ${escHtml(wItem.action)}` : ' · 建议核对本项目关联条款与审校结论'}
+             <strong>替代追溯（软约束提醒）：</strong>${escHtml(r.code || r.title || '该规范')} 已被 <strong>${escHtml(supersededBy)}</strong> 替代${(wItem && wItem.action) ? ` · ${escHtml(wItem.action)}` : ' · 建议核对本项目关联条款与审校结论'}
            </div>`
         : '';
 
@@ -8743,7 +8815,7 @@
           </div>
           <p style="font-size:12.5px;color:var(--ink-2);line-height:1.6;">${escHtml(excerpt)}</p>
           ${replaceTraceHtml}
-          ${r.url ? `<div style="margin-top:5px;font-size:11.5px;"><a href="${escAttr(r.url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" style="color:var(--tone-slate-deep);">🔗 ${escHtml(r.url)}</a></div>` : ''}
+          ${r.url ? `<div style="margin-top:5px;font-size:11.5px;"><a href="${escAttr(r.url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" style="color:var(--tone-slate-deep);">${escHtml(r.url)}</a></div>` : ''}
         </div>`;
     }).join('');
   }
@@ -8769,7 +8841,7 @@
       }),
     ];
     if (STATE.stdLens !== 'all' && !adoptedKeys.has(STATE.stdLens)) {
-      pills.push(`<button class="lens-pill active" onclick="clearStdLens()" title="点击清除当前依据透镜聚焦">🎯 ${escHtml(STATE.stdLens)} ✕</button>`);
+      pills.push(`<button class="lens-pill active" onclick="clearStdLens()" title="点击清除当前依据透镜聚焦">${escHtml(STATE.stdLens)} ✕</button>`);
     }
     container.innerHTML = pills.join('');
   }
@@ -8802,23 +8874,23 @@
   function openJsonlImportScopeModal(file) {
     if (!file) return;
     STATE.pendingRefUpload = { kind: 'zip', file };
-    $('modal-title').textContent = '📦 热导入标准图谱包 (.zip)';
+    $('modal-title').textContent = '热导入标准图谱包 (.zip)';
     $('modal-body').innerHTML = `
       <div class="prov-section" style="margin-bottom:11px;">
         <div class="prov-label">
           <span>待导入标准图谱包</span>
           <span class="pill ok">${escHtml(formatBytesShort(file.size))}</span>
         </div>
-        <div style="font-size:13px;font-weight:700;color:var(--ink);">📦 ${escHtml(file.name)}</div>
+        <div style="font-size:13px;font-weight:700;color:var(--ink);">${escHtml(file.name)}</div>
         <div style="font-size:11.5px;color:var(--ink-2);margin-top:3px;">将自动校验 标准规范图谱包 条款、公式、附表与关系边，完成后立即展开全景标准知识图谱。</div>
       </div>
       <label class="sg-scope-check">
         <input type="checkbox" id="sg-zip-global-scope" />
-        <span><strong>🌐 设为同行业全局共享</strong>（勾选后同行业所有新建与既有项目自动生效）</span>
+        <span><strong>设为同行业全局共享</strong>（勾选后同行业所有新建与既有项目自动生效）</span>
       </label>`;
     $('modal-foot').innerHTML = `
       <button class="btn" onclick="closeModal()">取消</button>
-      <button class="btn btn-terra" id="btn-confirm-zip-import" onclick="confirmJsonlImportWithScope()">✨ 立即热导入图谱包</button>`;
+      <button class="btn btn-terra" id="btn-confirm-zip-import" onclick="confirmJsonlImportWithScope()">立即热导入图谱包</button>`;
     openModal();
   }
 
@@ -8859,19 +8931,19 @@
     const isGraph = pending.mode === 'build_graph';
     const file = pending.file;
 
-    $('modal-title').textContent = '📜 上传规范 / 政策文件';
+    $('modal-title').textContent = '上传规范 / 政策文件';
     $('modal-body').innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
-        <strong style="font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">📄 ${escHtml(file.name)}</strong>
+        <strong style="font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(file.name)}</strong>
         <span class="pill neutral">${escHtml(formatBytesShort(file.size))}</span>
       </div>
       <div class="sg-route-grid">
         <button type="button" class="sg-route-card ${!isGraph ? 'active' : ''}" id="sg-route-opt-red" onclick="setRefRouteMode('red_header')">
-          <div class="sg-route-title">📄 快速作为红头文件入库（~3秒）</div>
+          <div class="sg-route-title">快速作为红头文件入库（~3秒）</div>
           <div class="sg-route-sub">即时抽取正文并赋予本项目最高优先级（L1），适合批复、会议纪要与地方红头政策。</div>
         </button>
         <button type="button" class="sg-route-card ${isGraph ? 'active' : ''}" id="sg-route-opt-graph" onclick="setRefRouteMode('build_graph')">
-          <div class="sg-route-title">✨ AI 智能提取强条与公式构建图谱（~20秒）</div>
+          <div class="sg-route-title">AI 智能提取强条与公式构建图谱（~20秒）</div>
           <div class="sg-route-sub">自动识别黑体强条、附表与公式生成结构化标准图谱，支持全景可视化与导出 .zip 复用。</div>
         </button>
       </div>
@@ -8883,14 +8955,14 @@
           </div>
           <label class="sg-scope-check">
             <input type="checkbox" id="sg-build-global-scope" />
-            <span><strong>🌐 设为同行业全局共享</strong>（同行业所有新建与既有项目自动继承该标准图谱）</span>
+            <span><strong>设为同行业全局共享</strong>（同行业所有新建与既有项目自动继承该标准图谱）</span>
           </label>
         </div>` : ''}`;
 
     $('modal-foot').innerHTML = `
       <button class="btn" onclick="closeModal()">取消</button>
       <button class="btn ${isGraph ? 'btn-terra' : 'btn-dark'}" id="btn-confirm-ref-route" onclick="confirmRefPdfRoute()">
-        ${isGraph ? '✨ 开始 AI 构建标准图谱' : '📄 立即作为红头文件入库'}
+        ${isGraph ? '开始 AI 构建标准图谱' : '立即作为红头文件入库'}
       </button>`;
   }
 
@@ -8936,8 +9008,8 @@
         url: projApi('refs/import-jsonl-pack'),
         formData: fd,
         files: [file],
-        icon: '📦',
-        title: `热导入标准图谱包（${scope === 'global' ? '🌐 全局共享' : '📁 本项目'}）`,
+        iconName: 'box',
+        title: `热导入标准图谱包（${scope === 'global' ? '全局共享' : '本项目'}）`,
         steps: ['1. 上传传输', '2. 校验图谱压缩包', '3. 构建条款/公式索引', '4. 点亮全景知识图谱'],
         step1Desc: `正在上传图谱包《${file.name}》`,
         step2Desc: '正在解压校验 JSONL 标准条款、公式与附表结构…',
@@ -8959,7 +9031,7 @@
       const tbCnt = (res && res.tables_count) ?? 0;
       const lat = (res && res.latency_ms !== undefined && res.latency_ms !== null) ? `${res.latency_ms}ms` : '<2ms';
       switchView('refs', { skipReload: true });
-      toast(`✓ 已热加载 ${loadedCode}（${scope === 'global' ? '全局共享' : '本项目'}）：${clCnt} 条条款 · ${fmCnt} 个公式 · ${tbCnt} 张附表（${lat}）`, 5000);
+      toast(`已热加载 ${loadedCode}（${scope === 'global' ? '全局共享' : '本项目'}）：${clCnt} 条条款 · ${fmCnt} 个公式 · ${tbCnt} 张附表（${lat}）`, 5000);
       openStandardKnowledgeAtlas({ mode: 'topology', focusCode: loadedCode });
     } catch (err) {
       toast(`导入标准图谱包失败：${err.message}`, 4500);
@@ -8989,8 +9061,8 @@
         url: projApi('refs/build-graph'),
         formData: fd,
         files: [file],
-        icon: '✨',
-        title: `AI 构建结构化标准图谱（${scope === 'global' ? '🌐 全局共享' : '📁 本项目'}）`,
+        iconName: 'sparkle',
+        title: `AI 构建结构化标准图谱（${scope === 'global' ? '全局共享' : '本项目'}）`,
         steps: ['1. 上传规范文件', '2. 扫描检测与原文提取', '3. AI 提取强条/公式/附表', '4. 热加载并点亮图谱'],
         step1Desc: `正在上传规范原文《${file.name}》`,
         step2Desc: '正在提取忠实原文、页码与扫描件检测（零幻觉防伪造）…',
@@ -9011,7 +9083,7 @@
       const fmCnt = (res && res.formulas_count) ?? 0;
       const tbCnt = (res && res.tables_count) ?? 0;
       switchView('refs', { skipReload: true });
-      toast(`✨ 已成功构建标准图谱 ${builtCode}：${clCnt} 条条款 · ${fmCnt} 个公式 · ${tbCnt} 张附表`, 5200);
+      toast(`已成功构建标准图谱 ${builtCode}：${clCnt} 条条款 · ${fmCnt} 个公式 · ${tbCnt} 张附表`, 5200);
       openStandardKnowledgeAtlas({ mode: 'topology', focusCode: builtCode });
     } catch (err) {
       toast(`AI 构建图谱失败：${err.message}`, 5000);
@@ -9043,7 +9115,7 @@
         url: projApi('refs/upload'),
         formData: fd,
         files: [file],
-        icon: '📜',
+        iconName: 'file',
         title: '上传并解析红头文件',
         steps: ['1. 上传传输', '2. 文档解析与扫描检测', '3. 抽取条文与设最高优', '4. 同步刷新依据库'],
         step1Desc: `正在上传红头文件《${file.name}》`,
@@ -9137,7 +9209,7 @@
   async function triggerWebPolicySearch() {
     if (STATE.isWebSearching) return;
     if (effectiveSecurityMode() === 'air_gapped') {
-      toast('🛡 当前为涉密纯内网模式，已物理禁用外网检索，仅使用本地三源标准包', 3800);
+      toast('当前为涉密纯内网模式，已物理禁用外网检索，仅使用本地三源标准包', 3800);
       return;
     }
     STATE.isWebSearching = true;
@@ -9164,7 +9236,7 @@
       if (err && err.payload && err.payload.code === 'AIR_GAPPED_BLOCKED') {
         STATE.securityMode = 'air_gapped';
         syncSecurityModeUi();
-        toast('🛡 涉密内网模式已拦截外网请求，请使用本地三源标准库', 4000);
+        toast('涉密内网模式已拦截外网请求，请使用本地三源标准库', 4000);
       } else {
         toast(`Web 政策检索失败：${err.message}`, 3500);
       }
@@ -9232,7 +9304,7 @@
         const destCh = (sugRes && sugRes.chapter_id) || STATE.activeChapterId;
         await loadChapter(destCh, { skipViewSwitch: true });
         await jumpToPatchCard(destCh, (sugRes && sugRes.block_id) || targetBlock.id);
-        toast((sugRes && sugRes.message) || `🔒 当前段落已人工锁定，已为「${refLabel}」生成段顶修订建议卡`, 4200);
+        toast((sugRes && sugRes.message) || `当前段落已人工锁定，已为「${refLabel}」生成段顶修订建议卡`, 4200);
         return;
       }
       if (
@@ -9251,7 +9323,7 @@
         });
         if (ok) {
           switchView('editor', { skipReload: true });
-          toast(`✓ 已将「${r.code || r.title}」引用芯片插入当前段落（支持 ⌘Z 撤销）`);
+          toast(`已将「${r.code || r.title}」引用芯片插入当前段落（支持 ⌘Z 撤销）`);
           return;
         }
       }
@@ -9307,9 +9379,9 @@
     }
 
     const waveDefs = [
-      { wave: 1, title: 'Wave 1 · 基础方案', desc: '第 2–5 章：需求产出、选址保障、建筑/结构/机电方案' },
-      { wave: 2, title: 'Wave 2 · 评估测算', desc: '第 6–9 章：运营方案、投融资财务、节能环保与风险' },
-      { wave: 3, title: 'Wave 3 · 总纲收口', desc: '第 1、10 章：全篇口径汇总、主要指标表与研究结论' },
+      { wave: 1, title: '第一波次 · 基础方案', desc: '第 2–5 章：需求产出、选址保障、建筑/结构/机电方案' },
+      { wave: 2, title: '第二波次 · 评估测算', desc: '第 6–9 章：运营方案、投融资财务、节能环保与风险' },
+      { wave: 3, title: '第三波次 · 总纲收口', desc: '第 1、10 章：全篇口径汇总、主要指标表与研究结论' },
     ];
 
     grid.innerHTML = waveDefs.map((wd) => {
@@ -9358,10 +9430,10 @@
                 </div>
                 <div class="wave-ch-meta">
                   <span class="pill ${modelCls}">${modelName}</span>
-                  ${jc.lint_pass === true ? '<span class="pill green">V1–V10 通过</span>' : (jc.lint_pass === false ? '<span class="pill warn">V1–V10 有提示</span>' : '')}
+                  ${jc.lint_pass === true ? '<span class="pill green">V1–V11 通过</span>' : (jc.lint_pass === false ? '<span class="pill warn">V1–V11 有提示</span>' : '')}
                   ${jc.heal_rounds ? `<span>自愈 ${jc.heal_rounds} 轮</span>` : ''}
                   ${jc.elapsed_s ? `<span>${jc.elapsed_s}s</span>` : ''}
-                  <button class="btn btn-xs" id="btn-wave-ch-${escAttr(c.id)}" style="margin-left:auto;" onclick="runSingleChapterFromProgress('${escAttr(c.id)}')">⚡ 单章生成/重跑</button>
+                  <button class="btn btn-xs" id="btn-wave-ch-${escAttr(c.id)}" style="margin-left:auto;" onclick="runSingleChapterFromProgress('${escAttr(c.id)}')">单章生成/重跑</button>
                 </div>
                 ${jc.error ? `<div style="font-size:11.5px;color:var(--err-ink);">${escHtml(jc.error)}</div>` : ''}
               </div>`;
@@ -9394,7 +9466,7 @@
   }
 
   async function startAllWaves() {
-    ensurePreWriteReady(() => _execStartAllWaves(), { label: '🚀 立即启动三波次全篇生成' });
+    ensurePreWriteReady(() => _execStartAllWaves(), { label: '立即启动三波次全篇生成' });
   }
 
   async function _execStartAllWaves() {
@@ -9406,7 +9478,7 @@
       STATE.waveJob = (res && res.job) || null;
       renderProgressView();
       startWavePolling();
-      toast('已启动 Wave 1 → 2 → 3 三波次全篇生成（核心专章自动深化）');
+      toast('已启动三波次全篇生成（核心专章自动深化）');
     } catch (err) {
       if (isJobAlreadyRunningError(err)) {
         toast('该项目已有全篇生成任务正在运行，已自动接入实时进度', 3600);
@@ -9422,7 +9494,7 @@
   }
 
   async function runSingleChapterFromProgress(chapterId) {
-    ensurePreWriteReady(() => _execRunSingleChapterFromProgress(chapterId), { label: `⚡ 立即生成第 ${chapterId} 章` });
+    ensurePreWriteReady(() => _execRunSingleChapterFromProgress(chapterId), { label: `立即生成第 ${chapterId} 章` });
   }
 
   async function _execRunSingleChapterFromProgress(chapterId) {
@@ -9449,7 +9521,7 @@
       const preservedCnt = res.locked_preserved_count
         ?? (Array.isArray(res.preserved_locked_blocks) ? res.preserved_locked_blocks.length : 0);
       if (res && (res.llm_error || res.model === 'deterministic')) {
-        toast(`⚠ 章节 ${chapterId} AI 模型异常（${res.llm_error || '降级响应'}），已保留原有正文`, 5000);
+        toast(`章节 ${chapterId} AI 模型异常（${res.llm_error || '降级响应'}），已保留原有正文`, 5000);
       } else if (preservedCnt > 0) {
         toast(`章节 ${chapterId} AI 写作完成 · 已保护 ${preservedCnt} 个人工锁定段（仅重写未锁定段）`, 4600);
       } else {
@@ -9458,7 +9530,7 @@
     } catch (err) {
       toast(`单章生成失败：${err.message}`, 3500);
     } finally {
-      if (btn) { btn.disabled = false; btn.textContent = '⚡ 单章生成/重跑'; }
+      if (btn) { btn.disabled = false; btn.textContent = '单章生成/重跑'; }
     }
   }
 
@@ -9780,7 +9852,7 @@
 
     stream.innerHTML = STATE.chatMessages.map((m, msgIdx) => {
       if (m.role === 'divider') {
-        return `<div class="chat-ch-divider" data-chapter-id="${escAttr(m.chapter_id || '')}"><span>📍 ${escHtml(m.label || '已切换章节')}</span></div>`;
+        return `<div class="chat-ch-divider" data-chapter-id="${escAttr(m.chapter_id || '')}"><span>${escHtml(m.label || '已切换章节')}</span></div>`;
       }
       if (m.role === 'user') {
         return `
@@ -9795,7 +9867,7 @@
       const abortedTag = meta.aborted ? `<span class="pill warn" style="font-size:11.5px;">已停止</span>` : '';
       const thinkingHtml = meta.thinking ? `
         <details class="ai-thinking-box">
-          <summary>💭 深度思考过程 · 点击展开</summary>
+          <summary>深度思考过程 · 点击展开</summary>
           <div class="ai-thinking-content">${escHtml(meta.thinking)}</div>
         </details>` : '';
       const citesHtml = renderCitationsRow(meta.citations);
@@ -9805,8 +9877,14 @@
       });
       const hasApplyAction = actions.some((act) => act && typeof act === 'object' && act.type === 'apply_copilot_suggestion');
       const rawContentStr = String(m.content || '').trim();
+      const prevMsg = msgIdx > 0 ? STATE.chatMessages[msgIdx - 1] : null;
+      const isSlashReply = m.model === 'slash'
+        || meta.model === 'slash'
+        || String(meta.model || m.model || '').toLowerCase().includes('slash')
+        || Boolean(prevMsg && prevMsg.role === 'user' && String(prevMsg.content || '').trim().startsWith('/'))
+        || /^(已将「|已恢复|已锁定|已解锁|已完成|已定位|已切换|已生成|已精简|已展开)/.test(rawContentStr);
       const canOfferFallbackApply = !hasApplyAction
-        && meta.model !== 'slash'
+        && !isSlashReply
         && !meta.aborted
         && rawContentStr.length >= 30
         && !rawContentStr.startsWith('调用 AI 副驾失败');
@@ -9948,7 +10026,7 @@
         <span class="pill warn" id="live-stream-status" style="font-size:11.5px;"><span class="spinner"></span> 实时生成</span>
       </div>
       <details class="ai-thinking-box" id="live-thinking-box" style="display:none;" open>
-        <summary id="live-thinking-summary">💭 深度思考中…</summary>
+        <summary id="live-thinking-summary">深度思考中…</summary>
         <div class="ai-thinking-content" id="live-thinking-content"></div>
       </details>
       <div class="ai-body" id="live-stream-body"><span class="stream-caret"></span></div>
@@ -10003,7 +10081,7 @@
             const sumEl = $('live-thinking-summary');
             if (box && box.style.display !== 'none') {
               box.open = false;
-              if (sumEl) sumEl.textContent = '💭 已深度思考 · 点击展开过程';
+              if (sumEl) sumEl.textContent = '已深度思考 · 点击展开过程';
             }
           }
           replyText += chunk;
@@ -10081,7 +10159,7 @@
       }
 
       const finalText = streamError
-        ? `${replyText}\n\n⚠ 流式传输中断：${streamError}`
+        ? `${replyText}\n\n 流式传输中断：${streamError}`
         : (replyText || '已完成处理。');
       STATE.chatMessages.push({
         id: streamMessageId || undefined,
@@ -10121,7 +10199,7 @@
       } else {
         STATE.chatMessages.push({
           role: 'assistant',
-          content: `${replyText}\n\n⚠ 连接中断：${err.message}`,
+          content: `${replyText}\n\n 连接中断：${err.message}`,
           meta: { model: streamModel, thinking: thinkingText, citations, elapsed_ms: Math.round(performance.now() - t0) },
         });
         renderChatStream();
@@ -10291,7 +10369,7 @@
   function renderEmptyProvenance(cat, msg) {
     const selBar = $('prov-selector-bar');
     if (selBar) { selBar.style.display = 'none'; selBar.innerHTML = ''; }
-    $('insp-source-type').textContent = ({ fact: '📄 数字溯源', formula: '🧮 公式溯源', constraint: '📏 约束溯源', other: '📝 其他溯源' })[cat] || '全链路溯源';
+    $('insp-source-type').textContent = ({ fact: '数字溯源', formula: '公式溯源', constraint: '约束溯源', other: '其他溯源' })[cat] || '全链路溯源';
     $('insp-title').textContent = msg;
     $('insp-badge').className = 'pill neutral';
     $('insp-badge').textContent = '空';
@@ -10378,16 +10456,16 @@
     const usedChs = (factItem && Array.isArray(factItem.used_in_chapters)) ? factItem.used_in_chapters : [];
     const isMissing = val === null || val === undefined || val === '' || (factItem && factItem.status === 'missing');
 
-    $('insp-source-type').textContent = '📄 数字溯源';
-    $('insp-title').textContent = `📄 数字溯源 · ${label}`;
+    $('insp-source-type').textContent = '数字溯源';
+    $('insp-title').textContent = `数字溯源 · ${label}`;
     $('insp-badge').className = `pill ${locked ? 'ok' : (isMissing ? 'warn' : 'neutral')}`;
-    $('insp-badge').textContent = locked ? '🔒 已锁定' : (isMissing ? '⚠ 待补齐' : '🔓 可编辑');
+    $('insp-badge').textContent = locked ? '已锁定' : (isMissing ? '待补齐' : '可编辑');
     $('insp-superseded-warn').style.display = 'none';
     if ($('insp-precedence-alerts')) $('insp-precedence-alerts').innerHTML = '';
     $('insp-quote').style.display = 'none';
     $('insp-clauses-list').innerHTML = '';
 
-    const decLabels = { adopt: '✓ 已采纳', keep: '保留原值', ask_client: '转甲方确认', pending: '⏳ 待裁决' };
+    const decLabels = { adopt: '✓ 已采纳', keep: '保留原值', ask_client: '转甲方确认', pending: '待裁决' };
     const historyHtml = history.length ? `
       <div class="prov-section">
         <div class="prov-label"><span>多轮提资变更时间线</span><span class="pill ok">${history.length} 轮记录</span></div>
@@ -10419,7 +10497,7 @@
             const cid = typeof c === 'string' ? c : (c.chapter_id || c.id || '');
             const chObj = STATE.chapters.find((x) => x.id === cid);
             const lbl = typeof c === 'object' && c.title ? `${cid.toUpperCase()} ${c.title}` : (chObj ? `第${chObj.num}章 ${chObj.title}` : cid.toUpperCase());
-            return `<button class="prov-node" onclick="loadChapter('${escAttr(cid)}')">📑 ${escHtml(lbl)}</button>`;
+            return `<button class="prov-node" onclick="loadChapter('${escAttr(cid)}')">${escHtml(lbl)}</button>`;
           }).join('')}
         </div>
       </div>` : '';
@@ -10428,7 +10506,7 @@
       $('insp-prov-body').innerHTML = `
         <div class="prov-check ${isMissing ? 'warn' : 'ok'}">
           ${isMissing
-            ? '⚠ 客户资料缺失 · 已诚实留白（绝不编造数值，待补传或手工补录）'
+            ? '客户资料缺失 · 已诚实留白（绝不编造数值，待补传或手工补录）'
             : `✓ 当前唯一口径：${escHtml(formatValWithUnit(val, unit))}（客户原件输入 · 键名 ${escHtml(slotKey)}）`}
         </div>
         <div class="prov-section">
@@ -10442,9 +10520,9 @@
 
     $('insp-meta').textContent = `项目参数基准库 · 修改后 0.1s 触发自动核算引擎全篇联动`;
     $('insp-actions').innerHTML = `
-      <input type="text" id="insp-edit-val" class="blank-input" style="width:118px;" value="${escAttr(val ?? '')}" ${locked ? 'disabled title="🔒 该参数已冻结锁定，请先点击解锁"' : ''} placeholder="输入新值" onkeydown="if(event.key==='Enter'){applyInspectorSlotEdit('${escAttr(slotKey)}');}" />
+      <input type="text" id="insp-edit-val" class="blank-input" style="width:118px;" value="${escAttr(val ?? '')}" ${locked ? 'disabled title="该参数已冻结锁定，请先点击解锁"' : ''} placeholder="输入新值" onkeydown="if(event.key==='Enter'){applyInspectorSlotEdit('${escAttr(slotKey)}');}" />
       <button class="btn btn-sm btn-dark" ${locked ? 'disabled title="请先点击右侧解锁后再修改"' : ''} onclick="applyInspectorSlotEdit('${escAttr(slotKey)}')">更新联动</button>
-      <button class="btn btn-sm" onclick="toggleSlotLock('${escAttr(slotKey)}')">${locked ? '🔓 解锁' : '🔒 上锁'}</button>`;
+      <button class="btn btn-sm" onclick="toggleSlotLock('${escAttr(slotKey)}')">${locked ? '解锁' : '上锁'}</button>`;
   }
 
   function renderFormulaProvenance(slotKey) {
@@ -10477,7 +10555,7 @@
     const comp = (fItem && fItem.compliance) || null;
     const compCls = comp ? (comp.status === 'warn' ? 'warn' : (comp.status === 'info' ? 'info' : 'ok')) : 'ok';
     const compText = comp
-      ? `${comp.status === 'warn' ? '⚠' : '✓'} ${comp.benchmark ? `【${comp.benchmark}】` : ''}${comp.note || '符合确定性测算口径'}`
+      ? `${comp.status === 'warn' ? '' : '✓'} ${comp.benchmark ? `【${comp.benchmark}】` : ''}${comp.note || '符合确定性测算口径'}`
       : `✓ 自动核算引擎推导（系统校验核算 · 当前结果：${valStr}）`;
 
     const stdRefs = [];
@@ -10488,8 +10566,8 @@
     if (fItem && Array.isArray(fItem.standard_refs)) stdRefs.push(...fItem.standard_refs);
     const usedChs = (fItem && Array.isArray(fItem.used_in_chapters)) ? fItem.used_in_chapters : [];
 
-    $('insp-source-type').textContent = '🧮 公式溯源';
-    $('insp-title').textContent = `🧮 公式溯源 · ${label}`;
+    $('insp-source-type').textContent = '公式溯源';
+    $('insp-title').textContent = `公式溯源 · ${label}`;
     $('insp-badge').className = `pill ${compCls === 'warn' ? 'warn' : 'ok'}`;
     $('insp-badge').textContent = '自动派生';
     $('insp-superseded-warn').style.display = 'none';
@@ -10505,7 +10583,7 @@
             const uk = u.slot_key || u.key || '';
             const uKind = u.kind === 'formula' ? 'formula' : 'fact';
             const uVal = (u.value === null || u.value === undefined || u.value === '') ? '待补充' : formatValWithUnit(u.value, u.unit);
-            const icon = uKind === 'formula' ? '🧮' : '📄';
+            const icon = uiIco(uKind === 'formula' ? 'formula' : 'file', 'ui-ico-xs');
             const srcTip = u.source_file ? `${u.source_file}${u.source_page ? ' ' + u.source_page : ''}` : '点击向上追溯';
             return `<button class="prov-node" title="${escAttr(srcTip)}" onclick="drillToUpstreamSlot('${escJsArg(uk)}','${escJsArg(uKind)}','${escJsArg(slotKey)}','${escJsArg(label)}')">${icon} ${escHtml(u.label || uk)}：<strong>${escHtml(uVal)}</strong></button>`;
           }).join('')}
@@ -10514,14 +10592,14 @@
 
     const stdRefsHtml = stdRefs.length ? `
       <div class="prov-section">
-        <div class="prov-label">公式依据的标准 / 政策（点击直达 📏 约束图谱）</div>
+        <div class="prov-label">公式依据的标准 / 政策（点击直达约束图谱）</div>
         <div class="prov-chain">
           ${stdRefs.map((sr) => {
             const sCode = typeof sr === 'string' ? sr : (sr.code || sr.standard_code || '');
             const sClause = typeof sr === 'object' ? (sr.clause || sr.clause_no || '') : '';
             const sTitle = typeof sr === 'object' ? (sr.title || '') : '';
             const lbl = `${sCode}${sClause ? ` §${sClause}` : ''}${sTitle ? ` · ${sTitle}` : ''}`;
-            return `<button class="prov-node std" onclick="drillToStandardRef('${escJsArg(sCode)}','${escJsArg(sClause)}','${escJsArg(slotKey)}','${escJsArg(label)}')">📏 ${escHtml(lbl)}</button>`;
+            return `<button class="prov-node std" onclick="drillToStandardRef('${escJsArg(sCode)}','${escJsArg(sClause)}','${escJsArg(slotKey)}','${escJsArg(label)}')">${uiIco('ruler', 'ui-ico-xs')} ${escHtml(lbl)}</button>`;
           }).join('')}
         </div>
       </div>` : '';
@@ -10534,7 +10612,7 @@
             const cid = typeof c === 'string' ? c : (c.chapter_id || c.id || '');
             const chObj = STATE.chapters.find((x) => x.id === cid);
             const lbl = chObj ? `第${chObj.num}章 ${chObj.title}` : cid.toUpperCase();
-            return `<button class="prov-node" onclick="loadChapter('${escAttr(cid)}')">📑 ${escHtml(lbl)}</button>`;
+            return `<button class="prov-node" onclick="loadChapter('${escAttr(cid)}')">${escHtml(lbl)}</button>`;
           }).join('')}
         </div>
       </div>` : '';
@@ -10554,7 +10632,7 @@
 
     $('insp-meta').textContent = `自动核算引擎（系统自动校验核算，任意上游数字改动 0.1s 全篇重算）`;
     $('insp-actions').innerHTML = `
-      <button class="btn btn-sm btn-slate" onclick="triggerRecalc()">⚡ 一键重算</button>
+      <button class="btn btn-sm btn-slate" onclick="triggerRecalc()">一键重算</button>
       <button class="btn btn-sm" onclick="toggleFactStrip(true)">⊞ 调源头参数</button>`;
   }
 
@@ -10562,7 +10640,7 @@
     pushProvHistory({
       kind: 'formula',
       key: fromFormulaKey,
-      label: `🧮 公式：${fromFormulaLabel}`,
+      label: `公式：${fromFormulaLabel}`,
       shortBack: '上层公式',
     });
     if (targetKind === 'formula') {
@@ -10576,7 +10654,7 @@
     pushProvHistory({
       kind: 'formula',
       key: fromFormulaKey,
-      label: `🧮 公式：${fromFormulaLabel}`,
+      label: `公式：${fromFormulaLabel}`,
       shortBack: '上层公式',
     });
     inspectClauseGraph(code, clause || '', { preserveHistory: true });
@@ -10646,7 +10724,7 @@
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:${affected.length ? '7px' : '0'};">
           <button class="btn btn-sm btn-slate" onclick="highlightAffectedBlocks('${escJsArg(code)}', '${encodedIds}', '${firstCh}', '${firstBid}')">
-            🔍 依据透镜高亮受影响段落 (${affected.length})
+            依据透镜高亮受影响段落 (${affected.length})
           </button>
           ${STATE.stdLens !== 'all' ? `<button class="btn btn-xs" onclick="clearStdLens()">清除透镜高亮</button>` : ''}
         </div>
@@ -10654,7 +10732,7 @@
           <div class="prov-chain">
             ${affected.slice(0, 8).map((ab) => `
               <button class="prov-node" onclick="jumpToBlock('${escAttr(ab.chapter_id || '')}','${escAttr(ab.block_id || '')}')">
-                📑 ${escHtml((ab.chapter_id || '').toUpperCase())} · ${escHtml(ab.title || ab.block_id)}
+                ${escHtml((ab.chapter_id || '').toUpperCase())} · ${escHtml(ab.title || ab.block_id)}
               </button>`).join('')}
           </div>` : ''}
       </div>`;
@@ -10693,7 +10771,7 @@
         }
       }, 70);
     }
-    toast(`🔍 依据透镜已高亮「${code}」受影响段落（共 ${ids.length || '匹配'} 处）`);
+    toast(`依据透镜已高亮「${code}」受影响段落（共 ${ids.length || '匹配'} 处）`);
   }
 
   function clearStdLens() {
@@ -10730,10 +10808,10 @@
 
     const pendingHandoffs = handoffs.filter((h) => h.status !== 'signed').length;
     STATE.inspectedItem = { type: 'other' };
-    $('insp-source-type').textContent = '📝 其他溯源';
-    $('insp-title').textContent = '📝 其他溯源 · 跨专业签认与人工定稿锁定';
+    $('insp-source-type').textContent = '其他溯源';
+    $('insp-title').textContent = '其他溯源 · 跨专业签认与人工定稿锁定';
     $('insp-badge').className = `pill ${pendingHandoffs > 0 ? 'warn' : 'ok'}`;
-    $('insp-badge').textContent = pendingHandoffs > 0 ? `⏳ ${pendingHandoffs} 项待签认` : `🔒 ${lockedBlocks.length} 段已锁`;
+    $('insp-badge').textContent = pendingHandoffs > 0 ? `${pendingHandoffs} 项待签认` : `${lockedBlocks.length} 段已锁`;
     $('insp-superseded-warn').style.display = 'none';
     if ($('insp-precedence-alerts')) $('insp-precedence-alerts').innerHTML = '';
     $('insp-quote').style.display = 'none';
@@ -10751,7 +10829,7 @@
             <div class="lock-audit-row">
               <div style="min-width:0;flex:1;">
                 <div style="font-weight:700;color:var(--ink);">
-                  ${signed ? '✓' : '⚡'} ${escHtml(h.from_discipline || '')}(${escHtml(h.from_chapter || '')}) → ${escHtml(h.to_discipline || '')}(${escHtml(h.to_chapter || '')})
+                  ${signed ? '✓' : ''} ${escHtml(h.from_discipline || '')}(${escHtml(h.from_chapter || '')}) → ${escHtml(h.to_discipline || '')}(${escHtml(h.to_chapter || '')})
                 </div>
                 <div style="color:var(--ink-2);font-size:11.5px;margin-top:2px;">
                   <strong>${escHtml(h.param_key || '')}</strong>：${escHtml(h.old_val ?? '')} → <strong>${escHtml(h.new_val ?? '')}</strong>
@@ -10773,7 +10851,7 @@
       <div class="prov-section">
         <div class="prov-label">
           <span>二、逐段人工定稿锁定清单（防 AI 覆盖）</span>
-          <span class="pill ok">🔒 ${lockedBlocks.length} 段</span>
+          <span class="pill ok">${lockedBlocks.length} 段</span>
         </div>
         ${lockedBlocks.length ? lockedBlocks.map((lb) => {
           const bid = lb.block_id || lb.id || '';
@@ -10781,7 +10859,7 @@
           return `
             <div class="lock-audit-row">
               <div style="min-width:0;flex:1;">
-                <div style="font-weight:700;color:var(--ink);">🔒 ${escHtml(lb.title || lb.block_title || bid)}</div>
+                <div style="font-weight:700;color:var(--ink);">${escHtml(lb.title || lb.block_title || bid)}</div>
                 <div style="font-size:11.5px;color:var(--ink-2);margin-top:2px;">
                   ${escHtml(lb.chapter_title || cid.toUpperCase())}
                   ${lb.lock_reason ? ` · 原因：${escHtml(lb.lock_reason)}` : ''}
@@ -10792,7 +10870,7 @@
                 <button class="btn btn-xs btn-slate" onclick="jumpToBlock('${escAttr(cid)}','${escAttr(bid)}')">定位段落</button>
               </div>
             </div>`;
-        }).join('') : '<div style="font-size:11.5px;color:var(--ink-3);">尚未锁定任何段落。可在正文各段标题栏点击「🔓 可自动更新」或「🔒 锁定本章已成稿」保护人工定稿内容。</div>'}
+        }).join('') : '<div style="font-size:11.5px;color:var(--ink-3);">尚未锁定任何段落。可在正文各段标题栏点击「可自动更新」或「锁定本章已成稿」保护人工定稿内容。</div>'}
       </div>`;
 
     const auditHtml = `
@@ -10806,7 +10884,7 @@
           return `
             <div class="lock-audit-row">
               <div style="min-width:0;flex:1;">
-                <span class="pill ${isLock ? 'ok' : 'neutral'}" style="font-size:11.5px;margin-right:4px;">${isLock ? '🔒 锁定' : '🔓 解锁'}</span>
+                <span class="pill ${isLock ? 'ok' : 'neutral'}" style="font-size:11.5px;margin-right:4px;">${isLock ? '锁定' : '解锁'}</span>
                 <strong>${escHtml(lg.block_title || lg.block_id || '')}</strong>
                 <div style="font-size:11.5px;color:var(--ink-3);margin-top:2px;">
                   ${escHtml(lg.actor || 'human')}${lg.reason ? ` · ${escHtml(lg.reason)}` : ''}${lg.created_at ? ` · ${escHtml(lg.created_at)}` : ''}
@@ -10821,7 +10899,7 @@
       $('insp-prov-body').innerHTML = `
         <div class="prov-check ${pendingHandoffs > 0 ? 'warn' : 'ok'}">
           ${pendingHandoffs > 0
-            ? `⚠ 尚有 ${pendingHandoffs} 项跨专业接口条件单待复核签认 · 当前已锁定保护 ${lockedBlocks.length} 个人工定稿段落`
+            ? `尚有 ${pendingHandoffs} 项跨专业接口条件单待复核签认 · 当前已锁定保护 ${lockedBlocks.length} 个人工定稿段落`
             : `✓ 全部跨专业接口已闭环签认 · 当前已锁定保护 ${lockedBlocks.length} 个人工定稿段落（V7 防 AI 覆盖）`}
         </div>
         ${handoffsHtml}
@@ -10832,7 +10910,7 @@
     $('insp-meta').textContent = '协同台账：跨专业接口条件单 + 逐段锁定审计日志（block_lock_logs）';
     $('insp-actions').innerHTML = `
       <button class="btn btn-sm btn-slate" onclick="renderOtherProvenance({ forceRefresh: true })">↻ 刷新台账</button>
-      ${STATE.activeChapterId ? `<button class="btn btn-sm btn-dark" onclick="batchLockChapter('lock_ready')">🔒 锁定当前章已成稿</button>` : ''}`;
+      ${STATE.activeChapterId ? `<button class="btn btn-sm btn-dark" onclick="batchLockChapter('lock_ready')">锁定当前章已成稿</button>` : ''}`;
   }
 
   async function signInterfaceFromProvenance(interfaceId) {
@@ -10882,19 +10960,19 @@
     if (ref) {
       STATE.inspectedItem = { type: 'ref', id: ref.id, data: ref, code: code || ref.code, clause };
       $('insp-source-type').textContent = ({
-        standard: '📏 技术标准', policy: '📏 政策文件', local: '📏 地方导则', uploaded: '📏 用户红头文件', web: '📏 Web 检索',
-      })[ref.ref_type] || '📏 约束溯源';
+        standard: '技术标准', policy: '政策文件', local: '地方导则', uploaded: '用户红头文件', web: 'Web 检索',
+      })[ref.ref_type] || '约束溯源';
       $('insp-title').textContent = `${ref.code || ''}${clause ? ` §${clause}` : ''}${ref.code && ref.title ? ' · ' : ''}${ref.title || ''}`;
 
       const isSup = ref.status === 'superseded';
       const badge = $('insp-badge');
       badge.className = `pill ${isSup ? 'err' : 'green'}`;
-      badge.textContent = isSup ? '⚠ 已废止' : '现行有效';
+      badge.textContent = isSup ? '已废止' : '现行有效';
 
       const warnEl = $('insp-superseded-warn');
       if (isSup) {
         warnEl.style.display = 'block';
-        warnEl.textContent = `⚠ 废止预警：该标准已废止或被全文强规替代，请改用现行标准「${ref.superseded_by || 'GB 55xxx 现行通用规范'}」！`;
+        warnEl.textContent = `废止预警：该标准已废止或被全文强规替代，请改用现行标准「${ref.superseded_by || 'GB 55xxx 现行通用规范'}」！`;
       } else {
         warnEl.style.display = 'none';
       }
@@ -10906,7 +10984,7 @@
 
       $('insp-meta').innerHTML = `
         发布机构：${escHtml(ref.publisher || '国家/地方主管部门')} ${ref.pub_date ? `· 发布日期：${escHtml(ref.pub_date)}` : ''}
-        ${ref.url ? `<br/><a href="${escAttr(ref.url)}" target="_blank" rel="noopener" style="color:var(--tone-slate-deep);">🔗 查看官方原文链接</a>` : ''}`;
+        ${ref.url ? `<br/><a href="${escAttr(ref.url)}" target="_blank" rel="noopener" style="color:var(--tone-slate-deep);">查看官方原文链接</a>` : ''}`;
 
       $('insp-actions').innerHTML = `
         <button class="btn btn-sm btn-slate" onclick="insertRefIntoCurrentChapter('${escAttr(ref.id)}')">＋ 插入引文到当前章</button>
@@ -10916,7 +10994,7 @@
       switchRightTab('inspector');
     } else if (code || key) {
       STATE.inspectedItem = { type: 'graph', code: code || key, clause };
-      $('insp-source-type').textContent = '📏 约束溯源';
+      $('insp-source-type').textContent = '约束溯源';
       $('insp-title').textContent = `${code || key}${clause ? ` §${clause}` : ''}`;
       $('insp-badge').className = 'pill ok';
       $('insp-badge').textContent = '图谱查询中';
@@ -10973,7 +11051,7 @@
       renderConstraintSelectorBar(resolvedCode);
       if (provBodyEl) provBodyEl.innerHTML = renderConstraintAffectedPanel(resolvedCode, clause || first.clause_no || '');
 
-      $('insp-source-type').textContent = '📏 标准条款图谱';
+      $('insp-source-type').textContent = '标准条款图谱';
       $('insp-title').textContent = `${resolvedCode}${clause ? ` §${clause}` : ''}${resolvedTitle && !String(resolvedCode).includes(resolvedTitle) ? ` · ${resolvedTitle}` : ''}`;
 
       if (!ref) {
@@ -11001,7 +11079,7 @@
       if (precEl) {
         precEl.innerHTML = allPrecNotes.map((n) => `
           <div class="precedence-alert-pill">
-            <span>⚡</span>
+            <span>${uiIco('bolt', 'ui-ico-xs')}</span>
             <span>优先适用：${escHtml(n)}</span>
           </div>`).join('');
       }
@@ -11011,7 +11089,7 @@
         if (qEl) qEl.style.display = ref && ref.summary ? 'block' : 'none';
       }
 
-      const latTxt = gRes.latency_ms !== undefined && gRes.latency_ms !== null ? `⚡ ${gRes.latency_ms}ms` : '⚡ 图谱就绪';
+      const latTxt = gRes.latency_ms !== undefined && gRes.latency_ms !== null ? `${gRes.latency_ms}ms` : '图谱就绪';
       const inspMiniHtml = (window.StandardGraphAtlas && typeof window.StandardGraphAtlas.renderInlineMiniCard === 'function')
         ? window.StandardGraphAtlas.renderInlineMiniCard({
           mode: 'topology',
@@ -11028,7 +11106,7 @@
       $('insp-clauses-list').innerHTML = `
         ${inspMiniHtml}
         <div class="graph-meta-strip">
-          <span>🧭 标准条款图谱卡片</span>
+          <span>标准条款图谱卡片</span>
           <span style="display:inline-flex;gap:5px;align-items:center;">
             <span class="pill green">${escHtml(latTxt)}</span>
             <span class="pill ok">${sortedClauses.length} 条条款</span>
@@ -11234,12 +11312,12 @@
           </div>`).join('')}</div>`
       : '';
     const tablesHtml = changedTables.length
-      ? `<div style="margin-top:6px;display:flex;gap:5px;flex-wrap:wrap;">${changedTables.map((t) => `<span class="pill ok">📊 ${escHtml(resolveFriendlyTableLabel(t))}</span>`).join('')}</div>`
+      ? `<div style="margin-top:6px;display:flex;gap:5px;flex-wrap:wrap;">${changedTables.map((t) => `<span class="pill ok">${escHtml(resolveFriendlyTableLabel(t))}</span>`).join('')}</div>`
       : '';
     return `
       <div class="rt-blast-strip ${hasDanger ? 'has-danger' : ''}" id="${escAttr(idAttr)}">
         <div>
-          <strong>${hasDanger ? '⚠ 影响半径预警：' : '📊 影响半径联动预演：'}</strong>
+          <strong>${hasDanger ? '影响半径预警：' : '影响半径联动预演：'}</strong>
           将联动重算 <strong>${changedScalars.length}</strong> 项指标${changedTables.length ? ` / <strong>${changedTables.length}</strong> 张附表` : ''}${flipped.length ? ` · <strong>${flipped.length}</strong> 处强条翻红` : ''}${invClaims.length ? ` · <strong>${invClaims.length}</strong> 段定性论证将标橙待重审` : ''}${lockedSugs.length ? ` · <strong>${lockedSugs.length}</strong> 个锁定段转为红绿建议卡` : ''}
         </div>
         ${flippedHtml}
@@ -11273,7 +11351,7 @@
         url: projApi('docx/roundtrip-diff'),
         formData: fd,
         files: [file],
-        icon: '📄',
+        iconName: 'file',
         title: '外部修订版 Word 全量三轨回流解析',
         steps: [
           '1. 上传外部修订版 Word',
@@ -11388,7 +11466,7 @@
     const selNumCnt = st.numericDrifts.filter((x) => x._selected).length;
     const selComCnt = st.wordComments.filter((x) => x._selected).length;
 
-    $('modal-title').textContent = `📄 外部修订版 Word 全量回流台 · ${st.filename}`;
+    $('modal-title').textContent = `外部修订版 Word 全量回流台 · ${st.filename}`;
 
     const tabsHtml = `
       <div class="rt-tabs" id="rt-tabs-bar" role="tablist">
@@ -11440,7 +11518,7 @@
                 </label>
                 <span style="display:inline-flex;gap:5px;align-items:center;flex-wrap:wrap;">
                   <span class="pill neutral">${escHtml(confTxt)}</span>
-                  ${item._locked ? '<span class="pill ok">🔒 锁定段 · 自动转为建议卡</span>' : '<span class="pill green">✓ 采纳写入正文</span>'}
+                  ${item._locked ? '<span class="pill ok">锁定段 · 自动转为建议卡</span>' : '<span class="pill green">✓ 采纳写入正文</span>'}
                 </span>
               </div>
               <div class="rt-diff-box">${diffHtml}</div>
@@ -11663,7 +11741,7 @@
       }
       const tCnt = res.applied_texts ?? selTexts.length;
       const reqCnt = Array.isArray(res.created_requirements) ? res.created_requirements.length : selComments.length;
-      toast(`✓ Word 全量回流完成：正文 ${tCnt} 处 · 数值 ${selNums.length} 处 · 意见入台账 ${reqCnt} 条`, 4200);
+      toast(`Word 全量回流完成：正文 ${tCnt} 处 · 数值 ${selNums.length} 处 · 意见入台账 ${reqCnt} 条`, 4200);
     } catch (err) {
       if (isVersionConflictError(err)) {
         const rawPayload = err.payload || {};
@@ -11722,7 +11800,7 @@
         url: projApi('excel/preview-diff'),
         formData: fd,
         files: [file],
-        icon: '📊',
+        iconName: 'chart',
         title: 'Excel 语义底稿智能摄入预演',
         steps: [
           '1. 上传客户 Excel',
@@ -11741,7 +11819,7 @@
       toast(`Excel 语义摄入解析失败：${err.message}`, 4000);
     } finally {
       STATE.isImportingExcel = false;
-      if (btn) { btn.disabled = false; btn.textContent = '📊 语义导入 Excel'; }
+      if (btn) { btn.disabled = false; btn.innerHTML = `${uiIco('chart')}<span>语义导入 Excel</span>`; }
     }
   }
 
@@ -11783,7 +11861,7 @@
     if (!st) return;
     const selCnt = st.diffs.filter((d) => d._selected).length;
     const tblLabel = resolveFriendlyTableLabel(st.tableName);
-    $('modal-title').textContent = `📊 Excel 语义摄入预览 · ${st.filename}`;
+    $('modal-title').textContent = `Excel 语义摄入预览 · ${st.filename}`;
 
     const mapEntries = Object.entries(st.headerMapping || {});
     const mapHtml = `
@@ -11808,7 +11886,7 @@
       const hasMismatch = st.subtotalChecks.some((sc) => sc && sc.matched === false);
       subtotalHtml = `
         <div class="xl-subtotal-box ${hasMismatch ? 'has-warn' : ''}" id="xl-subtotal-box">
-          <strong>${hasMismatch ? '⚠ 合计/小计行对账提醒' : '✓ 合计/小计行防双算隔离通过'}：</strong>
+          <strong>${hasMismatch ? '合计/小计行对账提醒' : '✓ 合计/小计行防双算隔离通过'}：</strong>
           已识别并隔离 <strong>${st.subtotalChecks.length}</strong> 行小计/合计行（仅对账，绝不参与叶子行重复累加）。
           ${st.subtotalChecks.slice(0, 3).map((sc) => {
             const lbl = sc.row_label || sc.label || '合计行';
@@ -11927,7 +12005,7 @@
       renderLeftRail();
       renderVitals();
       renderProgressView();
-      toast(`✓ 已语义导入 ${accepted.length} 行并同步全篇计算图（表头映射已缓存）`, 4000);
+      toast(`已语义导入 ${accepted.length} 行并同步全篇计算图（表头映射已缓存）`, 4000);
     } catch (err) {
       if (isVersionConflictError(err)) {
         const rawPayload = err.payload || {};
@@ -12045,7 +12123,7 @@
       STATE.reqFormOpen = false;
       renderRequirementAddForm();
       renderAuditPanel();
-      toast('✓ 已登记定性评审意见');
+      toast('已登记定性评审意见');
     } catch (err) {
       toast(`登记意见失败：${err.message}`, 3600);
       if (btn) { btn.disabled = false; btn.textContent = '保存登记'; }
@@ -12073,7 +12151,7 @@
       }
       renderAuditPanel();
       const lbl = nextStatus === 'resolved' ? '已核销' : (nextStatus === 'drafted' ? '已回应' : '待处理');
-      toast(`✓ 意见状态已更新为「${lbl}」`);
+      toast(`意见状态已更新为「${lbl}」`);
     } catch (err) {
       toast(`更新意见状态失败：${err.message}`, 3600);
     }
@@ -12147,7 +12225,7 @@
               ${r.chapter_id ? `<button type="button" class="btn btn-xs" onclick="${r.block_id ? `jumpToBlock('${escJsArg(r.chapter_id)}','${escJsArg(r.block_id)}')` : `loadChapter('${escJsArg(r.chapter_id)}')`}">定位 →</button>` : ''}
               ${st === 'open' ? `<button type="button" class="btn btn-xs btn-slate" onclick="updateRequirementStatus('${escJsArg(r.id)}','drafted')">已回应</button>` : ''}
               ${st !== 'resolved' ? `<button type="button" class="btn btn-xs btn-dark" onclick="updateRequirementStatus('${escJsArg(r.id)}','resolved')">✓ 已核销</button>` : `<button type="button" class="btn btn-xs" onclick="updateRequirementStatus('${escJsArg(r.id)}','open')">重开</button>`}
-              <button type="button" class="btn btn-xs" style="margin-left:auto;" onclick="deleteRequirementItem('${escJsArg(r.id)}')" title="删除该意见">🗑</button>
+              <button type="button" class="btn btn-xs" style="margin-left:auto;" onclick="deleteRequirementItem('${escJsArg(r.id)}')" title="删除该意见">${uiIco('trash', 'ui-ico-xs')}</button>
             </div>
           </div>`;
       }).join('');
@@ -12179,7 +12257,7 @@
           </div>
           ${anchor ? `<div class="comment-anchor">原文锚点：「${escHtml(String(anchor).slice(0, 80))}${String(anchor).length > 80 ? '…' : ''}」</div>` : ''}
           <div class="comment-text">${escHtml(c.comment_text || '')}</div>
-          ${c.ai_fallback_reason ? `<div style="font-size:11.5px;color:var(--tone-terra);margin-bottom:4px;">⚠ AI 提示：${escHtml(c.ai_fallback_reason)}</div>` : ''}
+          ${c.ai_fallback_reason ? `<div style="font-size:11.5px;color:var(--tone-terra);margin-bottom:4px;">AI 提示：${escHtml(c.ai_fallback_reason)}</div>` : ''}
           <div class="rubric-actions" style="align-items:center;">
             <span style="font-size:11.5px;color:var(--ink-3);">${escHtml(resolveChapterFriendlyTitle(c.chapter_id || c.chapter_hint))}${c.block_title ? ` · ${escHtml(c.block_title)}` : ''}</span>
             ${hasTarget ? `<button class="btn btn-xs btn-slate" style="margin-left:auto;" onclick="jumpToCommentSuggestion('${escAttr(c.chapter_id)}','${escAttr(c.block_id)}')">${isAccepted || isDismissed ? '定位段落 →' : '定位建议卡 →'}</button>` : ''}
@@ -12250,7 +12328,7 @@
       }
       STATE.unmappedFormOpen = false;
       renderUnmappedNotesList();
-      toast('✓ 已记录补充事实备忘');
+      toast('已记录补充事实备忘');
     } catch (err) {
       toast(`保存补充事实失败：${err.message}`, 3600);
       if (btn) { btn.disabled = false; btn.textContent = '保存备忘'; }
@@ -12286,7 +12364,7 @@
       const updated = (res && res.note) || null;
       STATE.unmappedNotes = (STATE.unmappedNotes || []).map((n) => (n.id === noteId ? (updated || { ...n, status: 'archived' }) : n));
       renderUnmappedNotesList();
-      toast('✓ 已标记该条补充事实为「已吸收」');
+      toast('已标记该条补充事实为「已吸收」');
     } catch (err) {
       toast(`更新事实状态失败：${err.message}`, 3500);
     }
@@ -12348,7 +12426,7 @@
       toast('请先选择项目');
       return;
     }
-    $('modal-title').textContent = '🧭 写前全篇论证脊梁（核心立论与各章分工边界）';
+    $('modal-title').textContent = '论证脊梁（核心立论与各章分工边界）';
     $('modal-body').innerHTML = `<div class="loading-card"><span class="spinner"></span> 正在加载全篇论证脊梁…</div>`;
     $('modal-foot').innerHTML = `<button type="button" class="btn" onclick="closeModal()">关闭</button>`;
     openModal({ rt: true });
@@ -12369,7 +12447,7 @@
     const spine = STATE.argumentSpine;
     const meta = STATE.argumentSpineMeta || {};
     const takeaways = STATE.argumentSpineTakeaways || {};
-    $('modal-title').textContent = '🧭 写前全篇论证脊梁（核心立论与各章分工边界）';
+    $('modal-title').textContent = '论证脊梁（核心立论与各章分工边界）';
 
     if (!spine || (!Array.isArray(spine.core_theses) && !spine.chapter_contracts && !spine.chapters)) {
       $('modal-body').innerHTML = `
@@ -12378,7 +12456,7 @@
           <div style="font-size:12.5px;color:var(--ink-2);line-height:1.6;margin-bottom:14px;">
             系统将在写作前基于当前核定参数与强条，规划全篇 3–5 条核心立论以及第 1–10 章的「必须深化」与「严禁重复」边界，避免各章互相复读概况。
           </div>
-          <button type="button" class="btn btn-dark" id="btn-spine-init-gen" onclick="regenerateArgumentSpine(true)">✨ 立即规划全篇论证脊梁</button>
+          <button type="button" class="btn btn-dark" id="btn-spine-init-gen" onclick="regenerateArgumentSpine(true)">立即规划全篇论证脊梁</button>
         </div>`;
       $('modal-foot').innerHTML = `<button type="button" class="btn" onclick="closeModal()">关闭</button>`;
       return;
@@ -12472,7 +12550,7 @@
     $('modal-body').innerHTML = `
       <div class="spine-meta-strip" id="spine-meta-strip">
         <span style="display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap;">
-          <span class="pill ${isHumanLocked ? 'green' : 'ok'}" id="spine-lock-pill">${isHumanLocked ? '🔒 人工已锁定定调（波次写作严格遵循）' : '🤖 AI 规划初稿（微调保存后自动锁定）'}</span>
+          <span class="pill ${isHumanLocked ? 'green' : 'ok'}" id="spine-lock-pill">${isHumanLocked ? '人工已锁定定调（波次写作严格遵循）' : 'AI 规划初稿（微调保存后自动锁定）'}</span>
           ${meta.model ? `<span class="pill neutral">${escHtml(meta.model)}</span>` : ''}
         </span>
         ${meta.updated_at ? `<span style="font-size:11.5px;color:var(--ink-3);">更新于 ${escHtml(formatShortTime(meta.updated_at))}</span>` : ''}
@@ -12495,7 +12573,7 @@
     $('modal-foot').innerHTML = `
       <button type="button" class="btn" id="btn-spine-regen" style="margin-right:auto;" onclick="regenerateArgumentSpine(true)">↻ 重新规划脊梁</button>
       <button type="button" class="btn" onclick="closeModal()">关闭</button>
-      <button type="button" class="btn btn-dark" id="btn-spine-save" onclick="saveArgumentSpine()">🔒 保存并人工锁定</button>`;
+      <button type="button" class="btn btn-dark" id="btn-spine-save" onclick="saveArgumentSpine()">保存并人工锁定</button>`;
   }
 
   function updateSpineThesisDraft(idx, val) {
@@ -12543,10 +12621,10 @@
       if (parsed.spine) STATE.argumentSpine = parsed.spine;
       STATE.argumentSpineMeta = { ...(STATE.argumentSpineMeta || {}), ...(parsed.meta || {}), edited_by: 'human' };
       renderArgumentSpineModal();
-      toast('✓ 全篇论证脊梁已保存并人工锁定（后续波次写作将严格遵循）', 3800);
+      toast('全篇论证脊梁已保存并人工锁定（后续波次写作将严格遵循）', 3800);
     } catch (err) {
       toast(`保存论证脊梁失败：${err.message}`, 3800);
-      if (btn) { btn.disabled = false; btn.textContent = '🔒 保存并人工锁定'; }
+      if (btn) { btn.disabled = false; btn.textContent = '保存并人工锁定'; }
     }
   }
 
@@ -12565,7 +12643,7 @@
       STATE.argumentSpineTakeaways = parsed.takeaways || {};
       STATE.argumentSpineMeta = parsed.meta || { edited_by: 'ai' };
       renderArgumentSpineModal();
-      toast('✓ 全篇论证脊梁已重新规划完成', 3200);
+      toast('全篇论证脊梁已重新规划完成', 3200);
     } catch (err) {
       toast(`规划论证脊梁失败：${err.message}`, 4000);
       if (btn) { btn.disabled = false; btn.textContent = '↻ 重新规划脊梁'; }
@@ -12602,6 +12680,10 @@
   }
 
   function scrollToAuditCard(cardId, sec) {
+    if (cardId === 'audit-quality-card' || cardId === 'audit-metamorphic-card') {
+      const adv = $('audit-advanced-group');
+      if (adv) adv.open = true;
+    }
     if (sec) toggleAuditSection(sec, true);
     const el = $(cardId);
     if (el) {
@@ -12611,14 +12693,14 @@
     }
   }
 
-  function applyAuditCardPriorityAndCollapse({ openLint, pendingIface, pendingComments, warnRubrics, hasMetaResult, hasQualityEdits }) {
+  function applyAuditCardPriorityAndCollapse({ openLint, pendingIface, pendingComments, warnRubrics }) {
     const configs = [
       { sec: 'interfaces', cardId: 'audit-interfaces-card', hasAlert: pendingIface > 0, defaultOpen: pendingIface > 0, order: pendingIface > 0 ? 1 : 12 },
       { sec: 'lint', cardId: 'audit-lint-card', hasAlert: openLint > 0, defaultOpen: openLint > 0, order: openLint > 0 ? 2 : 11 },
       { sec: 'comments', cardId: 'audit-comments-card', hasAlert: pendingComments > 0, defaultOpen: pendingComments > 0, order: pendingComments > 0 ? 3 : 13 },
       { sec: 'rubrics', cardId: 'audit-rubrics-card', hasAlert: warnRubrics > 0, defaultOpen: warnRubrics > 0, order: warnRubrics > 0 ? 4 : 10 },
-      { sec: 'metamorphic', cardId: 'audit-metamorphic-card', hasAlert: false, defaultOpen: hasMetaResult, order: 14 },
-      { sec: 'quality', cardId: 'audit-quality-card', hasAlert: false, defaultOpen: hasQualityEdits, order: 15 },
+      { sec: 'metamorphic', cardId: 'audit-metamorphic-card', hasAlert: false, defaultOpen: false, order: null },
+      { sec: 'quality', cardId: 'audit-quality-card', hasAlert: false, defaultOpen: false, order: null },
       { sec: 'unmapped', cardId: 'audit-unmapped-card', hasAlert: false, defaultOpen: false, order: 16 },
     ];
 
@@ -12626,7 +12708,7 @@
       const card = $(cfg.cardId);
       const body = $(`audit-sec-${cfg.sec}`);
       if (card) {
-        card.style.order = String(cfg.order);
+        if (cfg.order !== null) card.style.order = String(cfg.order);
         card.classList.toggle('is-pinned-alert', cfg.hasAlert);
       }
       const userOverride = STATE.auditExpandedOverride[cfg.sec];
@@ -12660,7 +12742,7 @@
       renderMetamorphicResult();
       const body = $('audit-sec-metamorphic');
       if (body) body.classList.remove('collapsed');
-      toast(`🧬 蜕变测试完成：${res.passed ?? 0} / ${res.total ?? 0} 通过（未修改真实库）`);
+      toast(`蜕变测试完成：${res.passed ?? 0} / ${res.total ?? 0} 通过（未修改真实库）`);
     } catch (err) {
       toast(`运行蜕变测试失败：${err.message}`, 3500);
     } finally {
@@ -12760,7 +12842,7 @@
     const hints = Array.isArray(m.improvement_hints) ? m.improvement_hints : [];
     const hintsHtml = hints.length ? `
       <div class="quality-hints">
-        <strong>💡 质量优化提示：</strong><br/>
+        <strong>质量优化提示：</strong><br/>
         ${hints.map((h) => `• ${escHtml(h)}`).join('<br/>')}
       </div>` : '';
 
@@ -12776,10 +12858,10 @@
         </div>
         <div class="quality-stat">
           <span class="quality-stat-label">人工保护锁</span>
-          <span class="quality-stat-val">🔒 ${lockedBlocks} 段</span>
+          <span class="quality-stat-val">${lockedBlocks} 段</span>
         </div>
         <div class="quality-stat">
-          <span class="quality-stat-label">V1–V10 通过率</span>
+          <span class="quality-stat-label">V1–V11 通过率</span>
           <span class="quality-stat-val">${escHtml(vPass)}</span>
         </div>
       </div>
@@ -12798,13 +12880,13 @@
     const pill = $('lint-status-pill');
     if (pill) {
       pill.className = `pill ${openFindings.length === 0 ? 'green' : 'err'}`;
-      pill.textContent = openFindings.length === 0 ? 'V1–V10 全绿通过' : `发现 ${openFindings.length} 处硬伤`;
+      pill.textContent = openFindings.length === 0 ? 'V1–V11 全绿通过' : `发现 ${openFindings.length} 处硬伤`;
     }
 
     const lintBox = $('lint-list-inline');
     if (lintBox) {
       if (!findings.length) {
-        lintBox.innerHTML = `<div class="empty-hint" style="padding:10px 4px;">✓ V1–V10 确定性硬伤扫描 0 异常。</div>`;
+        lintBox.innerHTML = `<div class="empty-hint" style="padding:10px 4px;">✓ V1–V11 确定性硬伤扫描 0 异常。</div>`;
       } else {
         lintBox.innerHTML = findings.map((f) => {
           const isFixed = f.status === 'fixed';
@@ -12828,7 +12910,7 @@
     if (fixBtn) {
       const autoCnt = openFindings.filter((f) => f.auto_fixable !== false).length;
       fixBtn.style.display = openFindings.length > 0 ? 'inline-flex' : 'none';
-      fixBtn.textContent = `⚡ 一键修复硬伤 (${autoCnt || openFindings.length})`;
+      fixBtn.textContent = `一键修复硬伤 (${autoCnt || openFindings.length})`;
     }
 
     // (b) Expert Review Rubrics
@@ -12857,9 +12939,9 @@
                 <button class="btn btn-xs" id="btn-run-rubric-${escAttr(item.id)}" onclick="runExistingRubric('${escAttr(item.id)}')" title="调用 AI 对本条审校问题执行全篇核查">${item.status === 'pending' ? '▶ 运行 AI 审校' : '↻ 重跑 AI 审校'}</button>
                 ${canPatch ? `<button class="btn btn-xs btn-slate" onclick="applyRubricPatch('${escAttr(item.id)}')">＋ 作为建议卡插入正文</button>` : ''}
                 <button class="btn btn-xs ${item.is_team_pinned ? 'active-toggle' : ''}" onclick="togglePinRubric('${escAttr(item.id)}', ${!item.is_team_pinned})">
-                  ${item.is_team_pinned ? '★ 已存为团队常驻项' : '☆ 存为团队常驻项'}
+                  ${uiIco(item.is_team_pinned ? 'star-fill' : 'star', 'ui-ico-xs')} ${item.is_team_pinned ? '已存为团队常驻项' : '存为团队常驻项'}
                 </button>
-                <button class="btn btn-xs ${isArmed ? 'btn-del-confirm' : ''}" style="margin-left:auto;" onclick="deleteRubricItem('${escAttr(item.id)}','${escJsArg(item.question.slice(0, 18))}')" title="删除该审校项">${isArmed ? '确认删?' : '🗑'}</button>
+                <button class="btn btn-xs ${isArmed ? 'btn-del-confirm' : ''}" style="margin-left:auto;" onclick="deleteRubricItem('${escAttr(item.id)}','${escJsArg(item.question.slice(0, 18))}')" title="删除该审校项">${isArmed ? '确认删?' : uiIco('trash', 'ui-ico-xs')}</button>
               </div>
             </div>`;
         }).join('');
@@ -12936,12 +13018,12 @@
       renderEditor();
       if (!opts.silent) {
         const openCnt = (res.summary && res.summary.open) || 0;
-        toast(`V1–V10 扫描完成（${res.elapsed_ms ?? 8}ms）：${openCnt === 0 ? '全部通过' : `检出 ${openCnt} 处待处理`}`);
+        toast(`V1–V11 扫描完成（${res.elapsed_ms ?? 8}ms）：${openCnt === 0 ? '全部通过' : `检出 ${openCnt} 处待处理`}`);
       }
     } catch (err) {
       if (!opts.silent) toast(`机检扫描失败：${err.message}`, 3500);
     } finally {
-      if (btn && !opts.silent) { btn.disabled = false; btn.textContent = '🔍 立即复扫'; }
+      if (btn && !opts.silent) { btn.disabled = false; btn.textContent = '立即复扫'; }
     }
   }
 
@@ -12963,14 +13045,14 @@
       if (lockedSug > 0) {
         STATE.revisionMode = true;
         $('btn-rev-mode')?.classList.add('active');
-        toast(`✓ 已修复 ${res.fixed_count || 0} 处硬伤，并为 ${lockedSug} 个 🔒 锁定段生成红绿修订建议卡`, 4500);
+        toast(`已修复 ${res.fixed_count || 0} 处硬伤，并为 ${lockedSug} 个 锁定段生成红绿修订建议卡`, 4500);
       } else {
         toast(`已一键修复 ${res.fixed_count || 0} 处确定性硬伤（0 模型成本）`);
       }
     } catch (err) {
       toast(`一键修复失败：${err.message}`, 3500);
     } finally {
-      if (btn) { btn.disabled = false; btn.textContent = '⚡ 一键修复硬伤'; }
+      if (btn) { btn.disabled = false; btn.textContent = '一键修复硬伤'; }
     }
   }
 
@@ -12990,7 +13072,7 @@
       }
       if (inp) inp.value = '';
       renderAuditPanel();
-      toast('已完成自定义审校核查，可点击 ☆ 存为团队常驻项供后续项目复用');
+      toast('已完成自定义审校核查，可点击 存为团队常驻项供后续项目复用');
     } catch (err) {
       toast(`新增审校项失败：${err.message}`, 3500);
     } finally {
@@ -13010,7 +13092,7 @@
       }
       renderAuditPanel();
       toast(pinned
-        ? `★ 已存为团队常驻项${res.yaml_synced ? '并同步至团队审校模板' : ''}，新建项目自动继承！`
+        ? `已存为团队常驻项${res.yaml_synced ? '并同步至团队审校模板' : ''}，新建项目自动继承！`
         : '已取消团队常驻标记');
     } catch (err) {
       toast(`常驻设置失败：${err.message}`, 3500);
@@ -13031,7 +13113,7 @@
         if (idx >= 0) STATE.rubrics[idx] = res.rubric;
       }
       renderAuditPanel();
-      toast('✓ AI 审校核查完成');
+      toast('AI 审校核查完成');
     } catch (err) {
       toast(`运行 AI 审校失败：${err.message}`, 3500);
     } finally {
@@ -13045,7 +13127,7 @@
         await apiFetch(projApi(`audit/rubrics/${encodeURIComponent(rubricId)}`), { method: 'DELETE' });
         STATE.rubrics = STATE.rubrics.filter((r) => r.id !== rubricId);
         renderAuditPanel();
-        toast('✓ 已删除该审校条目');
+        toast('已删除该审校条目');
       } catch (err) {
         toast(`删除审校项失败：${err.message}`, 3500);
       }
@@ -13082,7 +13164,7 @@
         }
         await jumpToPatchCard(targetCh, targetBid);
       }
-      toast('✓ 已将审校补强作为红绿建议卡插入正文');
+      toast('已将审校补强作为红绿建议卡插入正文');
     } catch (err) {
       toast(`插入补强建议卡失败：${err.message}`, 3500);
     }
@@ -13165,7 +13247,7 @@
       closeModal();
       await Promise.all([refreshInterfaces(), fetchProvenance()]);
       renderVitals();
-      toast(`✓ 已登记跨专业接口单：${from_discipline} → ${to_discipline}`);
+      toast(`已登记跨专业接口单：${from_discipline} → ${to_discipline}`);
     } catch (err) {
       toast(`创建接口单失败：${err.message}`, 3500);
       if (btn) { btn.disabled = false; btn.textContent = '✓ 创建跨专业接口单'; }
@@ -13189,7 +13271,7 @@
       renderProgressView();
       if (STATE.preWriteChecklistOpen) renderPreWriteChecklistModal();
       fetchProvenance();
-      toast('✓ 跨专业接口条件单已复核签认');
+      toast('跨专业接口条件单已复核签认');
     } catch (err) {
       toast(`签认失败：${err.message}`, 3500);
     }
@@ -13206,7 +13288,7 @@
       $('blind-model-pill').textContent = (rev && rev.model) ? rev.model : strongModel;
     }
     if (!rev) {
-      root.innerHTML = `<div class="info-card empty-hint">尚未执行双核独立盲审。点击上方「🧠 启动独立盲审」调用 ${escHtml(strongModel)} 进行独立合规核查。</div>`;
+      root.innerHTML = `<div class="info-card empty-hint">尚未执行双核独立盲审。点击上方「启动独立盲审」调用 ${escHtml(strongModel)} 进行独立合规核查。</div>`;
       return;
     }
     const items = Array.isArray(rev.items) ? rev.items : [];
@@ -13269,7 +13351,7 @@
       toast(`独立盲审失败：${err.message}`, 4000);
     } finally {
       STATE.isRunningBlind = false;
-      if (btn) { btn.disabled = false; btn.textContent = '🧠 启动独立盲审'; }
+      if (btn) { btn.disabled = false; btn.textContent = '启动独立盲审'; }
     }
   }
 
@@ -13331,7 +13413,7 @@
       renderBlindReview();
 
       await jumpToPatchCard(outChapterId, outBlockId);
-      toast(`✓ 已在「${(res && res.block_title) || outBlockId || outChapterId}」生成红绿修订建议卡${res && res.locked ? '（🔒 锁定段安全保护）' : ''}`, 4200);
+      toast(`已在「${(res && res.block_title) || outBlockId || outChapterId}」生成红绿修订建议卡${res && res.locked ? '（锁定段安全保护）' : ''}`, 4200);
     } catch (err) {
       toast(`生成盲审建议卡失败：${err.message}`, 4000);
       if (btn) {
@@ -13529,7 +13611,7 @@
           const destBlk = (actObj && actObj.block_id) || STATE.activeBlockId;
           await loadChapter(destCh, { skipViewSwitch: true });
           await jumpToPatchCard(destCh, destBlk);
-          toast(backendRes.message || '🔒 当前段落已人工锁定（V7 保护），已在段顶生成参数芯片修订建议卡', 4200);
+          toast(backendRes.message || '当前段落已人工锁定（V7 保护），已在段顶生成参数芯片修订建议卡', 4200);
           break;
         }
         const chipHtml = actObj && actObj.html;
@@ -13684,7 +13766,7 @@
   /* ==================== MODALS: QUICK REF (⌘K), DATA REQUEST, EXPORT ==================== */
 
   function openQuickRefModal() {
-    $('modal-title').textContent = '🔍 快速检索规范与政策并插入正文 (⌘K)';
+    $('modal-title').textContent = '快速检索规范与政策并插入正文 (⌘K)';
     $('modal-body').innerHTML = `
       <input id="qref-input" class="search-input" style="width:100%;margin-bottom:12px;"
              placeholder="输入关键字即时检索本地规范库（如 304号大纲、绿建三星、1309号、抗震744号、GB 50099）..."
@@ -13718,7 +13800,7 @@
 
       const graphHtml = gClauses.length ? `
         <div style="font-size:11.5px;font-weight:700;color:var(--tone-slate-deep);margin-bottom:6px;">
-          🧭 标准条款图谱精准命中（${gClauses.length} 条${graphRes.value && graphRes.value.latency_ms !== undefined ? ` · ${graphRes.value.latency_ms}ms` : ''}）
+          标准条款图谱精准命中（${gClauses.length} 条${graphRes.value && graphRes.value.latency_ms !== undefined ? ` · ${graphRes.value.latency_ms}ms` : ''}）
         </div>
         ${gClauses.slice(0, 5).map((cl) => {
           const code = cl.standard_code || cl.code || '';
@@ -13759,7 +13841,7 @@
   }
 
   async function openDataRequestModal() {
-    $('modal-title').textContent = '📋 客户《补充提资与口径确认单》';
+    $('modal-title').textContent = '客户《补充提资与口径确认单》';
     $('modal-body').innerHTML = `<div class="loading-card"><span class="spinner"></span> 正在汇总缺料留白与冲突项...</div>`;
     $('modal-foot').innerHTML = `<button class="btn" onclick="closeModal()">关闭</button>`;
     openModal();
@@ -13791,8 +13873,8 @@
       $('modal-foot').innerHTML = `
         <button class="btn" onclick="closeModal()">关闭</button>
         <button class="btn" onclick="copyLastDataRequest()">复制 Markdown</button>
-        <button class="btn" onclick="downloadBinary(projApi('export/data-request?format=md'), '补充提资单.md')">⬇ 下载 .md</button>
-        <button class="btn btn-dark" onclick="downloadBinary(projApi('export/data-request?format=docx'), '补充提资单.docx')">⬇ 下载 Word (.docx)</button>`;
+        <button class="btn" onclick="downloadBinary(projApi('export/data-request?format=md'), '补充提资单.md')">下载 .md</button>
+        <button class="btn btn-dark" onclick="downloadBinary(projApi('export/data-request?format=docx'), '补充提资单.docx')">下载 Word (.docx)</button>`;
     } catch (err) {
       $('modal-body').innerHTML = `<div class="info-card">加载提资单失败：${escHtml(err.message)}</div>`;
     }
@@ -13848,14 +13930,14 @@
       : `7-Sheet 真公式（T1–T5 + 敏感性矩阵）`;
     const isReview = STATE.exportMode === 'review';
     const modeBadge = isReview
-      ? '<span class="pill warn">🔍 内部校审版（含三级校审追溯表）</span>'
-      : '<span class="pill green">📄 送审清洁版（含图表目录·隐去内部留白）</span>';
+      ? '<span class="pill warn">内部校审版（含三级校审追溯表）</span>'
+      : '<span class="pill green">送审清洁版（含图表目录·隐去内部留白）</span>';
     $('modal-title').textContent = `导出报批交付件 · ${pname}`;
     $('modal-body').innerHTML = `
       ${(openLints > 0 || pendingDiffs > 0) ? `
         <div class="blank-card" style="margin-top:0;margin-bottom:12px;">
           <div class="blank-head">
-            <div class="blank-title">⚠ 当前尚有 ${openLints} 处 V1–V10 硬伤 / ${pendingDiffs} 处文件差异待处理</div>
+            <div class="blank-title">当前尚有 ${openLints} 处 V1–V11 硬伤 / ${pendingDiffs} 处文件差异待处理</div>
             <button class="btn btn-sm btn-terra" onclick="closeModal();switchRightTab('audit')">去统一审校台处理 →</button>
           </div>
         </div>` : ''}
@@ -13868,11 +13950,11 @@
       </div>`;
     $('modal-foot').innerHTML = `
       <button class="btn" onclick="closeModal()">取消</button>
-      <button class="btn" onclick="closeModal();openExportSettingsModal()">⚙️ 报批封面与排版设置</button>
-      <button class="btn" onclick="closeModal();triggerDocxCommentsImport()">📥 导入修订版 Word (.docx)</button>
-      <button class="btn btn-slate" onclick="closeModal();exportDeliverable('xlsx')">📊 导出公式版 Excel</button>
-      <button class="btn btn-terra" onclick="closeModal();exportDeliverable('zip')">📦 一键归档包 (.zip)</button>
-      <button class="btn btn-dark" onclick="closeModal();exportDeliverable('docx')">⬇ 导出报批 Word (.docx)</button>`;
+      <button class="btn" onclick="closeModal();openExportSettingsModal()">报批封面与排版设置</button>
+      <button class="btn" onclick="closeModal();triggerDocxCommentsImport()">导入修订版 Word (.docx)</button>
+      <button class="btn btn-slate" onclick="closeModal();exportDeliverable('xlsx')">导出公式版 Excel</button>
+      <button class="btn btn-terra" onclick="closeModal();exportDeliverable('zip')">一键归档包 (.zip)</button>
+      <button class="btn btn-dark" onclick="closeModal();exportDeliverable('docx')">导出报批 Word (.docx)</button>`;
     openModal();
   }
 
@@ -13951,18 +14033,18 @@
         <label for="exp-set-default-mode">默认 Word 导出模式 (default_export_mode)</label>
         <input type="hidden" id="exp-set-default-mode" value="${escAttr(defMode)}" />
         <div class="export-mode-bar" style="margin-top:4px;">
-          <button type="button" class="export-mode-btn ${defMode === 'clean' ? 'active' : ''}" id="expmode-modal-clean" onclick="setExportMode('clean')">📄 送审清洁版（隐藏内部留白 + 含图表目录）</button>
-          <button type="button" class="export-mode-btn ${defMode === 'review' ? 'active' : ''}" id="expmode-modal-review" onclick="setExportMode('review')">🔍 内部校审版（保留留白 + 附三级校审追溯表）</button>
+          <button type="button" class="export-mode-btn ${defMode === 'clean' ? 'active' : ''}" id="expmode-modal-clean" onclick="setExportMode('clean')">送审清洁版（隐藏内部留白 + 含图表目录）</button>
+          <button type="button" class="export-mode-btn ${defMode === 'review' ? 'active' : ''}" id="expmode-modal-review" onclick="setExportMode('review')">内部校审版（保留留白 + 附三级校审追溯表）</button>
         </div>
       </div>
 
       <div class="typo-cards">
         <button type="button" class="typo-card ${typo === 'gov_fangsong' ? 'active' : ''}" id="typo-card-gov_fangsong" onclick="selectTypographyPreset('gov_fangsong')">
-          <div class="typo-card-title">📜 仿宋公文体（gov_fangsong）</div>
+          <div class="typo-card-title">仿宋公文体（gov_fangsong）</div>
           <div class="typo-card-sub">正文仿宋_GB2312 + 标题黑体，严守政府投资可研报批公文规范</div>
         </button>
         <button type="button" class="typo-card ${typo === 'modern_yahei' ? 'active' : ''}" id="typo-card-modern_yahei" onclick="selectTypographyPreset('modern_yahei')">
-          <div class="typo-card-title">💼 现代商务体（modern_yahei）</div>
+          <div class="typo-card-title">现代商务体（modern_yahei）</div>
           <div class="typo-card-sub">正文与标题统一微软雅黑，高屏显清晰度，适合专题汇报与评审</div>
         </button>
       </div>
@@ -13975,7 +14057,7 @@
             const disabled = (SECURITY_MODE_RANK[mk] ?? 0) < (SECURITY_MODE_RANK[STATE.systemSecurityFloor] ?? 0);
             return `
               <button type="button" class="sec-card ${effMode === mk ? 'active' : ''}" id="sec-card-${mk}" ${disabled ? 'disabled title="受系统安全地板限制，不可降级"' : ''} onclick="selectSecurityModeInSettings('${mk}')">
-                <div class="sec-card-title">🛡 ${escHtml(mm.label)}</div>
+                <div class="sec-card-title">${uiIco('shield', 'ui-ico-sm')} ${escHtml(mm.label)}</div>
                 <div class="sec-card-sub">${escHtml(mm.desc)}</div>
               </button>`;
           }).join('')}
@@ -14071,7 +14153,7 @@
           toast(`安全模式更新受限：${secErr.message}`, 3600);
         }
       }
-      toast('✓ 报批封面、排版与安全策略已保存！', 3800);
+      toast('报批封面、排版与安全策略已保存！', 3800);
       if (opts.exportAfter) {
         closeModal();
         exportDeliverable('docx');
@@ -14192,7 +14274,7 @@
 
       const confirmHtml = isConfirming ? `
         <div class="snap-confirm-bar">
-          <span>⚠ 确认回滚至「${escHtml(snap.label || snap.id)}」？系统会先自动创建 <code>pre_restore</code> 安全快照。</span>
+          <span>确认回滚至「${escHtml(snap.label || snap.id)}」？系统会先自动创建 <code>pre_restore</code> 安全快照。</span>
           <div style="display:flex;gap:6px;">
             <button class="btn btn-xs" onclick="cancelRestoreSnapshot()">取消</button>
             <button class="btn btn-xs btn-terra" id="btn-confirm-restore-${escAttr(snap.id)}" onclick="confirmRestoreSnapshot('${escAttr(snap.id)}')">✓ 确认回滚</button>
@@ -14206,25 +14288,25 @@
             <span class="pill ${bCls}">${escHtml(bTxt)}</span>
           </div>
           <div class="snap-card-meta">
-            <span>🕒 ${escHtml(snap.created_at || '')}</span>
+            <span>${escHtml(snap.created_at || '')}</span>
             ${sumParts.map((sp) => `<span class="pill neutral">${escHtml(sp)}</span>`).join('')}
           </div>
           <div class="snap-card-actions">
-            <button class="btn btn-xs" onclick="toggleSnapshotDiff('${escAttr(snap.id)}')">${diffData ? '▲ 收起差异' : '🔍 对比差异'}</button>
+            <button class="btn btn-xs" onclick="toggleSnapshotDiff('${escAttr(snap.id)}')">${diffData ? '收起差异' : '对比差异'}</button>
             <button class="btn btn-xs btn-slate" onclick="requestRestoreSnapshot('${escAttr(snap.id)}')">↺ 一键回滚</button>
           </div>
           ${confirmHtml}
           ${diffHtml}
         </div>`;
-    }).join('') : `<div class="info-card empty-hint">暂无历史快照。点击上方「📸 保存当前快照」记录基线，或在波次生成/文件裁决时自动留痕。</div>`;
+    }).join('') : `<div class="info-card empty-hint">暂无历史快照。点击上方「保存当前快照」记录基线，或在波次生成/文件裁决时自动留痕。</div>`;
 
     $('modal-body').innerHTML = `
       <div class="snap-create-row">
         <input id="snap-label-input" placeholder="输入快照备注，如：v1-专家评审前基线" onkeydown="if(event.key==='Enter'){createManualSnapshot();}" />
-        <button class="btn btn-dark" id="btn-create-snap" onclick="createManualSnapshot()">📸 保存当前快照</button>
+        <button class="btn btn-dark" id="btn-create-snap" onclick="createManualSnapshot()">保存当前快照</button>
       </div>
       <div class="snap-safety-note">
-        🔒 安全保障：每次点击「↺ 一键回滚」都会先自动保存 <code>pre_restore</code> 保护快照，再原子恢复参数与正文并触发 0.1s 重算，绝不丢失当前成果。
+        安全保障：每次点击「↺ 一键回滚」都会先自动保存 <code>pre_restore</code> 保护快照，再原子恢复参数与正文并触发 0.1s 重算，绝不丢失当前成果。
       </div>
       <div class="snap-list" id="snapshots-list-root">${listHtml}</div>`;
 
@@ -14246,10 +14328,10 @@
       if (inp) inp.value = '';
       STATE.snapshotDiffCache = {};
       await refreshSnapshotsModal();
-      toast(`📸 已保存版本快照：${label}`);
+      toast(`已保存版本快照：${label}`);
     } catch (err) {
       toast(`保存快照失败：${err.message}`, 3500);
-      if (btn) { btn.disabled = false; btn.textContent = '📸 保存当前快照'; }
+      if (btn) { btn.disabled = false; btn.textContent = '保存当前快照'; }
     }
   }
 
@@ -14407,10 +14489,9 @@
       $('btn-ribbon-toggle')?.classList.toggle('active-toggle', nextOpen);
       return;
     }
-    STATE.ribbonOpen = !STATE.ribbonOpen;
-    if (STATE.ribbonOpen && STATE.view !== 'editor') switchView('editor', { skipReload: true });
-    $('word-ribbon')?.classList.toggle('open', STATE.ribbonOpen);
-    $('btn-ribbon-toggle')?.classList.toggle('active-toggle', STATE.ribbonOpen);
+    STATE.ribbonOpen = false;
+    $('word-ribbon')?.classList.remove('open');
+    $('btn-ribbon-toggle')?.classList.remove('active-toggle');
   }
 
   function toggleFocusMode(force = null) {
@@ -14442,7 +14523,7 @@
   async function saveActiveBlockNow() {
     if (isPlateModeEnabled()) {
       await flushPlateDirtyBeforeNav();
-      toast('✓ 已保存当前正文修改', 1800);
+      toast('已保存当前正文修改', 1800);
       return;
     }
     const bid = resolveSelectionBlockId();
@@ -14454,7 +14535,7 @@
         return;
       }
     }
-    toast('✓ 当前正文已是最新已保存状态', 1800);
+    toast('当前正文已是最新已保存状态', 1800);
   }
 
   function openSlashMenuSmart() {
@@ -14652,17 +14733,21 @@
         if (blkEl && res && res.block && res.block.locked) {
           blkEl.classList.add('human-locked');
           const badge = blkEl.querySelector('.lock-badge');
-          if (badge) { badge.classList.add('locked', 'is-locked'); badge.textContent = '🔒 人工已锁定'; }
+          if (badge) {
+            badge.classList.remove('is-unlocked');
+            badge.classList.add('locked', 'is-locked');
+            badge.innerHTML = `${uiIco('lock', 'ui-ico-xs')}<span>已锁定</span>`;
+          }
         }
         fetchQualityMetrics(false);
         fetchProvenance();
-        toast('✓ 已应用排版格式并实时保存');
+        toast('已应用排版格式并实时保存');
       } catch (err) {
         toast(`保存排版格式失败：${err.message}`, 3500);
       }
     } else {
       STATE.userEditedBlocks.add(bid);
-      toast('✓ 已应用排版格式');
+      toast('已应用排版格式');
     }
   }
 
@@ -14715,7 +14800,7 @@
         return;
       }
     }
-    toast('✓ 当前全篇 0 处待处理项！');
+    toast('当前全篇 0 处待处理项！');
   }
 
   function closeSelBubble() {
@@ -14752,7 +14837,7 @@
       const data = ev && ev.data;
       if (data && data.type === '1212zz:navigate-experts-ack' && data.handled) {
         STATE.nativeExpertsAcked = true;
-        toast('✓ 已切换至 WorkDSH 原生 1212zz 专家面板');
+        toast('已切换至 WorkDSH 原生 1212zz 专家面板');
       }
     });
 
@@ -15037,6 +15122,7 @@
     triggerRecalc,
     freezeAllSlots,
     unfreezeAllSlots,
+    toggleFreezeAllSlots,
     switchParamsSubTab,
     fetchStandardTables,
     fetchStandardCharts,

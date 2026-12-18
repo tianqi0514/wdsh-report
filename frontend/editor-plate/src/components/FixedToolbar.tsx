@@ -606,7 +606,7 @@ export function FixedToolbar() {
                 } catch (_) {}
               });
               callbacks.onNotify?.(
-                next ? '✎ 已开启修订追踪模式（新增与删除均显示红绿标记）' : '已退出修订追踪模式'
+                next ? '已开启修订追踪模式（新增与删除均显示红绿标记）' : '已退出修订追踪模式'
               );
             }}
             title="切换修订追踪模式"
@@ -684,7 +684,7 @@ export function FixedToolbar() {
           <button
             type="button"
             id="btn-plate-lock-blk"
-            className={`pft-btn pft-label-btn ${isLocked ? 'active-warn' : ''}`}
+            className={`pft-btn ${isLocked ? 'active-warn' : ''}`}
             onMouseDown={(e) => {
               e.preventDefault();
               e.stopPropagation();
@@ -696,8 +696,9 @@ export function FixedToolbar() {
               if (bid) callbacks.onToggleBlockLock?.(bid);
             }}
             title={isLocked ? '解锁当前段' : '锁定当前段（防止 AI 自动覆盖）'}
+            aria-label={isLocked ? '解锁当前段' : '锁定当前段'}
           >
-            {isLocked ? <Unlock size={12} /> : <Lock size={12} />} {isLocked ? '解锁段' : '锁当前段'}
+            {isLocked ? <Unlock size={12} /> : <Lock size={12} />}
           </button>
           <button
             type="button"

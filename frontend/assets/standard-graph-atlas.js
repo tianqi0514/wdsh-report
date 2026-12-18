@@ -55,9 +55,9 @@
 
   function formatScopeInfo(scope) {
     const sc = String(scope || 'builtin').toLowerCase();
-    if (sc === 'global') return { icon: '🌐', label: '全局共享', color: '#34D399', cls: 'global' };
-    if (sc === 'project') return { icon: '📁', label: '项目专属', color: '#F59E6C', cls: 'project' };
-    return { icon: '📦', label: '内置基线', color: '#7DA2B3', cls: 'builtin' };
+    if (sc === 'global') return { icon: '', label: '全局共享', color: '#34D399', cls: 'global' };
+    if (sc === 'project') return { icon: '', label: '项目专属', color: '#F59E6C', cls: 'project' };
+    return { icon: '', label: '内置基线', color: '#7DA2B3', cls: 'builtin' };
   }
 
   function classifyStandardTierColor(std) {
@@ -537,7 +537,7 @@
             <span>标准知识图谱拓扑</span>
           </span>
           <button type="button" class="sg-mini-expand-btn" data-sg-open-atlas="1" data-sg-mode="${escAttr(mode)}" data-sg-code="${focusArg}" data-sg-clause="${clauseArg}">
-            ✨ 展开全景图谱 ⤢
+            展开全景图谱 ⤢
           </button>
         </div>
         <svg class="sg-mini-svg" viewBox="0 0 420 92" preserveAspectRatio="xMidYMid meet" role="img" aria-label="标准知识图谱迷你流光预览">
@@ -574,7 +574,7 @@
           <!-- Node 1: Standard -->
           <g transform="translate(8, 27)">
             <rect width="88" height="38" rx="9" fill="rgba(245,184,65,0.14)" stroke="#F5B841" stroke-width="1.2" />
-            <text x="8" y="15" font-size="8.5" fill="#FCD34D" font-weight="700">📘 规范本体</text>
+            <text x="8" y="15" font-size="8.5" fill="#FCD34D" font-weight="700">规范本体</text>
             <text x="8" y="29" font-size="9.5" fill="#F8FAFC" font-weight="600">${escHtml(trunc(stdCode, 11))}</text>
           </g>
 
@@ -582,24 +582,24 @@
           <g transform="translate(126, 27)">
             ${isMand ? '<rect x="-3" y="-3" width="86" height="44" rx="11" fill="none" stroke="#FF6B4A" stroke-width="1.2" class="sg-pulse-ring" />' : ''}
             <rect width="80" height="38" rx="9" fill="${isMand ? 'rgba(255,107,74,0.18)' : 'rgba(111,163,184,0.18)'}" stroke="${isMand ? '#FF6B4A' : '#6FA3B8'}" stroke-width="1.3" />
-            <text x="8" y="15" font-size="8.5" fill="${isMand ? '#FCA5A5' : '#BAE6FD'}" font-weight="700">${isMand ? '🔴 强制条款' : '§ 关联条款'}</text>
+            <text x="8" y="15" font-size="8.5" fill="${isMand ? '#FCA5A5' : '#BAE6FD'}" font-weight="700">${isMand ? '强制条款' : '§ 关联条款'}</text>
             <text x="8" y="29" font-size="9.5" fill="#F8FAFC" font-weight="600">${escHtml(trunc(clauseLabel, 10))}</text>
           </g>
 
           <!-- Node 3a & 3b: Evidence (Formula/Table & Commentary) -->
           <g transform="translate(236, 12)">
             <rect width="86" height="30" rx="8" fill="rgba(52,211,153,0.14)" stroke="#34D399" stroke-width="1.1" />
-            <text x="8" y="19" font-size="9" fill="#D1FAE5" font-weight="600">🧮 ${escHtml(trunc(evLabel, 10))}</text>
+            <text x="8" y="19" font-size="9" fill="#D1FAE5" font-weight="600">${escHtml(trunc(evLabel, 10))}</text>
           </g>
           <g transform="translate(236, 50)">
             <rect width="86" height="30" rx="8" fill="rgba(111,163,184,0.14)" stroke="#7DA2B3" stroke-width="1.1" />
-            <text x="8" y="19" font-size="9" fill="#E0F2FE" font-weight="600">💬 条文说明 / 附表</text>
+            <text x="8" y="19" font-size="9" fill="#E0F2FE" font-weight="600">条文说明 / 附表</text>
           </g>
 
           <!-- Node 4: Chapters -->
           <g transform="translate(344, 27)">
             <rect width="68" height="38" rx="9" fill="rgba(167,139,250,0.16)" stroke="#A78BFA" stroke-width="1.2" />
-            <text x="7" y="15" font-size="8.5" fill="#DDD6FE" font-weight="700">📑 适用章节</text>
+            <text x="7" y="15" font-size="8.5" fill="#DDD6FE" font-weight="700">适用章节</text>
             <text x="7" y="29" font-size="9.2" fill="#F8FAFC" font-weight="600">${escHtml(trunc(chLabel, 8))}</text>
           </g>
         </svg>
@@ -939,7 +939,7 @@
             y: ny,
             w: 162,
             h: 38,
-            label: `🧮 ${trunc(fm.name || '计算公式', 11)}`,
+            label: `${trunc(fm.name || '计算公式', 11)}`,
             subtitle: formatFormulaCanvasSubtitle(fm, model),
             hasHint: Boolean(fm.project_eval_hint),
             data: fm,
@@ -955,7 +955,7 @@
             y: ny,
             w: 156,
             h: 36,
-            label: `📊 ${trunc(tb.table_no || '规范附表', 12)}`,
+            label: `${trunc(tb.table_no || '规范附表', 12)}`,
             subtitle: trunc(tb.title, 12),
             data: tb,
           });
@@ -1238,7 +1238,7 @@
           y,
           w: 222,
           h: 48,
-          label: `🧮 ${trunc(ev.data.name || '定量公式', 14)}`,
+          label: `${trunc(ev.data.name || '定量公式', 14)}`,
           subtitle: formatFormulaCanvasSubtitle(ev.data, model),
           hasHint: Boolean(ev.data.project_eval_hint),
           data: ev.data,
@@ -1252,7 +1252,7 @@
           y,
           w: 222,
           h: 46,
-          label: `📊 ${trunc(ev.data.table_no || '规范附表', 16)}`,
+          label: `${trunc(ev.data.table_no || '规范附表', 16)}`,
           subtitle: trunc(ev.data.title, 20),
           data: ev.data,
         });
@@ -1265,7 +1265,7 @@
           y,
           w: 222,
           h: 44,
-          label: '💬 条文说明',
+          label: '条文说明',
           subtitle: trunc(ev.data.text, 22),
           data: ev.data,
         });
@@ -1278,7 +1278,7 @@
           y,
           w: 222,
           h: 44,
-          label: '⚠ 适用条件 / 例外',
+          label: '适用条件 / 例外',
           subtitle: trunc(ev.data.text, 22),
           data: ev.data,
         });
@@ -1299,7 +1299,7 @@
           y,
           w: 176,
           h: 44,
-          label: `📑 ${String(item.data.id || '').toUpperCase()}`,
+          label: `${String(item.data.id || '').toUpperCase()}`,
           subtitle: trunc(item.data.title, 12),
           data: item.data,
         });
@@ -1619,7 +1619,7 @@
 
       const supHtml = m.supersedes.length ? `
         <div class="sg-drawer-sec">
-          <div class="sg-drawer-sec-title">⚠ 新旧替代自动拦截 (${m.supersedes.length})</div>
+          <div class="sg-drawer-sec-title">新旧替代自动拦截 (${m.supersedes.length})</div>
           ${m.supersedes.slice(0, 5).map((sp) => `
             <div class="sg-sup-route-card" data-sg-focus-std="${escAttr(sp.new_code)}">
               <div class="sg-sup-route-top">
@@ -1645,7 +1645,7 @@
         </div>
         ${supHtml}
         <div class="sg-drawer-sec">
-          <div class="sg-drawer-sec-title">📘 点击标准切入条款精读拓扑</div>
+          <div class="sg-drawer-sec-title">点击标准切入条款精读拓扑</div>
           <div class="sg-drawer-list">${stdPills || '<div class="sg-drawer-empty">暂无已载入标准图谱包</div>'}</div>
         </div>`;
       return;
@@ -1658,7 +1658,7 @@
       drawer.innerHTML = `
         <div class="sg-drawer-hero">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-            <span class="sg-drawer-kicker">📘 规范本体</span>
+            <span class="sg-drawer-kicker">规范本体</span>
             <span class="sg-tag sg-tag-${sc.cls}">${sc.icon} ${sc.label}</span>
           </div>
           <div class="sg-drawer-title">${escHtml(s.standard_code)}</div>
@@ -1671,8 +1671,8 @@
           <div class="sg-dkpi"><span>规范附表</span><strong style="color:#38BDF8;">${s.tables_count || 0}</strong></div>
         </div>
         <div class="sg-drawer-actions">
-          <button type="button" class="sg-act-btn sg-act-primary" data-sg-focus-std="${escAttr(s.standard_code)}">🎯 切入条款精读拓扑</button>
-          ${s.slug ? `<button type="button" class="sg-act-btn" data-sg-export-slug="${escAttr(s.slug)}" data-sg-export-code="${escAttr(s.standard_code)}">⬇ 导出 .zip</button>` : ''}
+          <button type="button" class="sg-act-btn sg-act-primary" data-sg-focus-std="${escAttr(s.standard_code)}">切入条款精读拓扑</button>
+          ${s.slug ? `<button type="button" class="sg-act-btn" data-sg-export-slug="${escAttr(s.slug)}" data-sg-export-code="${escAttr(s.standard_code)}">导出 .zip</button>` : ''}
         </div>
         <div class="sg-drawer-sec">
           <div class="sg-drawer-sec-title">§ 该标准核心条款 (${stdClauses.length})</div>
@@ -1710,37 +1710,37 @@
         <div class="sg-drawer-hero">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
             <span class="sg-tag sg-tag-${mod.cls}">${escHtml(mod.label)}</span>
-            ${pg ? `<span class="sg-tag sg-tag-neutral">📄 ${escHtml(pg)}</span>` : ''}
+            ${pg ? `<span class="sg-tag sg-tag-neutral">${escHtml(pg)}</span>` : ''}
           </div>
           <div class="sg-drawer-title">${escHtml(cl.standard_code)} §${escHtml(cl.clause_no || '')}</div>
           ${cl.business_path ? `<div class="sg-drawer-sub">${escHtml(String(cl.business_path).replace(/\s*(?:->|→)\s*/g, ' › '))}</div>` : ''}
         </div>
         <div class="sg-drawer-actions">
           <button type="button" class="sg-act-btn sg-act-terra" data-sg-insert-cite="1" data-sg-code="${escAttr(cl.standard_code)}" data-sg-clause="${escAttr(cl.clause_no || '')}" data-sg-excerpt="${escAttr(trunc(cl.text, 140))}">＋ 插入规范芯片到正文</button>
-          ${ATLAS.mode === 'constellation' ? `<button type="button" class="sg-act-btn" data-sg-focus-std="${escAttr(cl.standard_code)}" data-sg-focus-clause="${escAttr(cl.clause_no || '')}">🎯 条款拓扑</button>` : ''}
+          ${ATLAS.mode === 'constellation' ? `<button type="button" class="sg-act-btn" data-sg-focus-std="${escAttr(cl.standard_code)}" data-sg-focus-clause="${escAttr(cl.clause_no || '')}">条款拓扑</button>` : ''}
         </div>
         <div class="sg-drawer-sec">
-          <div class="sg-drawer-sec-title">📜 权威条文原文</div>
+          <div class="sg-drawer-sec-title">权威条文原文</div>
           <div class="sg-drawer-quote">${escHtml(cl.text || cl.summary || '暂无正文摘录')}</div>
         </div>
         ${fms.length ? `
           <div class="sg-drawer-sec">
-            <div class="sg-drawer-sec-title">🧮 定量公式与本项目参考估算</div>
+            <div class="sg-drawer-sec-title">定量公式与本项目参考估算</div>
             ${fms.map((fm) => `
               <div class="sg-formula-card">
                 <div class="sg-formula-name">${escHtml(fm.name || '计算公式')}</div>
                 <div class="sg-formula-expr">${escHtml(fm.linear_expression || fm.expression || fm.formula || '')}</div>
-                ${fm.project_eval_hint ? `<div class="sg-eval-hint">⚡ ${escHtml(fm.project_eval_hint)}</div>` : ''}
+                ${fm.project_eval_hint ? `<div class="sg-eval-hint">${escHtml(fm.project_eval_hint)}</div>` : ''}
               </div>`).join('')}
           </div>` : ''}
         ${exps.length ? `
           <div class="sg-drawer-sec">
-            <div class="sg-drawer-sec-title">💬 条文说明</div>
+            <div class="sg-drawer-sec-title">条文说明</div>
             ${exps.slice(0, 2).map((e) => `<div class="sg-drawer-note">${escHtml(typeof e === 'string' ? e : (e.text || e.normalized_text_candidate || e.summary || ''))}</div>`).join('')}
           </div>` : ''}
         ${tbs.length ? `
           <div class="sg-drawer-sec">
-            <div class="sg-drawer-sec-title">📊 关联规范附表</div>
+            <div class="sg-drawer-sec-title">关联规范附表</div>
             ${tbs.slice(0, 2).map((tb) => `
               <div style="margin-bottom:8px;">
                 <div style="font-size:11.5px;font-weight:700;color:#7DD3FC;margin-bottom:4px;">${escHtml(tb.table_no || '')} ${escHtml(tb.title || '')}</div>
@@ -1749,12 +1749,12 @@
           </div>` : ''}
         ${conds.length ? `
           <div class="sg-drawer-sec">
-            <div class="sg-drawer-sec-title">⚠ 适用条件与例外</div>
+            <div class="sg-drawer-sec-title">适用条件与例外</div>
             ${conds.slice(0, 3).map((c) => `<div class="sg-drawer-note">• ${escHtml(typeof c === 'string' ? c : (c.text || c.condition || ''))}</div>`).join('')}
           </div>` : ''}
         ${Array.isArray(cl.report_sections) && cl.report_sections.length ? `
           <div class="sg-drawer-sec">
-            <div class="sg-drawer-sec-title">📑 绑定可研章节</div>
+            <div class="sg-drawer-sec-title">绑定可研章节</div>
             <div class="sg-chip-row">
               ${cl.report_sections.map((sec) => {
                 const m = String(sec || '').match(/ch\d{2}/i);
@@ -1770,14 +1770,14 @@
       const vars = Array.isArray(fm.variables) ? fm.variables : [];
       drawer.innerHTML = `
         <div class="sg-drawer-hero">
-          <div class="sg-drawer-kicker">🧮 规范定量计算公式</div>
+          <div class="sg-drawer-kicker">规范定量计算公式</div>
           <div class="sg-drawer-title">${escHtml(fm.name || '计算公式')}</div>
           <div class="sg-drawer-sub">${escHtml(fm.standard_code || '')}${fm.clause_no ? ` §${escHtml(fm.clause_no)}` : ''}</div>
         </div>
         <div class="sg-formula-card">
           <div class="sg-formula-expr">${escHtml(fm.linear_expression || fm.expression || fm.formula || '—')}</div>
           ${fm.project_eval_hint
-            ? `<div class="sg-eval-hint">⚡ ${escHtml(fm.project_eval_hint)}</div>`
+            ? `<div class="sg-eval-hint">${escHtml(fm.project_eval_hint)}</div>`
             : `<div class="sg-drawer-sub" style="margin-top:6px;">补充对应项目参数后将自动实时估算参考值</div>`}
         </div>
         ${vars.length ? `
@@ -1803,7 +1803,7 @@
       const tb = node.data || {};
       drawer.innerHTML = `
         <div class="sg-drawer-hero">
-          <div class="sg-drawer-kicker">📊 规范结构化附表</div>
+          <div class="sg-drawer-kicker">规范结构化附表</div>
           <div class="sg-drawer-title">${escHtml(tb.table_no || '规范附表')}</div>
           <div class="sg-drawer-sub">${escHtml(tb.title || '')}${tb.standard_code ? ` · ${escHtml(tb.standard_code)}` : ''}</div>
         </div>
@@ -1819,7 +1819,7 @@
       const sp = node.data || {};
       drawer.innerHTML = `
         <div class="sg-drawer-hero">
-          <span class="sg-tag sg-tag-mandatory">⚠ 已废止旧标 · V10 自动拦截</span>
+          <span class="sg-tag sg-tag-mandatory">已废止旧标 · V10 自动拦截</span>
           <div class="sg-drawer-title" style="margin-top:6px;">✕ ${escHtml(sp.old_code)}</div>
           <div class="sg-drawer-sub">${escHtml(sp.old_title || '已由现行工程建设通用规范替代')}</div>
         </div>
@@ -1832,7 +1832,7 @@
           <div class="sg-sup-reason">${escHtml(sp.reason || '')}</div>
         </div>
         <div class="sg-drawer-actions">
-          <button type="button" class="sg-act-btn sg-act-primary" data-sg-focus-std="${escAttr(sp.new_code)}">🎯 查看现行接管规范 ${escHtml(sp.new_code)}</button>
+          <button type="button" class="sg-act-btn sg-act-primary" data-sg-focus-std="${escAttr(sp.new_code)}">查看现行接管规范 ${escHtml(sp.new_code)}</button>
         </div>`;
       return;
     }
@@ -1842,11 +1842,11 @@
       const chClauses = ATLAS.model.clauses.filter((c) => Array.isArray(c.report_sections) && c.report_sections.some((s) => String(s).toLowerCase().includes(String(ch.id || '').toLowerCase())));
       drawer.innerHTML = `
         <div class="sg-drawer-hero">
-          <div class="sg-drawer-kicker">📑 绑定可研报告章节</div>
+          <div class="sg-drawer-kicker">绑定可研报告章节</div>
           <div class="sg-drawer-title">${escHtml(String(ch.id || '').toUpperCase())} · ${escHtml(ch.title || '')}</div>
         </div>
         <div class="sg-drawer-actions">
-          <button type="button" class="sg-act-btn sg-act-primary" data-sg-jump-ch="${escAttr(ch.id)}">✎ 前往编辑该章节 →</button>
+          <button type="button" class="sg-act-btn sg-act-primary" data-sg-jump-ch="${escAttr(ch.id)}">前往编辑该章节 →</button>
         </div>
         <div class="sg-drawer-sec">
           <div class="sg-drawer-sec-title">本章关联规范条款 (${chClauses.length})</div>
@@ -1870,7 +1870,7 @@
       : (d.text || node.subtitle || '');
     drawer.innerHTML = `
       <div class="sg-drawer-hero">
-        <div class="sg-drawer-kicker">${node.kind === 'slot' ? '⊞ 联动工程参数' : (node.kind === 'commentary' ? '💬 条文说明' : '⚠ 适用条件与例外')}</div>
+        <div class="sg-drawer-kicker">${node.kind === 'slot' ? '⊞ 联动工程参数' : (node.kind === 'commentary' ? '条文说明' : '适用条件与例外')}</div>
         <div class="sg-drawer-title">${escHtml(node.label)}</div>
       </div>
       <div class="sg-drawer-quote">${escHtml(slotDesc)}</div>
@@ -1997,8 +1997,8 @@
           </div>
 
           <div class="sg-atlas-mode-switch" role="tablist">
-            <button type="button" class="sg-mode-btn active" id="sg-mode-constellation" data-sg-set-mode="constellation">🌐 全景标准星图</button>
-            <button type="button" class="sg-mode-btn" id="sg-mode-topology" data-sg-set-mode="topology">🎯 条款精读拓扑</button>
+            <button type="button" class="sg-mode-btn active" id="sg-mode-constellation" data-sg-set-mode="constellation">全景标准星图</button>
+            <button type="button" class="sg-mode-btn" id="sg-mode-topology" data-sg-set-mode="topology">条款精读拓扑</button>
           </div>
 
           <div class="sg-atlas-head-right">
@@ -2012,9 +2012,9 @@
           <div class="sg-atlas-stage" id="sg-atlas-stage">
             <div class="sg-filter-bar" id="sg-filter-bar">
               <button type="button" class="sg-filter-pill active" data-sg-filter="all">全部节点</button>
-              <button type="button" class="sg-filter-pill" data-sg-filter="mandatory">🔴 仅强制条文</button>
-              <button type="button" class="sg-filter-pill" data-sg-filter="formula_table">🧮 公式与附表</button>
-              <button type="button" class="sg-filter-pill" data-sg-filter="supersedes">⚠ 新旧替代</button>
+              <button type="button" class="sg-filter-pill" data-sg-filter="mandatory">仅强制条文</button>
+              <button type="button" class="sg-filter-pill" data-sg-filter="formula_table">公式与附表</button>
+              <button type="button" class="sg-filter-pill" data-sg-filter="supersedes">新旧替代</button>
             </div>
 
             <svg id="sg-atlas-svg" class="sg-atlas-svg" xmlns="${SVG_NS}"></svg>
@@ -2263,8 +2263,8 @@
     const stdSel = document.getElementById('sg-atlas-std-select');
     if (stdSel && ATLAS.model) {
       const opts = [
-        `<option value="">🌐 全景标准星图 (${ATLAS.model.standards.length} 本)</option>`,
-        ...ATLAS.model.standards.map((s) => `<option value="${escAttr(s.standard_code)}" ${normalizeCode(ATLAS.focusCode) === normalizeCode(s.standard_code) && ATLAS.mode === 'topology' ? 'selected' : ''}>🎯 ${escHtml(s.standard_code)} · ${escHtml(trunc(s.title, 14))}</option>`),
+        `<option value="">全景标准星图 (${ATLAS.model.standards.length} 本)</option>`,
+        ...ATLAS.model.standards.map((s) => `<option value="${escAttr(s.standard_code)}" ${normalizeCode(ATLAS.focusCode) === normalizeCode(s.standard_code) && ATLAS.mode === 'topology' ? 'selected' : ''}>${escHtml(s.standard_code)} · ${escHtml(trunc(s.title, 14))}</option>`),
       ];
       stdSel.innerHTML = opts.join('');
     }
@@ -2272,7 +2272,7 @@
     const metricsEl = document.getElementById('sg-atlas-metrics');
     if (metricsEl && ATLAS.model) {
       const st = ATLAS.model.stats;
-      const lat = st.latency_ms !== undefined && st.latency_ms !== null ? ` · ⚡ ${st.latency_ms}ms` : '';
+      const lat = st.latency_ms !== undefined && st.latency_ms !== null ? ` · ${st.latency_ms}ms` : '';
       metricsEl.textContent = `${st.standards} 本标准 · ${st.clauses} 条条款 · ${st.mandatory} 条强条 · ${st.formulas} 个公式 · ${st.tables} 张附表${lat}`;
     }
   }

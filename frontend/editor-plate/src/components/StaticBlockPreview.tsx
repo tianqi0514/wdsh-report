@@ -243,7 +243,7 @@ export const StaticBlockPreview = React.memo(function StaticBlockPreview({
             data-slot-key={node.slotKey || undefined}
           >
             <div className="plate-blank-block-tag">
-              🟠 缺料留白区{node.slotKey ? ` · ${node.slotKey}` : ''}
+              <span className="status-dot pending" aria-hidden="true" /> 缺料留白区{node.slotKey ? ` · ${node.slotKey}` : ''}
               {node.blankType ? ` (${node.blankType})` : ''}
             </div>
             <div className="plate-blank-block-body">{kids}</div>
@@ -266,7 +266,12 @@ export const StaticBlockPreview = React.memo(function StaticBlockPreview({
       case NODE_TYPES.callout:
         return (
           <div key={key} className="plate-callout-el" data-plate-callout="true">
-            <span className="plate-callout-icon">{node.icon || '💡'}</span>
+            <span className="plate-callout-icon" aria-hidden="true">
+              <svg className="ui-ico ui-ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="8" cy="8" r="5.5" />
+                <path d="M8 7.2v3.5M8 5.2h.01" />
+              </svg>
+            </span>
             <div className="plate-callout-body">{kids}</div>
           </div>
         );
@@ -411,11 +416,11 @@ export const StaticBlockPreview = React.memo(function StaticBlockPreview({
       }
 
       case NODE_TYPES.date:
-        return <span key={key} className="plate-date-pill">📅 {String(node.date || '')}</span>;
+        return <span key={key} className="plate-date-pill">{String(node.date || '')}</span>;
       case NODE_TYPES.mention:
         return <span key={key} className="plate-mention-pill">@{String(node.value || '')}</span>;
       case NODE_TYPES.toc:
-        return <div key={key} className="plate-toc-box">📑 文内小节目录</div>;
+        return <div key={key} className="plate-toc-box">文内小节目录</div>;
 
       default:
         return <div key={key}>{kids}</div>;

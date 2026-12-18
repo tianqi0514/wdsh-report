@@ -788,7 +788,7 @@ function deserializeContainerChildren(container: Element): any[] {
         const inner = deserializeInlineNodes(el, {});
         blocks.push({
           type: NODE_TYPES.callout,
-          icon: el.getAttribute('data-icon') || '💡',
+          icon: el.getAttribute('data-icon') || 'info',
           children: ensureInlineChildren(inner),
         });
         return;
@@ -1059,7 +1059,7 @@ function serializeNode(
       return `<blockquote><p>${serializeChildren(node.children, slotMap, meta)}</p></blockquote>`;
 
     case NODE_TYPES.callout: {
-      const icon = String(node.icon || '💡');
+      const icon = String(node.icon || 'info');
       return `<div class="plate-callout" data-plate-callout="true" data-icon="${escAttr(icon)}"><p>${serializeChildren(node.children, slotMap, meta)}</p></div>`;
     }
 

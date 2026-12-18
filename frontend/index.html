@@ -31,7 +31,7 @@
           <div class="proj-menu-divider"></div>
           <button class="proj-menu-action" onclick="closeProjectMenu();openNewProjectModal()">
             <span>＋ 新建多行业可研项目</span>
-            <span class="pill neutral">学校/医院/产业园</span>
+            <span class="pill neutral">4 大行业</span>
           </button>
         </div>
       </div>
@@ -108,7 +108,7 @@
             <span class="export-menu-icon"><svg class="ui-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3.5 3h9v10h-9z"/><path d="M6 6.5l1.5 1.5L10.5 5"/></svg></span>
             <span class="export-menu-body">
               <span class="export-menu-title">风险分级审校简报 (.md)</span>
-              <span class="export-menu-sub">盲审分歧 + V1–V10 + 敏感性 + 专家清单</span>
+              <span class="export-menu-sub">盲审分歧 + V1–V11 + 敏感性 + 专家清单</span>
             </span>
           </button>
           <div class="export-menu-divider"></div>
@@ -130,18 +130,18 @@
       </div>
 
       <button class="btn btn-sm sec-mode-pill is-air-gapped" id="btn-top-airgap-badge" style="display:none;" onclick="openSecurityAuditModal()" title="当前为涉密纯内网模式：100% 物理禁用外网检索与公网大模型">
-        <span aria-hidden="true">🛡</span>
+        <svg class="ui-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2l4.8 1.8v3.7c0 3-2 5.2-4.8 6.1-2.8-.9-4.8-3.1-4.8-6.1V4L8 2.2z"/></svg>
         <span class="sec-badge-text">涉密内网</span>
       </button>
 
       <div class="more-actions-switcher" id="more-actions-switcher">
-        <button class="btn btn-sm" id="btn-more-actions" onclick="toggleMoreActionsMenu(event)" title="版本历史、提资单、安全策略与原生专家">
+        <button class="btn btn-sm" id="btn-more-actions" onclick="toggleMoreActionsMenu(event)" title="版本历史、安全策略与原生专家">
           <span>更多 ▾</span>
         </button>
         <div class="more-actions-menu" id="more-actions-menu">
           <div class="more-sec-strip" id="more-sec-mode-strip" onclick="closeMoreActionsMenu();openExportSettingsModal()" title="点击配置项目安全与联网策略">
             <span>安全策略</span>
-            <span class="pill ok" id="more-sec-mode-pill">🛡 脱敏联网</span>
+            <span class="pill ok" id="more-sec-mode-pill"><svg class="ui-ico ui-ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2l4.8 1.8v3.7c0 3-2 5.2-4.8 6.1-2.8-.9-4.8-3.1-4.8-6.1V4L8 2.2z"/></svg> 脱敏联网</span>
           </div>
           <div class="export-menu-head">工具与协作</div>
           <button class="export-menu-item" id="btn-security-audit" onclick="closeMoreActionsMenu();openSecurityAuditModal()" title="查看项目出网脱敏审计日志与安全模式详情">
@@ -154,7 +154,7 @@
           <button class="export-menu-item" id="btn-more-argument-spine" onclick="closeMoreActionsMenu();openArgumentSpineModal()" title="查看与微调写前全篇论证脊梁（核心立论、各章必写与禁复读边界）">
             <span class="export-menu-icon"><svg class="ui-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="5.5"/><path d="M10.2 5.8L7.2 7.2 5.8 10.2 8.8 8.8z"/></svg></span>
             <span class="export-menu-body">
-              <span class="export-menu-title">🧭 全篇论证脊梁</span>
+              <span class="export-menu-title">论证脊梁</span>
               <span class="export-menu-sub">查看与人工锁定核心立论、各章分工及禁复读边界</span>
             </span>
           </button>
@@ -163,13 +163,6 @@
             <span class="export-menu-body">
               <span class="export-menu-title">版本历史与快照回滚</span>
               <span class="export-menu-sub">创建里程碑快照、行级对比与安全回滚</span>
-            </span>
-          </button>
-          <button class="export-menu-item" id="btn-data-req" onclick="closeMoreActionsMenu();openDataRequestModal()" title="生成与下载客户补充提资单">
-            <span class="export-menu-icon"><svg class="ui-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="2.5" width="10" height="11" rx="1.5"/><path d="M5.5 6h5M5.5 8.5h5M5.5 11h3"/></svg></span>
-            <span class="export-menu-body">
-              <span class="export-menu-title">客户补充提资单</span>
-              <span class="export-menu-sub">汇总当前缺项参数生成标准化提资清单</span>
             </span>
           </button>
           <button class="export-menu-item" id="btn-native-experts" onclick="closeMoreActionsMenu();openNativeExperts()" title="打开 WorkDSH 原生 1212zz 专家会话">
@@ -234,7 +227,10 @@
           <svg class="ui-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>
           <span>上传提资</span>
         </button>
-        <button class="btn btn-sm" id="btn-rail-diffs" onclick="openNextPendingDiff()">裁决差异</button>
+        <button class="btn btn-sm btn-rail-diffs is-idle" id="btn-rail-diffs" onclick="openNextPendingDiff()">
+          <span>裁决差异</span>
+          <span class="badge-dot sm" id="btn-rail-diffs-cnt" style="display:none;">0</span>
+        </button>
       </div>
     </aside>
 
@@ -243,12 +239,11 @@
       <!-- WORKSPACE TOOLBAR (EDITOR VIEW ONLY) -->
       <div class="ws-toolbar" id="ws-toolbar">
         <div class="ws-tools-left">
-          <div class="segmented" title="极简二态：将待处理项清零即可报批">
+          <div class="segmented" title="筛选当前章节段落状态">
             <button class="seg-btn active" id="seg-all" onclick="setStageFilter('all')">全部</button>
             <button class="seg-btn seg-pending" id="seg-pending" onclick="setStageFilter('pending')">待处理</button>
             <button class="seg-btn seg-ready" id="seg-ready" onclick="setStageFilter('ready')">已成稿</button>
           </div>
-          <button class="btn btn-sm" id="btn-ribbon-toggle" onclick="toggleWordRibbon()" title="展开/收起排版工具栏">Aa 格式</button>
           <button class="btn btn-sm" id="btn-lens-toggle" onclick="toggleLensBar()" title="按标准与政策高亮对应正文段落">§ 透镜</button>
           <button class="btn btn-sm" id="btn-fact-strip" onclick="toggleFactStrip()" title="展开快捷参数对照条">参数条</button>
           <button class="btn btn-sm" id="btn-focus-mode" onclick="toggleFocusMode()" title="进入专注写作模式，收起左右栏居中呈现 A4 纸">
@@ -258,37 +253,11 @@
         </div>
         <div class="ws-tools-right">
           <button class="btn btn-sm btn-slate" id="btn-ai-write-ch" onclick="triggerWriteCurrentChapter()" title="结合现行强条与基准参数智能生成或补全本章（核心专章自动深化）">AI 写本章</button>
-          <button class="btn btn-sm btn-terra" id="btn-diff-entry" onclick="openNextPendingDiff()" style="display:none;">审阅差异 (0)</button>
         </div>
       </div>
 
       <!-- PERSISTENT UNSAVED / FAILED-SAVE RETRY BAR (#9 [C-02]) -->
       <div class="save-retry-bar" id="save-retry-bar" style="display:none;" role="status" aria-live="polite"></div>
-
-      <!-- COLLAPSIBLE WORD-LIKE FORMATTING RIBBON -->
-      <div class="word-ribbon" id="word-ribbon">
-        <select class="wselect" id="ribbon-heading-select" onmousedown="saveEditorSelection()" onfocus="saveEditorSelection()" onchange="applyHeadingFormat(this.value)">
-          <option value="P">正文</option>
-          <option value="H2">二级标题</option>
-          <option value="H3">三级标题</option>
-        </select>
-        <div class="wsep"></div>
-        <button class="wbtn" onmousedown="event.preventDefault()" onclick="execFormat('bold')" title="加粗"><strong>B</strong></button>
-        <button class="wbtn" onmousedown="event.preventDefault()" onclick="execFormat('italic')" title="斜体"><em>I</em></button>
-        <button class="wbtn" onmousedown="event.preventDefault()" onclick="execFormat('underline')" title="下划线"><u>U</u></button>
-        <div class="wsep"></div>
-        <button class="wbtn" onmousedown="event.preventDefault()" onclick="execFormat('justifyLeft')" title="左对齐">≡</button>
-        <button class="wbtn" onmousedown="event.preventDefault()" onclick="execFormat('justifyCenter')" title="居中">≣</button>
-        <button class="wbtn" onmousedown="event.preventDefault()" onclick="execFormat('insertUnorderedList')" title="项目列表">• 列表</button>
-        <div class="wsep"></div>
-        <button class="wbtn" onmousedown="event.preventDefault()" onclick="openQuickRefModal()">§ 插规范/政策</button>
-        <button class="wbtn" id="btn-ribbon-insert-slot" onmousedown="event.preventDefault()" onclick="openSlotPickerPopover(event)" title="选择项目参数并向当前正文段插入联动芯片">⊞ 插参数</button>
-        <div class="wsep"></div>
-        <button class="wbtn active" id="btn-rev-mode" onmousedown="event.preventDefault()" onclick="toggleRevisionMode()">✎ 修订建议态</button>
-        <button class="wbtn" id="btn-ribbon-lock-blk" onmousedown="event.preventDefault()" onclick="toggleActiveBlockLock()">🔒 锁当前段</button>
-        <div class="wsep"></div>
-        <button class="wbtn active" onmousedown="event.preventDefault()" onclick="openSlashMenuAtBtn(event)">/ 14 条命令</button>
-      </div>
 
       <!-- PLATE AI SHARED FIXED TOOLBAR & FIND-REPLACE PORTAL SLOTS -->
       <div id="plate-fixed-toolbar-slot"></div>
@@ -298,7 +267,6 @@
       <div class="lens-bar" id="lens-bar">
         <span class="lens-label">按依据聚焦：</span>
         <div id="lens-pills-container" class="lens-pills-container"></div>
-        <span class="lens-hint">💡 敲 <code>/</code> 呼出 14 条快捷命令</span>
       </div>
 
       <!-- COLLAPSIBLE INLINE PARAMETER STRIP -->
@@ -316,16 +284,14 @@
         <div class="view-inner wide">
           <div class="view-header">
             <div>
-              <h2 class="view-title" id="params-view-title">项目参数表（项目统一基准参数）</h2>
-              <p class="view-sub">全部工程与投资参数联动顶部指标、正文参数芯片及报批附表；修改任意项 0.1s 自动重算全篇，锁定段仅生成修订建议卡</p>
+              <h2 class="view-title" id="params-view-title">项目参数表</h2>
+              <p class="view-sub">工程与投资参数联动顶部指标、正文芯片及 5 大报批附表；修改任意项 0.1s 自动重算，锁定段仅生成修订建议卡</p>
             </div>
             <div class="view-actions">
-              <button class="btn btn-sm" id="btn-excel-semantic-import" onclick="triggerExcelSemanticImport()" title="智能导入任意客户 Excel 估算表/指标表：自动展合并格、隔离小计防双算、语义映射并试算影响半径">📊 语义导入 Excel</button>
+              <button class="btn btn-sm" id="btn-excel-semantic-import" onclick="triggerExcelSemanticImport()" title="智能导入任意客户 Excel 估算表/指标表：自动展合并格、隔离小计防双算、语义映射并试算影响半径"><svg class="ui-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/><path d="M2.5 6.5h11M7 6.5v7"/></svg><span>语义导入 Excel</span></button>
               <input type="file" id="excel-semantic-input" accept=".xlsx,.xls" style="display:none;" onchange="handleExcelSemanticSelected(this)" />
-              <button class="btn btn-sm" onclick="openNextPendingDiff()">核对差异</button>
               <button class="btn btn-sm btn-slate" id="btn-recalc-all" onclick="triggerRecalc()">一键重算</button>
-              <button class="btn btn-sm btn-dark" id="btn-freeze-all" onclick="freezeAllSlots()">锁定全部</button>
-              <button class="btn btn-sm" id="btn-unfreeze-all" onclick="unfreezeAllSlots()" title="一键解锁全部已冻结参数以便修改">全部解锁</button>
+              <button class="btn btn-sm btn-dark" id="btn-toggle-freeze-all" onclick="toggleFreezeAllSlots()" title="一键锁定或解锁全部参数">全部锁定</button>
             </div>
           </div>
           <div class="params-subtabs">
@@ -335,7 +301,7 @@
               <button class="seg-btn" id="ptab-schemes" onclick="switchParamsSubTab('schemes')">方案比选沙盘</button>
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <span class="params-subhint" id="params-tables-hint">系统自动校验核算 · 修改任意参数后 0.1s 同步 5 大报批与财务附表（含 FIRR/FNPV）</span>
+              <span class="params-subhint" id="params-tables-hint">含 5 大报批附表与财务评价指标（FIRR / FNPV）</span>
               <button class="btn btn-sm" id="btn-export-xlsx-inline" onclick="exportDeliverable('xlsx')" title="导出含真公式的投资、财务评价与多方案比选底稿 (.xlsx)">导出公式版 Excel</button>
             </div>
           </div>
@@ -359,7 +325,7 @@
           <div class="view-header">
             <div>
               <h2 class="view-title">规范与政策库</h2>
-              <p class="view-sub">优先级：已上传红头文件 ＞ 国家全文强规 GB 55xxx ＞ 现行国标/行标/地标 ＞ 联网政策检索</p>
+              <p class="view-sub">优先级：上传红头文件 ＞ 国家强规 GB 55xxx ＞ 现行国标/行标/地标 ＞ 联网检索</p>
             </div>
             <div class="view-actions">
               <button class="btn btn-sm btn-terra" id="btn-unified-ref-upload" onclick="triggerUnifiedRefUpload()" title="上传规范 PDF / DOCX / 红头文件，或热导入标准规范图谱包 (.zip)">＋ 上传规范 / 政策</button>
@@ -384,7 +350,7 @@
             <button class="btn btn-sm" data-refcat="local" onclick="setRefCat('local', this)">地方导则</button>
             <button class="btn btn-sm" data-refcat="uploaded" onclick="setRefCat('uploaded', this)">已上传红头文件</button>
             <button class="btn btn-sm" data-refcat="web" onclick="setRefCat('web', this)">联网检索</button>
-            <button class="btn btn-sm norm-alert-filter-btn" id="btn-ref-watch-alerts" style="display:none;" onclick="toggleNormWatchAlertFilter(this)">⚠ 待保鲜核查 (0)</button>
+            <button class="btn btn-sm norm-alert-filter-btn" id="btn-ref-watch-alerts" style="display:none;" onclick="toggleNormWatchAlertFilter(this)"><svg class="ui-ico ui-ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.4L14 13.2H2L8 2.4z"/><path d="M8 6.4v3.2M8 11.4h.01"/></svg><span>待保鲜核查 (0)</span></button>
           </div>
 
           <div id="web-policy-banner"></div>
@@ -401,11 +367,11 @@
         <div class="view-inner">
           <div class="view-header">
             <div>
-              <h2 class="view-title">三波次生成进度与 V1–V10 质量门禁</h2>
-              <p class="view-sub">Wave 1（基础方案 ch02–ch05）→ Wave 2（评估测算 ch06–ch09）→ Wave 3（总纲收口 ch01/ch10），支持单章重跑与自动自愈升级</p>
+              <h2 class="view-title">三波次生成进度与 V1–V11 质量门禁</h2>
+              <p class="view-sub">第一波次（第 2–5 章基础方案）→ 第二波次（第 6–9 章评估测算）→ 第三波次（第 1、10 章总纲收口），支持单章重跑与自动自愈升级</p>
             </div>
             <div class="view-actions">
-              <button class="btn btn-sm btn-slate" id="btn-argument-spine" onclick="openArgumentSpineModal()" title="查看或微调写前全篇论证脊梁，人工锁定后三波次写作将严格遵循">🧭 论证脊梁</button>
+              <button class="btn btn-sm btn-slate" id="btn-argument-spine" onclick="openArgumentSpineModal()" title="查看或微调写前全篇论证脊梁，人工锁定后三波次写作将严格遵循"><svg class="ui-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M10.2 5.8L7.2 7.2 5.8 10.2 8.8 8.8z"/></svg><span>论证脊梁</span></button>
               <button class="btn btn-sm" onclick="fetchWaveStatus(true)">刷新状态</button>
               <button class="btn btn-sm btn-dark" id="btn-start-waves" onclick="startAllWaves()">启动三波次全篇生成</button>
             </div>
@@ -418,7 +384,7 @@
               <span>波次调度与门禁执行日志</span>
               <span class="pill neutral" id="wf-pill">空闲</span>
             </h4>
-            <div class="quote-box mono-log" id="wf-log">点击「启动三波次全篇生成」或任意章节的「单章生成/重跑」，实时追踪模型路由与 V1–V10 校验结果。</div>
+            <div class="quote-box mono-log" id="wf-log">点击「启动三波次全篇生成」或任意章节的「单章生成/重跑」，实时追踪模型路由与 V1–V11 校验结果。</div>
           </div>
         </div>
       </section>
@@ -442,18 +408,17 @@
         <div class="floating-dock">
           <div class="quick-chips" id="copilot-quick-chips">
             <button class="qchip" onclick="runSlashFromUi('/比差异')">/比差异</button>
-            <button class="qchip" onclick="runSlashFromUi('/审校')">/审校 V1-V10</button>
+            <button class="qchip" onclick="runSlashFromUi('/审校')">/审校 V1–V11</button>
             <button class="qchip" onclick="sendQuick('/查依据 地源热泵 30% 补助')">/查依据 新能源补助</button>
             <button class="qchip" onclick="runSlashFromUi('/重算')">/重算</button>
           </div>
           <div class="context-pill" id="ctx-pill" onclick="showContextSummary()" title="当前 AI 副驾自动挂载的项目与章节上下文">
-            <span>⊡ 上下文</span><span class="ctx-dot">III</span>
+            <span class="ctx-prefix">当前上下文 ·</span>
             <span id="ctx-label" class="ctx-label">正在加载...</span>
           </div>
           <div class="composer-box">
             <input id="chat-input" type="text" placeholder="输入问题，或敲 / 呼出 14 条快捷命令..." oninput="handleChatSlash(this)" onkeydown="handleChatKeydown(event)" />
-            <span class="composer-attach" title="上传提资文件" onclick="triggerProjectFileUpload()">📎</span>
-            <button class="stop-circle" id="btn-chat-stop" onclick="stopChatStream()" title="停止流式生成" style="display:none;">⏹ 停止</button>
+            <button class="stop-circle" id="btn-chat-stop" onclick="stopChatStream()" title="停止流式生成" style="display:none;"><svg class="ui-ico ui-ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.2" fill="currentColor"/></svg><span>停止</span></button>
             <button class="send-circle" id="btn-chat-send" onclick="sendChat()" title="发送">↑</button>
           </div>
         </div>
@@ -462,24 +427,19 @@
       <!-- RIGHT TAB 2: 4-TYPE FULL-CHAIN PROVENANCE INSPECTOR -->
       <div id="rpane-inspector" class="rpane">
         <div class="pad-pane">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-            <button class="btn btn-sm" onclick="switchRightTab('assistant')">← 返回 AI 副驾</button>
-            <span class="pill neutral" id="insp-source-type">全链路溯源</span>
-          </div>
-
           <!-- 4-TYPE PROVENANCE SEGMENTED SWITCHER -->
           <div class="prov-type-strip" id="prov-type-strip" role="tablist">
             <button class="prov-type-btn" id="ptype-fact" onclick="switchProvenanceTab('fact')" title="数字溯源：客户原件、页码摘录、多轮历史变更">
-              <span>📄 数字</span><span class="prov-cnt" id="pcnt-fact">0</span>
+              <span class="prov-type-label"><svg class="ui-ico ui-ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2h5l3 3v9H4V2z"/><path d="M9 2v3h3"/><path d="M6 8h4M6 10.5h4"/></svg><span>数字</span></span><span class="prov-cnt" id="pcnt-fact">0</span>
             </button>
             <button class="prov-type-btn" id="ptype-formula" onclick="switchProvenanceTab('formula')" title="公式溯源：中文公式、实时代入值、上游可点击溯源链">
-              <span>🧮 公式</span><span class="prov-cnt" id="pcnt-formula">0</span>
+              <span class="prov-type-label"><svg class="ui-ico ui-ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 3.5h9l-4.5 4.5 4.5 4.5h-9"/></svg><span>公式</span></span><span class="prov-cnt" id="pcnt-formula">0</span>
             </button>
             <button class="prov-type-btn" id="ptype-constraint" onclick="switchProvenanceTab('constraint')" title="约束溯源：标准条款图谱、附表公式与受影响段落透镜">
-              <span>📏 约束</span><span class="prov-cnt" id="pcnt-constraint">0</span>
+              <span class="prov-type-label"><svg class="ui-ico ui-ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 5.5h11v5h-11zM5.5 5.5v2M8 5.5v3M10.5 5.5v2"/></svg><span>约束</span></span><span class="prov-cnt" id="pcnt-constraint">0</span>
             </button>
             <button class="prov-type-btn" id="ptype-other" onclick="switchProvenanceTab('other')" title="其他溯源：跨专业签认台账、逐段锁定清单与审计日志">
-              <span>📝 其他</span><span class="prov-cnt" id="pcnt-other">0</span>
+              <span class="prov-type-label"><svg class="ui-ico ui-ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="2.5" width="10" height="11" rx="1.5"/><path d="M5.5 6h5M5.5 8.5h5M5.5 11h3"/></svg><span>其他</span></span><span class="prov-cnt" id="pcnt-other">0</span>
             </button>
           </div>
 
@@ -488,15 +448,18 @@
 
           <div class="info-card" id="insp-card">
             <h4>
-              <span id="insp-title">全链路溯源依据（4 类覆盖）</span>
-              <span class="pill neutral" id="insp-badge">就绪</span>
+              <span id="insp-title">全链路溯源</span>
+              <span style="display:inline-flex;align-items:center;gap:5px;">
+                <span class="pill neutral" id="insp-source-type" style="display:none;">全链路溯源</span>
+                <span class="pill neutral" id="insp-badge">就绪</span>
+              </span>
             </h4>
             <div id="insp-superseded-warn" class="superseded-banner" style="display:none;"></div>
             <div id="insp-precedence-alerts"></div>
             <div id="insp-prov-body"></div>
-            <div class="quote-box" id="insp-quote">点击正文任意芯片或上方 4 类快捷入口，可逐级向上追溯完整证据链：&#10;• 📄 数字溯源：客户原件来源、页码摘录、多轮变更记录与原地修改&#10;• 🧮 公式溯源：计算公式、实时代入值、上游可点击输入项与编制规范&#10;• 📏 约束溯源：标准条款图谱（附表/公式/说明）与依据透镜高亮&#10;• 📝 其他溯源：跨专业接口签认台账与逐段锁定审计日志</div>
+            <div class="quote-box" id="insp-quote">点击正文参数芯片、规范引文或上方分类查看溯源。</div>
             <div id="insp-clauses-list"></div>
-            <div class="insp-meta" id="insp-meta">底座：项目统一基准参数 + 自动核算引擎 + 标准规范图谱包 + 锁定审计台账</div>
+            <div class="insp-meta" id="insp-meta"></div>
             <div id="insp-actions" class="insp-actions"></div>
           </div>
         </div>
@@ -533,10 +496,10 @@
             </div>
           </div>
 
-          <!-- (a) V1-V10 DETERMINISTIC LINT -->
+          <!-- (a) V1-V11 DETERMINISTIC LINT -->
           <div class="info-card audit-card" id="audit-lint-card">
             <h4 class="collapsible-head" onclick="toggleAuditSection('lint')">
-              <span><span class="audit-chev" id="achev-lint">▾</span> V1–V10 硬伤扫描</span>
+              <span><span class="audit-chev" id="achev-lint">▾</span> V1–V11 硬伤扫描</span>
               <span style="display:inline-flex;gap:5px;align-items:center;" onclick="event.stopPropagation()">
                 <span class="pill neutral" id="lint-status-pill">待扫描</span>
                 <button class="btn btn-xs" id="btn-run-lint" onclick="runLintScan()">复扫</button>
@@ -562,38 +525,6 @@
                 <button class="btn btn-sm btn-dark" id="btn-add-rubric" onclick="addCustomReviewItem()">AI 核查</button>
               </div>
               <div id="review-checklist-box" class="rubric-list"></div>
-            </div>
-          </div>
-
-          <!-- (c) METAMORPHIC TESTING (QUALITY MOAT 1) -->
-          <div class="info-card audit-card" id="audit-metamorphic-card">
-            <h4 class="collapsible-head" onclick="toggleAuditSection('metamorphic')">
-              <span><span class="audit-chev" id="achev-metamorphic">▾</span> 蜕变测试（改输入看结论）</span>
-              <span style="display:inline-flex;gap:5px;align-items:center;" onclick="event.stopPropagation()">
-                <span class="pill neutral" id="meta-status-pill">待运行</span>
-                <button class="btn btn-xs btn-slate" id="btn-run-metamorphic" onclick="runMetamorphicTests()" title="在纯内存快照上扰动关键参数，验证计算与强条逻辑不变性">运行</button>
-              </span>
-            </h4>
-            <div id="audit-sec-metamorphic" class="collapsible-body collapsed">
-              <div id="metamorphic-list-box" class="rubric-list">
-                <div class="empty-hint" style="padding:6px 4px;text-align:left;">纯内存沙箱扰动测试（绝不修改当前项目真实数据）：点击「运行」验证规模/造价/缺口逻辑单调性与强条门禁。</div>
-              </div>
-            </div>
-          </div>
-
-          <!-- (d) EXPERT EDIT RATE NORTH-STAR METRIC (QUALITY MOAT 2) -->
-          <div class="info-card audit-card" id="audit-quality-card">
-            <h4 class="collapsible-head" onclick="toggleAuditSection('quality')">
-              <span><span class="audit-chev" id="achev-quality">▾</span> 专家改动率（质量度量）</span>
-              <span style="display:inline-flex;gap:5px;align-items:center;" onclick="event.stopPropagation()">
-                <span class="pill ok" id="quality-rate-pill">0.0 字/千字</span>
-                <button class="btn btn-xs" id="btn-refresh-quality" onclick="fetchQualityMetrics(true)" title="刷新专家改动率与各章分布">↻</button>
-              </span>
-            </h4>
-            <div id="audit-sec-quality" class="collapsible-body collapsed">
-              <div id="quality-metrics-box">
-                <div class="empty-hint" style="padding:6px 4px;text-align:left;">正在统计 AI 初稿基线与人工润色差异...</div>
-              </div>
             </div>
           </div>
 
@@ -623,10 +554,48 @@
             <div id="audit-sec-unmapped" class="collapsible-body collapsed">
               <div id="unmapped-add-form" class="audit-inline-form" style="display:none;"></div>
               <div id="unmapped-notes-list" class="rubric-list">
-                <div class="empty-hint" style="padding:6px 4px;text-align:left;">用于承接暂未入表的重要背景事实、特批条件或现场踏勘备忘，可一键插入对应章节参考。</div>
+                <div class="empty-hint" style="padding:6px 4px;text-align:left;">用于记录暂未入表的背景事实、特批条件或踏勘备忘。</div>
               </div>
             </div>
           </div>
+
+          <!-- (c)+(d) SECONDARY ADVANCED QC (DEFAULT COLLAPSED AT BOTTOM) -->
+          <details class="audit-advanced-group" id="audit-advanced-group" style="order:20;">
+            <summary class="audit-advanced-summary">
+              <span>高级质控（蜕变测试 / 专家改动率）</span>
+            </summary>
+            <div class="audit-advanced-body">
+              <div class="info-card audit-card is-collapsed-card" id="audit-metamorphic-card">
+                <h4 class="collapsible-head" onclick="toggleAuditSection('metamorphic')">
+                  <span><span class="audit-chev" id="achev-metamorphic">▾</span> 蜕变测试</span>
+                  <span style="display:inline-flex;gap:5px;align-items:center;" onclick="event.stopPropagation()">
+                    <span class="pill neutral" id="meta-status-pill">待运行</span>
+                    <button class="btn btn-xs btn-slate" id="btn-run-metamorphic" onclick="runMetamorphicTests()" title="沙箱扰动参数验证计算与强条单调性">运行</button>
+                  </span>
+                </h4>
+                <div id="audit-sec-metamorphic" class="collapsible-body collapsed">
+                  <div id="metamorphic-list-box" class="rubric-list">
+                    <div class="empty-hint" style="padding:6px 4px;text-align:left;">纯内存沙箱扰动测试，验证计算单调性与强条门禁。</div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="info-card audit-card is-collapsed-card" id="audit-quality-card">
+                <h4 class="collapsible-head" onclick="toggleAuditSection('quality')">
+                  <span><span class="audit-chev" id="achev-quality">▾</span> 专家改动率</span>
+                  <span style="display:inline-flex;gap:5px;align-items:center;" onclick="event.stopPropagation()">
+                    <span class="pill ok" id="quality-rate-pill">0.0 字/千字</span>
+                    <button class="btn btn-xs" id="btn-refresh-quality" onclick="fetchQualityMetrics(true)" title="刷新专家改动率与各章分布">↻</button>
+                  </span>
+                </h4>
+                <div id="audit-sec-quality" class="collapsible-body collapsed">
+                  <div id="quality-metrics-box">
+                    <div class="empty-hint" style="padding:6px 4px;text-align:left;">统计 AI 初稿与人工润色改动幅度。</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </details>
         </div>
       </div>
 
@@ -635,10 +604,10 @@
         <div class="pad-pane">
           <div class="info-card">
             <h4>
-              <span>双核独立盲审（强推理模型）</span>
+              <span>双核独立盲审</span>
               <span class="pill ok" id="blind-model-pill">deepseek-v4-pro</span>
             </h4>
-            <p class="blind-desc">独立复核不携带任何写作过程对话历史，仅基于「已确认/缺失参数 + 强条原文 + 当前成稿正文」进行严苛审计，规避同源盲区。</p>
+            <p class="blind-desc">独立复核不携带写作对话历史，仅基于参数、强条与正文逐条审计。</p>
             <div class="card-btn-row">
               <select id="blind-scope-select" class="wselect" style="flex:1;">
                 <option value="current">仅复核当前章节</option>
@@ -648,7 +617,7 @@
             </div>
           </div>
           <div id="blind-results-root">
-            <div class="info-card empty-hint">尚未执行双核独立盲审。点击上方「启动独立盲审」调用强推理模型获取逐条合规裁决与一键补强建议卡。</div>
+            <div class="info-card empty-hint">点击上方「启动独立盲审」调用强推理模型获取逐条合规裁决与补强建议。</div>
           </div>
         </div>
       </div>
@@ -669,7 +638,7 @@
 <!-- REAL PARAMETER CHIP PICKER POPOVER (RIBBON ⊞ 插参数 & /插参数) -->
 <div class="slot-picker-popover" id="slot-picker-popover" onclick="event.stopPropagation()">
   <div class="slot-picker-head">
-    <span>⊞ 选择参数并插入正文联动芯片</span>
+    <span>选择参数并插入正文联动芯片</span>
     <span class="pop-close" onclick="closeSlotPickerPopover()">✕</span>
   </div>
   <input id="slot-picker-search" class="slot-picker-search" type="text" placeholder="筛选参数名称（如 办学规模 / 总投资 / 建面）…" oninput="renderSlotPickerList(this.value)" />
@@ -688,9 +657,8 @@
   <button onclick="execFormat('italic')"><em>I</em></button>
   <button onclick="execFormat('underline')"><u>U</u></button>
   <span class="sb-sep"></span>
-  <button onclick="askCopilotAboutSelection()">💬 问副驾</button>
+  <button onclick="askCopilotAboutSelection()">问副驾</button>
   <button onclick="openQuickRefModal();closeSelBubble()">§ 插依据</button>
-  <button onclick="lockSelectedBlock();closeSelBubble()">🔒 锁段</button>
   <button onclick="openSlashMenuFromBubble(event)">/ 命令</button>
 </div>
 

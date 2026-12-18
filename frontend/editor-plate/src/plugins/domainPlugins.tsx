@@ -152,7 +152,7 @@ export function BlankBlockElement(props: any) {
       className="blank-block plate-blank-block"
     >
       <div className="plate-blank-block-tag" contentEditable={false} data-editor-chrome="1">
-        🟠 缺料留白区{slotKey ? ` · ${slotKey}` : ''}{blankType ? ` (${blankType})` : ''}
+        <span className="status-dot pending" aria-hidden="true" /> 缺料留白区{slotKey ? ` · ${slotKey}` : ''}{blankType ? ` (${blankType})` : ''}
       </div>
       <div className="plate-blank-block-body">{children}</div>
     </PlateElement>

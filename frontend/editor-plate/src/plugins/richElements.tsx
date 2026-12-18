@@ -16,6 +16,13 @@ import {
   MessageSquare,
   Check,
   X,
+  Info,
+  AlertTriangle,
+  Bookmark,
+  CheckCircle2,
+  Ruler,
+  Calendar,
+  ListTree,
 } from 'lucide-react';
 import { usePlateWorkbench } from '../context';
 import {
@@ -157,17 +164,39 @@ export function HrElement(props: any) {
 
 /* ==================== CALLOUT, TOGGLE, CODE, COLUMNS ==================== */
 
+const CALLOUT_ICON_KEYS = ['info', 'warn', 'pin', 'check', 'rule'] as const;
+
+function normalizeCalloutIconKey(raw: unknown): string {
+  const s = String(raw || '').trim();
+  if ((CALLOUT_ICON_KEYS as readonly string[]).includes(s)) return s;
+  if (s.includes('warn') || s.codePointAt(0) === 0x26a0) return 'warn';
+  if (s.includes('pin') || s.codePointAt(0) === 0x1f4cc) return 'pin';
+  if (s.includes('check') || s.codePointAt(0) === 0x2705) return 'check';
+  if (s.includes('rule') || s.codePointAt(0) === 0x1f4cf) return 'rule';
+  return 'info';
+}
+
+function renderCalloutIcon(key: string) {
+  switch (key) {
+    case 'warn': return <AlertTriangle size={14} />;
+    case 'pin': return <Bookmark size={14} />;
+    case 'check': return <CheckCircle2 size={14} />;
+    case 'rule': return <Ruler size={14} />;
+    default: return <Info size={14} />;
+  }
+}
+
 export function CalloutElement(props: any) {
   const editor = useEditorRef();
   const readOnly = useReadOnly();
-  const icon = props.element?.icon || '💡';
-  const icons = ['💡', '⚠️', '📌', '✅', '📏'];
+  const iconKey = normalizeCalloutIconKey(props.element?.icon);
 
   const cycleIcon = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
     if (readOnly) return;
-    const next = icons[(icons.indexOf(icon) + 1) % icons.length];
+    const idx = CALLOUT_ICON_KEYS.indexOf(iconKey as any);
+    const next = CALLOUT_ICON_KEYS[(idx + 1) % CALLOUT_ICON_KEYS.length];
     const path = editor.api.findPath(props.element);
     if (path) editor.tf.setNodes({ icon: next } as any, { at: path });
   };
@@ -182,7 +211,7 @@ export function CalloutElement(props: any) {
           onClick={cycleIcon}
           title="点击切换提示框图标"
         >
-          {icon}
+          {renderCalloutIcon(iconKey)}
         </button>
         <div className="plate-callout-body">{props.children}</div>
       </PlateElement>
@@ -816,7 +845,7 @@ export function DateElement(props: any) {
       attributes={{ ...props.attributes, contentEditable: false }}
       className="plate-date-pill"
     >
-      📅 {d}
+      <Calendar size={12} style={{ verticalAlign: -1.5, marginRight: 3 }} />{d}
       {props.children}
     </PlateElement>
   );
@@ -855,7 +884,7 @@ export function TocElement(props: any) {
   return (
     <PlateElement {...props} className="plate-toc-el">
       <div contentEditable={false} className="plate-toc-box">
-        📑 文内小节目录（导出 Word 时自动生成规范目录）
+        <ListTree size={13} style={{ verticalAlign: -2, marginRight: 5 }} />文内小节目录（导出 Word 时自动生成规范目录）
       </div>
       {props.children}
     </PlateElement>

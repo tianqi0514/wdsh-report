@@ -642,7 +642,7 @@ export function PlateBlockEditor({
       const tf = editor.tf as any;
       if (cmd === 'undo') {
         if (locked) {
-          callbacks.onNotify?.('🔒 段落已锁定，请先解锁再撤销');
+          callbacks.onNotify?.('段落已锁定，请先解锁再撤销');
           return false;
         }
         try {
@@ -669,7 +669,7 @@ export function PlateBlockEditor({
       }
 
       if (locked) {
-        callbacks.onNotify?.('🔒 当前段落已人工锁定，请先解锁后再编辑或插入');
+        callbacks.onNotify?.('当前段落已人工锁定，请先解锁后再编辑或插入');
         return false;
       }
 
@@ -756,7 +756,7 @@ export function PlateBlockEditor({
         } else if (cmd === 'insert:callout') {
           tf.insertNodes({
             type: NODE_TYPES.callout,
-            icon: '💡',
+            icon: 'info',
             children: [{ text: '核心合规提示：在此补充强条核验要点或专项审查结论。' }],
           });
         } else if (cmd === 'insert:toggle') {
@@ -793,7 +793,7 @@ export function PlateBlockEditor({
           if (payload && typeof payload.url === 'string') {
             const safeUrl = sanitizeLinkUrl(payload.url);
             if (!safeUrl) {
-              callbacks.onNotify?.('⚠ 已拦截不安全的链接协议（仅支持 https:// 等安全协议）');
+              callbacks.onNotify?.('已拦截不安全的链接协议（仅支持 https:// 等安全协议）');
               return false;
             }
             ensureEditableParagraphAfterVoid(editor);
@@ -1085,7 +1085,7 @@ export function PlateBlockEditor({
     >
       {hasSuggestions && !locked && (
         <div className="plate-sug-banner" contentEditable={false} data-editor-chrome="1">
-          <span>✎ 本段含修订追踪标记</span>
+          <span>本段含修订追踪标记</span>
           <div style={{ display: 'flex', gap: 6 }}>
             <button
               type="button"
@@ -1095,7 +1095,7 @@ export function PlateBlockEditor({
                 resolveAllSuggestionsInEditor(editor, true);
                 markDirtyAndSync();
                 flushSave();
-                callbacks.onNotify?.('✓ 已接受本段全部修订并保存');
+                callbacks.onNotify?.('已接受本段全部修订并保存');
               }}
             >
               <Check size={11} /> 接受全部修订
@@ -1219,18 +1219,7 @@ export function PlateBlockEditor({
             }}
             title="发送选中段落到右侧 AI 副驾"
           >
-            💬 副驾
-          </button>
-          <button
-            type="button"
-            className="pfb-btn"
-            onClick={() => {
-              setFloatRect(null);
-              callbacks.onToggleBlockLock?.(block.id);
-            }}
-            title="锁定本段"
-          >
-            <Lock size={12} />
+            问副驾
           </button>
           <button
             type="button"
@@ -1278,7 +1267,7 @@ export function PlateBlockEditor({
           onMouseDown={(e) => e.stopPropagation()}
         >
           <div className="plate-comment-composer-head">
-            <span>💬 添加行内批注{commentAnchor ? ` · 「${commentAnchor.slice(0, 36)}」` : ''}</span>
+            <span>添加行内批注{commentAnchor ? ` · 「${commentAnchor.slice(0, 36)}」` : ''}</span>
             <button
               type="button"
               className="plate-ai-close"
@@ -1391,7 +1380,7 @@ export function PlateBlockEditor({
               取消
             </button>
           </div>
-          {linkErr && <div className="plate-link-composer-err">⚠ {linkErr}</div>}
+          {linkErr && <div className="plate-link-composer-err">{linkErr}</div>}
         </div>
       )}
 

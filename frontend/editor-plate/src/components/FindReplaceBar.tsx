@@ -179,7 +179,7 @@ export function FindReplaceBar() {
       return;
     }
     if (h.getFormatState().locked) {
-      callbacks.onNotify?.('🔒 当前段落已人工锁定，无法执行替换，请先解锁');
+      callbacks.onNotify?.('当前段落已人工锁定，无法执行替换，请先解锁');
       return;
     }
     const ok = h.exec(replaceAll ? 'find:replaceAll' : 'find:replaceOne', {
@@ -190,8 +190,8 @@ export function FindReplaceBar() {
     if (ok) {
       callbacks.onNotify?.(
         replaceAll
-          ? `✓ 已将本段中「${findQuery}」替换为「${replaceQuery}」`
-          : `✓ 已替换 1 处「${findQuery}」`
+          ? `已将本段中「${findQuery}」替换为「${replaceQuery}」`
+          : `已替换 1 处「${findQuery}」`
       );
     } else {
       callbacks.onNotify?.(`当前段未找到「${findQuery}」`);
