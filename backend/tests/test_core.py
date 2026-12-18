@@ -6562,6 +6562,105 @@ norms:
         finally:
             shutil.rmtree(iso_root, ignore_errors=True)
 
+    def test_v104_list_chapters_lightweight_sections(self) -> None:
+        """v1.0.4: list_chapters() returns ordered lightweight `sections` without heavy html_content,
+        accurately reflecting stage, locked, and claim invalidation from both claim_status and claim_bindings."""
+        proj = self.db.create_project("二级目录测试项目", pack_id="edu-school")
+        pid = proj["id"]
+        # Insert 3 blocks in ch05 out of seq order to verify seq ASC, id ASC ordering
+        self.db.upsert_block(
+            pid,
+            {
+                "id": "blk_sec_c",
+                "chapter_id": "ch05",
+                "seq": 3,
+                "title": "5.3 绿色建筑与节能",
+                "stage": "pending",
+                "locked": False,
+                "html_content": "<p>" + ("重型正文" * 200) + "</p>",
+            },
+        )
+        self.db.upsert_block(
+            pid,
+            {
+                "id": "blk_sec_a",
+                "chapter_id": "ch05",
+                "seq": 1,
+                "title": "5.1 总平面与建筑布局",
+                "stage": "ready",
+                "locked": True,
+                "html_content": "<p>重型正文 A</p>",
+            },
+        )
+        self.db.upsert_block(
+            pid,
+            {
+                "id": "blk_sec_b",
+                "chapter_id": "ch05",
+                "seq": 2,
+                "title": "5.2 教学与辅助用房指标",
+                "stage": "ready",
+                "locked": False,
+                "claim_status": "clean",
+                "html_content": "<p>重型正文 B</p>",
+            },
+        )
+        # Mark blk_sec_b invalid via claim_bindings only, and blk_sec_c via claim_status
+        self.db.upsert_claim_binding(
+            pid,
+            {
+                "id": "cb_blk_sec_b",
+                "block_id": "blk_sec_b",
+                "chapter_id": "ch05",
+                "assertion_ids": ["assert_far"],
+                "watched_keys": ["far"],
+                "status": "claim_invalidated",
+            },
+        )
+        self.db.set_block_claim_status(pid, "blk_sec_c", "claim_invalidated")
+
+        chapters = self.db.list_chapters(pid)
+        ch5 = next((c for c in chapters if c["id"] == "ch05"), None)
+        self.assertIsNotNone(ch5)
+        self.assertIn("sections", ch5)
+        secs = ch5["sections"]
+        # Filter to our 3 newly inserted blocks (blank edu-school project may also seed skeleton blocks)
+        by_id = {s["id"]: s for s in secs}
+        self.assertIn("blk_sec_a", by_id)
+        self.assertIn("blk_sec_b", by_id)
+        self.assertIn("blk_sec_c", by_id)
+
+        # Verify lightweight exact keys (zero html_content!)
+        allowed_keys = {"id", "title", "stage", "locked", "is_claim_invalid"}
+        for s in secs:
+            self.assertEqual(set(s.keys()), allowed_keys)
+            self.assertNotIn("html_content", s)
+            self.assertIsInstance(s["locked"], bool)
+            self.assertIsInstance(s["is_claim_invalid"], bool)
+
+        # Verify ordering among our 3 blocks: seq 1 -> seq 2 -> seq 3
+        ids_order = [s["id"] for s in secs if s["id"] in {"blk_sec_a", "blk_sec_b", "blk_sec_c"}]
+        self.assertEqual(ids_order, ["blk_sec_a", "blk_sec_b", "blk_sec_c"])
+
+        # Verify flags
+        self.assertTrue(by_id["blk_sec_a"]["locked"])
+        self.assertEqual(by_id["blk_sec_a"]["stage"], "ready")
+        self.assertFalse(by_id["blk_sec_a"]["is_claim_invalid"])
+
+        self.assertFalse(by_id["blk_sec_b"]["locked"])
+        self.assertTrue(by_id["blk_sec_b"]["is_claim_invalid"])
+
+        self.assertEqual(by_id["blk_sec_c"]["stage"], "pending")
+        self.assertTrue(by_id["blk_sec_c"]["is_claim_invalid"])
+
+        # Liangma demo also exposes rich sections across chapters
+        self.db.ensure_demo_seeded()
+        demo_chs = self.db.list_chapters("liangma-demo")
+        demo_ch5 = next((c for c in demo_chs if c["id"] == "ch05"), None)
+        self.assertIsNotNone(demo_ch5)
+        self.assertGreaterEqual(len(demo_ch5["sections"]), 3)
+        self.assertEqual(len(demo_ch5["sections"]), demo_ch5["total_blocks"])
+
     @staticmethod
     def _make_commented_docx(
         chapter_heading: str,

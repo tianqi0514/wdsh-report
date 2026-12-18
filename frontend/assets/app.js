@@ -6,6 +6,9 @@
   'use strict';
 
   const STORAGE_PROJ_KEY = 'w1212zz_active_project_id';
+  let outlineScrollSpyLockUntil = 0;
+  let outlineScrollRaf = 0;
+  let outlineScrollBound = false;
 
   const STATE = {
     health: null,
@@ -19,6 +22,7 @@
     rightTab: 'assistant',   // assistant | inspector | audit | blind
 
     chapters: [],
+    chapterOutlineOpen: {},
     activeChapterId: null,
     activeChapter: null,
     blocks: [],
@@ -1791,6 +1795,7 @@
 
     STATE.activeChapterId = null;
     STATE.activeBlockId = null;
+    STATE.chapterOutlineOpen = {};
     STATE.chatMessages = [];
     renderChatStream();
     STATE.stdLens = 'all';
@@ -2242,6 +2247,9 @@
     if (isChapterChange) {
       releaseBlockPresence(STATE.presenceProjectId, STATE.presenceBlockId);
       STATE.activeBlockId = null;
+      if (STATE.chapterOutlineOpen[chapterId] === false) {
+        delete STATE.chapterOutlineOpen[chapterId];
+      }
     }
     STATE.activeChapterId = chapterId;
     if (!opts.skipViewSwitch && STATE.view !== 'editor') {
@@ -2251,6 +2259,7 @@
       const data = await apiFetch(projApi(`chapters/${encodeURIComponent(chapterId)}`));
       STATE.activeChapter = data.chapter || STATE.chapters.find((c) => c.id === chapterId) || { id: chapterId, title: chapterId };
       STATE.blocks = data.blocks || [];
+      syncActiveChapterSectionsCache();
       if (data.vitals) STATE.vitals = { ...STATE.vitals, ...data.vitals };
       if (Array.isArray(data.interfaces)) {
         // Merge chapter interfaces into global if global empty
@@ -2259,12 +2268,18 @@
       STATE.dirtySnapshots = {};
       STATE.userEditedBlocks = new Set();
       STATE.blocks.forEach((b) => { STATE.dirtySnapshots[b.id] = b.html_content || ''; });
-      if (!STATE.blocks.some((b) => b.id === STATE.activeBlockId)) {
+      if (opts.targetBlockId && STATE.blocks.some((b) => b.id === opts.targetBlockId)) {
+        STATE.activeBlockId = opts.targetBlockId;
+      } else if (!STATE.blocks.some((b) => b.id === STATE.activeBlockId)) {
         STATE.activeBlockId = STATE.blocks[0] ? STATE.blocks[0].id : null;
       }
       renderLeftRail();
       renderVitals();
       renderEditor();
+      if (isChapterChange && !opts.targetBlockId) {
+        const scroller = $('view-editor');
+        if (scroller) scroller.scrollTop = 0;
+      }
       applyPresenceLocksList(Array.isArray(data.active_locks) ? data.active_locks : []);
       updateContextPill();
       if (isChapterChange && STATE.chatMessages.some((m) => m.role === 'user' || m.role === 'assistant')) {
@@ -3586,28 +3601,275 @@
     });
   }
 
-  function renderLeftRail() {
-    // 1. Chapters outline (10 chapters of 304)
+  function mapBlockToOutlineSection(b) {
+    return {
+      id: String(b.id || ''),
+      title: String(b.title || ''),
+      stage: b.stage === 'pending' ? 'pending' : 'ready',
+      locked: Boolean(b.locked),
+      is_claim_invalid: b.claim_status === 'claim_invalidated'
+        || Boolean(b.is_claim_invalid)
+        || Boolean(b.claim_binding && b.claim_binding.status === 'claim_invalidated'),
+    };
+  }
+
+  function syncActiveChapterSectionsCache() {
+    if (!STATE.activeChapterId || !Array.isArray(STATE.chapters)) return;
+    const ch = STATE.chapters.find((c) => c.id === STATE.activeChapterId);
+    if (!ch || !Array.isArray(STATE.blocks)) return;
+    ch.sections = STATE.blocks.map(mapBlockToOutlineSection);
+  }
+
+  function getChapterOutlineSections(ch) {
+    if (!ch) return [];
+    if (
+      ch.id === STATE.activeChapterId
+      && STATE.activeChapter
+      && STATE.activeChapter.id === ch.id
+      && Array.isArray(STATE.blocks)
+    ) {
+      return STATE.blocks.map(mapBlockToOutlineSection);
+    }
+    return Array.isArray(ch.sections) ? ch.sections : [];
+  }
+
+  function isChapterOutlineOpen(chapterId) {
+    const active = chapterId === STATE.activeChapterId;
+    if (active) return STATE.chapterOutlineOpen[chapterId] !== false;
+    return STATE.chapterOutlineOpen[chapterId] === true;
+  }
+
+  function renderChapterOutline() {
     const chRoot = $('chapter-list');
-    if (chRoot) {
-      const { uploadedFilesCount, preWriteBlockers } = computePendingCounts();
-      const readyToWrite = uploadedFilesCount > 0 && preWriteBlockers === 0;
-      chRoot.innerHTML = STATE.chapters.map((c) => {
-        const active = c.id === STATE.activeChapterId;
-        const pend = c.pending_blocks || 0;
-        const dotCls = pend > 0 ? (readyToWrite ? 'ready' : 'pending') : ((c.total_blocks || 0) > 0 ? 'ready' : 'empty');
-        const pillHtml = pend > 0
-          ? (readyToWrite
-            ? `<span class="ch-pending-pill ch-draft-pill" title="写前待办已清零，点击可 AI 写稿">待写</span>`
-            : `<span class="ch-pending-pill">🟠 ${pend}</span>`)
-          : `<span class="dot ${dotCls}"></span>`;
-        return `
+    if (!chRoot) return;
+    const { uploadedFilesCount, preWriteBlockers } = computePendingCounts();
+    const readyToWrite = uploadedFilesCount > 0 && preWriteBlockers === 0;
+    chRoot.innerHTML = STATE.chapters.map((c) => {
+      const active = c.id === STATE.activeChapterId;
+      const pend = c.pending_blocks || 0;
+      const dotCls = pend > 0 ? (readyToWrite ? 'ready' : 'pending') : ((c.total_blocks || 0) > 0 ? 'ready' : 'empty');
+      const pillHtml = pend > 0
+        ? (readyToWrite
+          ? `<span class="ch-pending-pill ch-draft-pill" title="写前待办已清零，点击可 AI 写稿">待写</span>`
+          : `<span class="ch-pending-pill">🟠 ${pend}</span>`)
+        : `<span class="dot ${dotCls}"></span>`;
+      const sections = getChapterOutlineSections(c);
+      const hasSections = sections.length > 0;
+      const isOpen = hasSections && isChapterOutlineOpen(c.id);
+      const toggleHtml = hasSections
+        ? `<button type="button" class="ch-toggle" aria-expanded="${isOpen ? 'true' : 'false'}" aria-label="${isOpen ? '收起本章二级标题' : '展开本章二级标题'}" onclick="toggleChapterOutline('${escJsArg(c.id)}', event)" title="${isOpen ? '收起二级标题' : '展开二级标题'}"><span class="ch-toggle-ico" aria-hidden="true">▸</span></button>`
+        : `<span class="ch-toggle-placeholder" aria-hidden="true"></span>`;
+      const subListHtml = hasSections
+        ? `<div class="ch-sub-list" role="list" aria-label="第${escAttr(c.num)}章小节目录">
+            <div class="ch-sub-list-inner">
+              ${sections.map((s) => {
+                const isSubActive = active && s.id === STATE.activeBlockId;
+                const subDotCls = s.is_claim_invalid ? 'invalid' : (s.stage === 'pending' ? 'pending' : 'ready');
+                const subTitle = String(s.title || '').trim() || '未命名小节';
+                const statusText = s.is_claim_invalid ? '论断已失效' : (s.stage === 'pending' ? '待处理' : '已成稿');
+                const subTip = `${subTitle} · ${statusText}${s.locked ? ' · 人工已锁定' : ''}`;
+                const lockHtml = s.locked
+                  ? `<span class="ch-sub-lock" aria-hidden="true" title="人工已锁定"><svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5.5" width="7" height="5" rx="1.2"/><path d="M4.2 5.5V4a1.8 1.8 0 013.6 0v1.5"/></svg></span>`
+                  : '';
+                return `
+                  <button type="button"
+                          class="ch-sub-item ${isSubActive ? 'active' : ''} ${s.is_claim_invalid ? 'is-invalid' : ''} ${s.stage === 'pending' ? 'is-pending' : ''}"
+                          data-chapter-id="${escAttr(c.id)}"
+                          data-block-id="${escAttr(s.id)}"
+                          onclick="jumpToOutlineBlock('${escJsArg(c.id)}','${escJsArg(s.id)}', event)"
+                          title="${escAttr(subTip)}">
+                    <span class="ch-sub-dot ${subDotCls}" aria-hidden="true"></span>
+                    <span class="ch-sub-title">${escHtml(subTitle)}</span>
+                    ${lockHtml}
+                  </button>`;
+              }).join('')}
+            </div>
+          </div>`
+        : '';
+      return `
+        <div class="ch-group ${active ? 'is-active' : ''} ${isOpen ? 'is-open' : ''}" data-chapter-id="${escAttr(c.id)}">
           <div class="ch-item ${active ? 'active' : ''}" onclick="loadChapter('${escAttr(c.id)}')" title="${escAttr(c.stage_label || '')} · 波次 ${c.wave || '-'}">
+            ${toggleHtml}
             <span class="ch-title">${escHtml(c.num)}. ${escHtml(c.title)}</span>
             <span class="ch-right">${pillHtml}</span>
-          </div>`;
-      }).join('') || `<div class="empty-hint">暂无章节目录</div>`;
+          </div>
+          ${subListHtml}
+        </div>`;
+    }).join('') || `<div class="empty-hint">暂无章节目录</div>`;
+  }
+
+  function toggleChapterOutline(chapterId, ev) {
+    if (ev && ev.stopPropagation) ev.stopPropagation();
+    if (!chapterId) return;
+    const currentlyOpen = isChapterOutlineOpen(chapterId);
+    const nextOpen = !currentlyOpen;
+    if (chapterId === STATE.activeChapterId) {
+      if (nextOpen) delete STATE.chapterOutlineOpen[chapterId];
+      else STATE.chapterOutlineOpen[chapterId] = false;
+    } else {
+      STATE.chapterOutlineOpen[chapterId] = nextOpen;
     }
+    const chRoot = $('chapter-list');
+    const escId = (window.CSS && typeof window.CSS.escape === 'function') ? window.CSS.escape(chapterId) : chapterId;
+    const groupEl = chRoot ? chRoot.querySelector(`.ch-group[data-chapter-id="${escId}"]`) : null;
+    if (groupEl) {
+      groupEl.classList.toggle('is-open', nextOpen);
+      const btn = groupEl.querySelector('.ch-toggle');
+      if (btn) {
+        btn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+        btn.title = nextOpen ? '收起二级标题' : '展开二级标题';
+        btn.setAttribute('aria-label', nextOpen ? '收起本章二级标题' : '展开本章二级标题');
+      }
+    } else {
+      renderChapterOutline();
+    }
+  }
+
+  function syncOutlineActiveBlock(blockId, opts = {}) {
+    const chRoot = $('chapter-list');
+    if (!chRoot) return;
+    const activeChId = STATE.activeChapterId;
+    let activeEl = null;
+    chRoot.querySelectorAll('.ch-sub-item').forEach((item) => {
+      const match = Boolean(
+        blockId
+        && item.getAttribute('data-chapter-id') === activeChId
+        && item.getAttribute('data-block-id') === blockId
+      );
+      item.classList.toggle('active', match);
+      if (match) activeEl = item;
+    });
+    if (activeEl && opts.scrollOutline !== false) {
+      const group = activeEl.closest('.ch-group');
+      if (group && group.classList.contains('is-open')) {
+        try {
+          activeEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        } catch (_) {
+          activeEl.scrollIntoView({ block: 'nearest' });
+        }
+      }
+    }
+  }
+
+  function findBlockCardEl(blockId) {
+    if (!blockId) return null;
+    const escId = (window.CSS && typeof window.CSS.escape === 'function') ? window.CSS.escape(blockId) : blockId;
+    return document.querySelector(`#editor-root .block[data-block-id="${escId}"]`)
+      || document.querySelector(`#editor-root .block-card[data-block-id="${escId}"]`)
+      || $(`block-${blockId}`);
+  }
+
+  function scrollBlockIntoViewSmooth(blockId, opts = {}) {
+    const el = findBlockCardEl(blockId);
+    if (!el) return;
+    const scroller = $('view-editor');
+    outlineScrollSpyLockUntil = Date.now() + (opts.lockMs || 550);
+    if (scroller) {
+      const scRect = scroller.getBoundingClientRect();
+      const elRect = el.getBoundingClientRect();
+      const targetTop = Math.max(0, scroller.scrollTop + (elRect.top - scRect.top) - 16);
+      scroller.scrollTo({ top: targetTop, behavior: 'smooth' });
+    } else {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    if (opts.pulse !== false) {
+      el.classList.remove('block-jump-pulse');
+      void el.offsetWidth;
+      el.classList.add('block-jump-pulse');
+      clearTimeout(el._jumpPulseTimer);
+      el._jumpPulseTimer = setTimeout(() => {
+        el.classList.remove('block-jump-pulse');
+      }, 1250);
+    }
+  }
+
+  async function jumpToOutlineBlock(chapterId, blockId, ev) {
+    if (ev && ev.stopPropagation) ev.stopPropagation();
+    if (!chapterId || !blockId) return;
+    if (STATE.view !== 'editor') {
+      switchView('editor', { skipReload: true });
+    }
+    if (chapterId === STATE.activeChapterId) {
+      syncOutlineActiveBlock(blockId, { scrollOutline: false });
+      setActiveBlock(blockId);
+      scrollBlockIntoViewSmooth(blockId, { lockMs: 550, pulse: true });
+      return;
+    }
+    if (STATE.chapterOutlineOpen[chapterId] === false) {
+      delete STATE.chapterOutlineOpen[chapterId];
+    }
+    outlineScrollSpyLockUntil = Date.now() + 850;
+    await loadChapter(chapterId, { targetBlockId: blockId });
+    setActiveBlock(blockId);
+    syncOutlineActiveBlock(blockId, { scrollOutline: true });
+    requestAnimationFrame(() => {
+      scrollBlockIntoViewSmooth(blockId, { lockMs: 650, pulse: true });
+      // Fine-tune alignment once Plate editors finish initial height layout
+      setTimeout(() => {
+        if (STATE.activeChapterId !== chapterId || STATE.activeBlockId !== blockId) return;
+        const el = findBlockCardEl(blockId);
+        const scroller = $('view-editor');
+        if (!el || !scroller) return;
+        const scRect = scroller.getBoundingClientRect();
+        const elRect = el.getBoundingClientRect();
+        if (Math.abs((elRect.top - scRect.top) - 16) > 36) {
+          scrollBlockIntoViewSmooth(blockId, { lockMs: 550, pulse: false });
+        }
+      }, 220);
+    });
+  }
+
+  function handleEditorOutlineScrollSpy() {
+    if (STATE.view !== 'editor') return;
+    if (Date.now() < outlineScrollSpyLockUntil) return;
+    if (!STATE.activeChapterId || !Array.isArray(STATE.blocks) || !STATE.blocks.length) return;
+    const scroller = $('view-editor');
+    const root = $('editor-root');
+    if (!scroller || !root) return;
+    const cards = Array.from(root.querySelectorAll('.block[data-block-id]'));
+    if (!cards.length) return;
+    const scRect = scroller.getBoundingClientRect();
+    const refY = scRect.top + 64;
+    let chosenId = cards[0].getAttribute('data-block-id');
+    const atBottom = scroller.scrollHeight > scroller.clientHeight + 24
+      && (scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 12);
+    if (atBottom) {
+      chosenId = cards[cards.length - 1].getAttribute('data-block-id');
+    } else {
+      for (let i = 0; i < cards.length; i += 1) {
+        const rect = cards[i].getBoundingClientRect();
+        if (rect.top <= refY) {
+          chosenId = cards[i].getAttribute('data-block-id');
+        } else {
+          break;
+        }
+      }
+    }
+    if (chosenId && chosenId !== STATE.activeBlockId) {
+      STATE.activeBlockId = chosenId;
+      syncOutlineActiveBlock(chosenId, { scrollOutline: true });
+      updateContextPill();
+      syncRibbonLockButton();
+    }
+  }
+
+  function bindOutlineScrollSpy() {
+    if (outlineScrollBound) return;
+    const scroller = $('view-editor');
+    if (!scroller) return;
+    outlineScrollBound = true;
+    scroller.addEventListener('scroll', () => {
+      if (outlineScrollRaf) return;
+      outlineScrollRaf = requestAnimationFrame(() => {
+        outlineScrollRaf = 0;
+        handleEditorOutlineScrollSpy();
+      });
+    }, { passive: true });
+  }
+
+  function renderLeftRail() {
+    // 1. Chapters outline (10 chapters of 304 + expandable L2 section titles)
+    renderChapterOutline();
 
     // 2. Project files tree (grouped by 4 categories)
     const fileRoot = $('file-tree-root');
@@ -5830,6 +6092,7 @@
     if (STATE.activeBlockId !== blockId) {
       STATE.activeBlockId = blockId;
       updateContextPill();
+      syncOutlineActiveBlock(blockId, { scrollOutline: true });
     }
     if (blockId) {
       acquireBlockPresence(blockId);
@@ -5881,6 +6144,7 @@
         const badge = blkEl.querySelector('.lock-badge');
         if (badge) { badge.classList.add('locked', 'is-locked'); badge.textContent = '🔒 人工已锁定'; }
       }
+      renderChapterOutline();
       renderVitals();
       fetchQualityMetrics(false);
       fetchProvenance();
@@ -5916,6 +6180,7 @@
     const idx = STATE.blocks.findIndex((b) => b.id === updated.id);
     if (idx >= 0) STATE.blocks[idx] = updated;
     else STATE.blocks.push(updated);
+    syncActiveChapterSectionsCache();
   }
 
   async function toggleBlockLock(blockId) {
@@ -5934,6 +6199,7 @@
       });
       if (res && res.block) replaceLocalBlock(res.block);
       renderEditor();
+      renderChapterOutline();
       syncRibbonLockButton();
       fetchProvenance().then(() => {
         if (STATE.rightTab === 'inspector' && STATE.provActiveCat === 'other') {
@@ -5966,10 +6232,12 @@
       });
       if (res && Array.isArray(res.blocks)) {
         STATE.blocks = res.blocks;
+        syncActiveChapterSectionsCache();
       } else {
         await loadChapter(STATE.activeChapterId, { skipViewSwitch: true });
       }
       renderEditor();
+      renderChapterOutline();
       await fetchProvenance();
       if (STATE.rightTab === 'inspector' && STATE.provActiveCat === 'other') {
         renderOtherProvenance();
@@ -14402,17 +14670,18 @@
     const rawCh = String(chapterId || '').trim();
     const validCh = /^ch\d{2}$/i.test(rawCh) ? rawCh : '';
     if (validCh && (opts.forceReload || validCh !== STATE.activeChapterId)) {
-      await loadChapter(validCh);
+      await loadChapter(validCh, { targetBlockId: blockId || undefined });
     } else if (STATE.view !== 'editor') {
       switchView('editor', { skipReload: true });
     }
     setStageFilter('all');
+    if (blockId) {
+      setActiveBlock(blockId);
+      syncOutlineActiveBlock(blockId, { scrollOutline: true });
+    }
     setTimeout(() => {
-      const el = blockId ? $(`block-${blockId}`) : null;
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        el.classList.add('flash-ring');
-        setTimeout(() => el.classList.remove('flash-ring'), 1400);
+      if (blockId) {
+        scrollBlockIntoViewSmooth(blockId, { lockMs: 600, pulse: true });
       }
     }, 60);
   }
@@ -14454,6 +14723,7 @@
   }
 
   function bindGlobalEvents() {
+    bindOutlineScrollSpy();
     // [RACE-01 / #9 C-02] Best-effort keepalive flush + localStorage mirror + true unsaved leave guard
     window.addEventListener('beforeunload', (ev) => {
       flushDirtyKeepaliveOnUnload();
@@ -14704,6 +14974,9 @@
     toggleFolder,
     deleteFileItem,
     loadChapter,
+    toggleChapterOutline,
+    jumpToOutlineBlock,
+    syncOutlineActiveBlock,
     setStageFilter,
     setStdLens,
     toggleWordRibbon,

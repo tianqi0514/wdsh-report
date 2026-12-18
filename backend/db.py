@@ -2965,10 +2965,70 @@ class WorkbenchDB:
         proj = self.get_project(project_id)
         pack_id = proj["pack_id"] if proj else "edu-school"
         pack_data = self.load_pack(pack_id)
-        blocks = self.get_all_blocks(project_id)
+        db_path = self.project_db_path(project_id)
         by_ch: Dict[str, List[Dict[str, Any]]] = {}
-        for b in blocks:
-            by_ch.setdefault(b["chapter_id"], []).append(b)
+        if db_path.exists():
+            with self._connect(db_path, readonly=True) as conn:
+                try:
+                    rows = conn.execute(
+                        """
+                        SELECT
+                            b.id,
+                            b.chapter_id,
+                            b.seq,
+                            b.title,
+                            b.stage,
+                            b.locked,
+                            b.claim_status,
+                            CASE
+                                WHEN b.suggestion_json IS NOT NULL
+                                     AND TRIM(b.suggestion_json) NOT IN ('', 'null', '{}', '[]', '""')
+                                THEN 1 ELSE 0
+                            END AS has_suggestion,
+                            CASE
+                                WHEN EXISTS (
+                                    SELECT 1 FROM claim_bindings cb
+                                    WHERE cb.block_id = b.id AND cb.status = 'claim_invalidated'
+                                ) THEN 1 ELSE 0
+                            END AS has_invalid_binding
+                        FROM document_blocks b
+                        ORDER BY b.chapter_id ASC, b.seq ASC, b.id ASC
+                        """
+                    ).fetchall()
+                except sqlite3.OperationalError:
+                    rows = conn.execute(
+                        """
+                        SELECT
+                            b.id,
+                            b.chapter_id,
+                            b.seq,
+                            b.title,
+                            b.stage,
+                            b.locked,
+                            b.claim_status,
+                            CASE
+                                WHEN b.suggestion_json IS NOT NULL
+                                     AND TRIM(b.suggestion_json) NOT IN ('', 'null', '{}', '[]', '""')
+                                THEN 1 ELSE 0
+                            END AS has_suggestion,
+                            0 AS has_invalid_binding
+                        FROM document_blocks b
+                        ORDER BY b.chapter_id ASC, b.seq ASC, b.id ASC
+                        """
+                    ).fetchall()
+            for r in rows:
+                claim_st = str(r["claim_status"] or "clean")
+                is_claim_invalid = (claim_st == "claim_invalidated") or bool(r["has_invalid_binding"])
+                by_ch.setdefault(str(r["chapter_id"]), []).append(
+                    {
+                        "id": str(r["id"]),
+                        "title": str(r["title"] or ""),
+                        "stage": str(r["stage"] or "pending"),
+                        "locked": bool(r["locked"]),
+                        "is_claim_invalid": is_claim_invalid,
+                        "has_suggestion": bool(r["has_suggestion"]),
+                    }
+                )
         result: List[Dict[str, Any]] = []
         for ch in pack_data["chapters"]:
             cid = ch["id"]
@@ -2976,12 +3036,22 @@ class WorkbenchDB:
             pending = sum(
                 1
                 for b in cblks
-                if b["stage"] == "pending" or b.get("suggestion") or b.get("claim_status") == "claim_invalidated"
+                if b["stage"] == "pending" or b["has_suggestion"] or b["is_claim_invalid"]
             )
-            invalidated = sum(1 for b in cblks if b.get("claim_status") == "claim_invalidated")
+            invalidated = sum(1 for b in cblks if b["is_claim_invalid"])
             ready = sum(1 for b in cblks if b["stage"] == "ready")
             locked = sum(1 for b in cblks if b["locked"])
             status = "pending" if (pending > 0 or not cblks) else "ready"
+            sections = [
+                {
+                    "id": b["id"],
+                    "title": b["title"],
+                    "stage": b["stage"],
+                    "locked": b["locked"],
+                    "is_claim_invalid": b["is_claim_invalid"],
+                }
+                for b in cblks
+            ]
             result.append(
                 {
                     "id": cid,
@@ -2996,6 +3066,7 @@ class WorkbenchDB:
                     "ready_blocks": ready,
                     "locked_blocks": locked,
                     "status": status,
+                    "sections": sections,
                 }
             )
         return result
