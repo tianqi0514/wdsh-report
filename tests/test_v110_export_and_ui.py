@@ -195,11 +195,11 @@ class TestV110WordExport(unittest.TestCase):
 
 
 class TestV110FrontendAndPluginStatic(unittest.TestCase):
-    def test_plugin_version_bumped_to_1_1_0(self) -> None:
+    def test_plugin_version_bumped_to_1_1_1(self) -> None:
         pkg = json.loads((PLUGIN_DIR / "package.json").read_text(encoding="utf-8"))
-        self.assertEqual(pkg["version"], "1.1.0")
+        self.assertEqual(pkg["version"], "1.1.1")
         browser_js = (PLUGIN_DIR / "dist" / "client.browser.js").read_text(encoding="utf-8")
-        self.assertIn("'data-workbench-version': '1.1.0'", browser_js)
+        self.assertIn("'data-workbench-version': '1.1.1'", browser_js)
 
     def test_zero_ui_emoji_hits(self) -> None:
         targets = [
