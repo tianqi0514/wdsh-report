@@ -92,8 +92,11 @@ class TestV130ReusableAndLens(unittest.TestCase):
         codec = (ROOT / "frontend" / "editor-plate" / "src" / "htmlCodec.ts").read_text(encoding="utf-8")
         self.assertIn("table-conflict-banner", codec)
         self.assertIn("verbatim-gap-note", codec)
+        self.assertIn("data-asset-id", codec)
+        self.assertNotIn("/^(?:https?:\\/\\/|\\/(?!\\/)|data:image", codec)
         bundle = (ROOT / "frontend" / "assets" / "plate-editor.bundle.js").read_text(encoding="utf-8")
         self.assertIn("table-conflict-banner", bundle)
+        self.assertIn("plate-figcaption", bundle)
 
         pkg = json.loads((ROOT / "plugin" / "package.json").read_text(encoding="utf-8"))
         self.assertTrue(pkg["version"].startswith("1.3."))

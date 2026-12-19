@@ -418,9 +418,13 @@ export const StaticBlockPreview = React.memo(function StaticBlockPreview({
       case NODE_TYPES.img: {
         const safeUrl = sanitizeImageUrl(node.url);
         if (!safeUrl) return null;
+        const capText = Array.isArray(node.caption)
+          ? node.caption.map((x: any) => String(x?.text || '')).join('').trim()
+          : '';
         return (
-          <figure key={key} className="plate-figure-el">
-            <img src={safeUrl} alt="" className="plate-img" loading="lazy" />
+          <figure key={key} className="plate-figure-el" data-asset-id={node.assetId || undefined}>
+            <img src={safeUrl} alt={capText} className="plate-img" loading="lazy" />
+            {capText ? <figcaption className="plate-figcaption">{capText}</figcaption> : null}
           </figure>
         );
       }

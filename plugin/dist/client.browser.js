@@ -30,7 +30,7 @@ window.__ModuleLoader__.load({
         },
         React.createElement('iframe', {
           title: descriptor.title,
-          'data-workbench-version': '1.3.1',
+          'data-workbench-version': '1.3.2',
           src: '/apps/1212zz-writing/',
           style: {
             flex: 1,

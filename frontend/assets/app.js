@@ -5881,7 +5881,7 @@
       const stripTags = 'script,style,iframe,object,embed,applet,svg,math,form,noscript,template,link,meta,base';
       root.querySelectorAll(stripTags).forEach((el) => el.remove());
       const safeLinkRe = /^(?:https?:\/\/|mailto:|tel:|#|\/(?!\/))/i;
-      const safeImgRe = /^(?:https?:\/\/|\/(?!\/)|data:image\/(?:png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=\s]+)$/i;
+      const safeImgRe = /^(?:https?:\/\/[^\s"'<>]+|\/(?!\/)[^\s"'<>]*|data:image\/(?:png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=\s]+)$/i;
       root.querySelectorAll('*').forEach((el) => {
         Array.from(el.attributes).forEach((attr) => {
           const name = attr.name.toLowerCase();

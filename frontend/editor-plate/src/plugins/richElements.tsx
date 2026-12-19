@@ -868,11 +868,15 @@ export function MentionElement(props: any) {
 
 export function ImageElement(props: any) {
   const safeUrl = sanitizeImageUrl(props.element?.url);
+  const capText = Array.isArray(props.element?.caption)
+    ? props.element.caption.map((x: any) => String(x?.text || '')).join('').trim()
+    : '';
   return (
     <DraggableBlockWrapper element={props.element}>
       <PlateElement {...props} className="plate-img-wrap">
-        <figure contentEditable={false} className="plate-figure-el">
-          {safeUrl ? <img src={safeUrl} alt="" className="plate-img" /> : <div className="plate-img-empty">图片占位</div>}
+        <figure contentEditable={false} className="plate-figure-el" data-asset-id={props.element?.assetId || undefined}>
+          {safeUrl ? <img src={safeUrl} alt={capText} className="plate-img" /> : <div className="plate-img-empty">图片占位</div>}
+          {capText ? <figcaption className="plate-figcaption">{capText}</figcaption> : null}
         </figure>
         {props.children}
       </PlateElement>

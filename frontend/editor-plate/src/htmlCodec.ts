@@ -111,8 +111,12 @@ export function sanitizeLinkUrl(raw: unknown): string {
 export function sanitizeImageUrl(raw: unknown): string {
   const s = stripControlChars(raw);
   if (!s) return '';
-  // Allow https://, http://, same-origin /..., or raster base64 data:image/(png|jpeg|jpg|gif|webp) ONLY (block svg, html, javascript)
-  if (/^(?:https?:\/\/|\/(?!\/)|data:image\/(?:png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=\s]+)$/i.test(s)) {
+  // Allow https://..., http://..., same-origin /... (block //), or raster base64 data:image/(png|jpeg|jpg|gif|webp) ONLY (block svg, html, javascript)
+  if (
+    /^https?:\/\/[^\s"'<>]+$/i.test(s)
+    || /^\/(?!\/)[^\s"'<>]*$/.test(s)
+    || /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=\s]+$/i.test(s)
+  ) {
     return s;
   }
   return '';
@@ -760,10 +764,15 @@ function deserializeContainerChildren(container: Element): any[] {
         const safeSrc = sanitizeImageUrl(imgEl.getAttribute('src') || '');
         if (!safeSrc) return; // Strictly drop unsafe img src (XSS / javascript: / data:text/html)
         const capEl = tag === 'figure' ? el.querySelector('figcaption') : null;
+        const capTxt = cleanInlineText((capEl && capEl.textContent) || imgEl.getAttribute('alt') || '');
+        const assetId = (tag === 'figure' ? el.getAttribute('data-asset-id') : '') || '';
+        const figNo = (tag === 'figure' ? el.getAttribute('data-fig-no') : '') || '';
         blocks.push({
           type: NODE_TYPES.img,
           url: safeSrc,
-          caption: capEl ? [{ text: cleanInlineText(capEl.textContent || '') }] : undefined,
+          assetId: assetId || undefined,
+          figNo: figNo || undefined,
+          caption: capTxt ? [{ text: capTxt }] : undefined,
           children: [{ text: '' }],
         });
         return;
@@ -1151,9 +1160,11 @@ function serializeNode(
       const cap = Array.isArray(node.caption)
         ? node.caption.map((x: any) => cleanInlineText(String(x.text || ''))).join('')
         : '';
+      const aidAttr = node.assetId ? ` data-asset-id="${escAttr(String(node.assetId))}"` : '';
+      const figNoAttr = node.figNo ? ` data-fig-no="${escAttr(String(node.figNo))}"` : '';
       return cap
-        ? `<figure class="plate-figure"><img src="${escAttr(safeUrl)}" alt="${escAttr(cap)}" /><figcaption>${escHtml(cap)}</figcaption></figure>`
-        : `<figure class="plate-figure"><img src="${escAttr(safeUrl)}" alt="" /></figure>`;
+        ? `<figure class="report-figure plate-figure"${aidAttr}${figNoAttr}><img src="${escAttr(safeUrl)}" alt="${escAttr(cap)}" /><figcaption>${escHtml(cap)}</figcaption></figure>`
+        : `<figure class="report-figure plate-figure"${aidAttr}${figNoAttr}><img src="${escAttr(safeUrl)}" alt="" /></figure>`;
     }
 
     case NODE_TYPES.hr:
